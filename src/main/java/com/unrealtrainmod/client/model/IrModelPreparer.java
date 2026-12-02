@@ -92,10 +92,30 @@ final class IrModelPreparer {
 
     IrModelPreparer(ModelCache cache, TexturePool textures) { this.cache = cache; this.textures = textures; }
 
-    Map<IrVehicleDefinition, IrModelBinding> prepare(ModelSource source, List<ModelPart> parts,
-            List<IrModelComponent> components, Set<IrVehicleDefinition> definitions, List<RenderBatch> batches) {
+    static Map<String, IrModelComponent> componentsByName(List<IrModelComponent> components) {
         var namedComponents = new HashMap<String, IrModelComponent>();
         for (var component : components) for (String name : component.objects()) namedComponents.put(name, component);
+        namedComponents.values().removeIf(component -> component.kind() != IrModelComponent.Kind.WHEEL && !component.hide()
+                && component.degrees() == 0 && component.translation().x() == 0
+                && component.translation().y() == 0 && component.translation().z() == 0);
+        return namedComponents;
+    }
+
+    static List<ModelPart> rigidOrder(List<ModelPart> parts, Map<String, IrModelComponent> components) {
+        var groups = new EnumMap<VehiclePartRole, List<ModelPart>>(VehiclePartRole.class);
+        for (var part : parts) {
+            var role = role(part.name(), components.get(part.name()));
+            groups.computeIfAbsent(role, ignored -> new ArrayList<>()).add(part);
+        }
+        return groups.values().stream().flatMap(List::stream).toList();
+    }
+
+    private static VehiclePartRole role(String name, IrModelComponent component) {
+        return component == null ? IrModelComponents.role(name) : component.role();
+    }
+
+    Map<IrVehicleDefinition, IrModelBinding> prepare(ModelSource source, List<ModelPart> parts,
+            Map<String, IrModelComponent> namedComponents, Set<IrVehicleDefinition> definitions, List<RenderBatch> batches) {
         var visibleNames = new HashSet<String>();
         for (var part : parts) if (part.visible()) visibleNames.add(part.name());
         var pickBounds = new HashMap<ModelPart, net.minecraft.world.phys.AABB>();
@@ -137,15 +157,14 @@ final class IrModelPreparer {
                 }
             }
             var staticParts = new EnumMap<VehiclePartRole, List<ModelPart>>(VehiclePartRole.class);
+            var rigidParts = new EnumMap<VehiclePartRole, List<ModelPart>>(VehiclePartRole.class);
             var selected = new LinkedHashMap<Selection, List<ModelPart>>();
             for (var part : parts) {
                 if (!part.visible()) continue;
                 var component = namedComponents.get(part.name());
-                if (component != null && component.kind() != IrModelComponent.Kind.WHEEL && !component.hide()
-                        && component.degrees() == 0 && component.translation().x() == 0
-                        && component.translation().y() == 0 && component.translation().z() == 0) component = null;
                 var chain = chains.getOrDefault(part.name(), List.of());
-                var role = component == null ? IrModelComponents.role(part.name()) : component.role();
+                var role = role(part.name(), component);
+                rigidParts.computeIfAbsent(role, ignored -> new ArrayList<>()).add(part);
                 var lighting = definition.lighting().objects().get(part.name());
                 if (component == null && chain.isEmpty() && lighting == null) staticParts.computeIfAbsent(role, ignored -> new ArrayList<>()).add(part);
                 else selected.computeIfAbsent(new Selection(role, component, List.copyOf(chain), lighting), ignored -> new ArrayList<>()).add(part);
@@ -176,6 +195,16 @@ final class IrModelPreparer {
                 if (key.component() != null && key.component().kind() == IrModelComponent.Kind.WHEEL) stats.wheels++;
             });
             moving.replaceAll((role, values) -> List.copyOf(values));
+            var rigidSelections = new EnumMap<VehiclePartRole, PartSelection>(VehiclePartRole.class);
+            for (var role : VehiclePartRole.values()) {
+                var selection = staticSelections.get(role);
+                if (!moving.get(role).isEmpty()) {
+                    // The initial material packing already made the visible ranges of this role contiguous.
+                    selection = PartSelection.grouped(rigidParts.get(role));
+                    batches.addAll(selection.batches());
+                }
+                rigidSelections.put(role, selection);
+            }
             var motions = new HashMap<ModelPart, IrModelPart>();
             moving.values().forEach(values -> values.forEach(value -> value.selection().parts().forEach(part -> motions.put(part, value))));
             var picking = new EnumMap<VehiclePartRole, List<IrPickPart>>(VehiclePartRole.class);
@@ -187,7 +216,8 @@ final class IrModelPreparer {
                 picking.get(IrModelComponents.role(part.name())).add(new IrPickPart(part, pickBounds.get(part), motions.get(part), key, control));
             }
             picking.replaceAll((role, values) -> List.copyOf(values));
-            result.put(definition, new IrModelBinding(Map.copyOf(staticSelections), Map.copyOf(moving), Map.copyOf(frames), Map.copyOf(picking)));
+            result.put(definition, new IrModelBinding(Map.copyOf(staticSelections), Map.copyOf(moving),
+                    Map.copyOf(frames), Map.copyOf(picking), Map.copyOf(rigidSelections)));
             LOGGER.info("IR batching {} binding={}: staticCutout {} -> {}, animatedCutout {} -> {}; "
                             + "cutoutTriangles {} -> {}; cutoutStates={} animatedGroups={} newIndexBytes={} extraVertexBytes=0",
                     source.model(), ++bindingIndex, stats.staticBefore, stats.staticAfter, stats.movingBefore, stats.movingAfter,

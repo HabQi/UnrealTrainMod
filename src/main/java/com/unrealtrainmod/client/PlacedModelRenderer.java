@@ -8,6 +8,7 @@ import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.unrealtrainmod.entity.PlacedModelEntity;
+import com.unrealtrainmod.client.model.LoadedModel.Detail;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
@@ -37,7 +38,7 @@ public final class PlacedModelRenderer extends EntityRenderer<PlacedModelEntity>
                         bounds.minX(), bounds.minY(), bounds.minZ(),
                         bounds.maxX(), bounds.maxY(), bounds.maxZ(), 1, 0, 1, 1);
             } else {
-                if (IrisCompat.active()) IrisModelRenderer.render(entity, model, null, null, 0.0f, pose, buffers, light);
+                if (IrisCompat.active()) IrisModelRenderer.render(entity, model, null, null, 0.0f, pose, buffers, light, Detail.FULL);
                 else TrainModelRenderer.renderPlaced(model, pose, light);
             }
         } finally {

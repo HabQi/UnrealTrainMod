@@ -84,23 +84,26 @@ final class RtmVehicleAdapter {
             } catch (IOException | RuntimeException exception) {
                 throw new IOException(name + " bogiePos: " + exception.getMessage(), exception);
             }
+            int front = 0, rear = 0;
+            for (int i = 1; i < bogiePositions.size(); i++) {
+                float z = bogiePositions.get(i).z();
+                if (z > bogiePositions.get(front).z()) front = i;
+                if (z <= bogiePositions.get(rear).z()) rear = i;
+            }
             if (json.has("bogieModel3")) {
                 var configured = json.get("bogieModel3");
-                if (!configured.isJsonArray() || configured.getAsJsonArray().size() != 2) {
-                    throw configError(name, "bogieModel3", "must contain two model objects");
-                }
                 if (bogiePositions.isEmpty()) throw configError(name, "bogieModel3", "requires bogiePos");
+                if (!configured.isJsonArray() || configured.getAsJsonArray().size() != bogiePositions.size()) {
+                    throw configError(name, "bogieModel3", "must contain one model object per bogiePos");
+                }
                 var bogies = configured.getAsJsonArray();
-                float frontZ = Math.max(bogiePositions.get(0).z(), bogiePositions.get(1).z());
                 for (int i = 0; i < bogies.size(); i++) {
                     String field = "bogieModel3[" + i + "]";
                     if (!bogies.get(i).isJsonObject()) throw configError(name, field, "must be a model object");
                     var position = bogiePositions.get(i);
                     try {
                         var bogie = readSource(bogies.get(i).getAsJsonObject(), archive, prefix, smoothing, cullFaces);
-                        parts.add(readPart(bogie, position, position.z() == frontZ
-                                ? VehiclePartRole.FRONT_BOGIE : VehiclePartRole.REAR_BOGIE, archive,
-                                VehicleActions.NONE));
+                        parts.add(readPart(bogie, position, bogieRole(i, front, rear), archive, VehicleActions.NONE));
                     } catch (IOException | RuntimeException exception) {
                         throw new IOException(name + " " + field + ": " + exception.getMessage(), exception);
                     }
@@ -108,11 +111,8 @@ final class RtmVehicleAdapter {
             } else if (json.has("bogieModel2")) {
                 var bogie = readSource(json.getAsJsonObject("bogieModel2"), archive, prefix, smoothing, cullFaces);
                 if (bogiePositions.isEmpty()) throw new IOException("bogieModel2 requires bogiePos");
-                float frontZ = Math.max(bogiePositions.get(0).z(), bogiePositions.get(1).z());
-                for (var position : bogiePositions) {
-                    parts.add(readPart(bogie, position, position.z() == frontZ
-                            ? VehiclePartRole.FRONT_BOGIE : VehiclePartRole.REAR_BOGIE, archive,
-                            VehicleActions.NONE));
+                for (int i = 0; i < bogiePositions.size(); i++) {
+                    parts.add(readPart(bogie, bogiePositions.get(i), bogieRole(i, front, rear), archive, VehicleActions.NONE));
                 }
             }
             var combined = new ModelBounds.Builder();
@@ -127,7 +127,7 @@ final class RtmVehicleAdapter {
             var bounds = combined.build();
             var definition = new VehicleDefinition(id, name, config, RtmButtonTexture.read(json, archive, prefix, config),
                     GsonHelper.getAsString(json, "trainType", ""), parts, bounds,
-                    readMotionSpec(json, bounds, bogiePositions), VehiclePerformanceSpec.DEFAULT,
+                    readMotionSpec(json, bounds, bogiePositions, front, rear), VehiclePerformanceSpec.DEFAULT,
                     readInteriorSpec(json, bounds, name), com.unrealtrainmod.compat.ir.IrVehicleDefinition.NONE,
                     RtmRollsign.read(json, archive, prefix, config), RtmVehicleSounds.read(json, archive, prefix, config));
             definitions.put(id, definition);
@@ -135,6 +135,12 @@ final class RtmVehicleAdapter {
         } catch (IOException | RuntimeException exception) {
             report.failed(LoadReport.Kind.RTM_VEHICLE, config, exception);
         }
+    }
+
+    private static VehiclePartRole bogieRole(int index, int front, int rear) {
+        if (index == front) return VehiclePartRole.FRONT_BOGIE;
+        if (index == rear) return VehiclePartRole.REAR_BOGIE;
+        return VehiclePartRole.ADDITIONAL_BOGIE;
     }
 
     private VehicleDefinition.Instance readPart(ModelSource source, ModelData.Position offset,
@@ -274,8 +280,8 @@ final class RtmVehicleAdapter {
     private static List<ModelData.Position> readBogiePositions(JsonObject json) throws IOException {
         if (!json.has("bogiePos")) return List.of();
         var positions = GsonHelper.getAsJsonArray(json, "bogiePos");
-        if (positions.size() != 2) throw new IOException("bogiePos must contain two XYZ positions");
-        var result = new ArrayList<ModelData.Position>(2);
+        if (positions.size() < 2) throw new IOException("bogiePos must contain at least two XYZ positions");
+        var result = new ArrayList<ModelData.Position>(positions.size());
         for (var position : positions) {
             var xyz = position.getAsJsonArray();
             if (xyz.size() != 3) throw new IOException("Expected XYZ bogie position");
@@ -342,15 +348,14 @@ final class RtmVehicleAdapter {
     }
 
     private static VehicleMotionSpec readMotionSpec(JsonObject json, ModelBounds bounds,
-                                                    List<ModelData.Position> bogiePositions) throws IOException {
+                                                    List<ModelData.Position> bogiePositions, int front, int rear) throws IOException {
         var base = VehicleMotionSpec.fromBounds(bounds, 1);
         double halfLength = GsonHelper.getAsDouble(json, "trainDistance", 0);
         if (!Double.isFinite(halfLength)) throw new IOException("trainDistance must be finite");
         double frontBogie = base.frontBogieOffset(), rearBogie = base.rearBogieOffset();
         if (!bogiePositions.isEmpty()) {
-            double first = bogiePositions.get(0).z(), second = bogiePositions.get(1).z();
-            frontBogie = Math.max(first, second);
-            rearBogie = Math.min(first, second);
+            frontBogie = bogiePositions.get(front).z();
+            rearBogie = bogiePositions.get(rear).z();
         }
         return new VehicleMotionSpec(halfLength > 0 ? 2 * halfLength : base.length(), base.width(), base.height(),
                 base.trackDatum(), halfLength > 0 ? halfLength : base.frontCouplerOffset(),

@@ -175,22 +175,22 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     }
 
     /** Geometry-only submission for a caller that already applied a component's complete transform. */
-    public void submitGeometry(LoadedModel.Source source, PartSelection selection, PoseStack pose, int light) {
+    public void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack pose, int light) {
         submitGeometry(source, selection, pose.last(), light);
     }
 
     /** Records an already captured pose so script commands can be discarded until the script succeeds. */
-    public void submitGeometry(LoadedModel.Source source, PartSelection selection, PoseStack.Pose pose, int light) {
+    public void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose, int light) {
         submitGeometry(source, selection, pose, light, true);
     }
 
     /** Script lighting is captured per draw; existing geometry submissions keep directional lighting. */
-    public void submitGeometry(LoadedModel.Source source, PartSelection selection, PoseStack.Pose pose, int light,
+    public void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose, int light,
                                boolean directionalLighting) {
         submitGeometry(source, selection, pose, light, directionalLighting, SurfaceLighting.NONE);
     }
 
-    @Override public void submitGeometry(LoadedModel.Source source, PartSelection selection, PoseStack.Pose pose,
+    @Override public void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                                           int light, boolean directionalLighting, SurfaceLighting lighting) {
         if (selection.batches().isEmpty()) return;
         submitBatches(source.gpu(), selection.batches(), pose, lighting.light(light), directionalLighting, lighting.emission());

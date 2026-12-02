@@ -25,7 +25,7 @@ public final class InstancingStats implements AutoCloseable {
 
     private static final class Counters {
         long requests, cutout, mixed, groups, covered, gpuCalls, fallback, translucentCalls, binds, switches;
-        long vehicles, scripts, opaqueTris, translucentTris, bytes;
+        long vehicles, rigidVehicles, reducedVehicles, scripts, opaqueTris, translucentTris, bytes;
         long irStaticGroups, irAnimatedGroups, irStaticCutout, irAnimatedCutout;
         long stateSetups, textureRebinds, matrixUpdates;
         long rangeCallsBefore, rangeCallsAfter;
@@ -37,7 +37,8 @@ public final class InstancingStats implements AutoCloseable {
         void add(Counters c) {
             requests+=c.requests; cutout+=c.cutout; mixed+=c.mixed; groups+=c.groups; covered+=c.covered;
             gpuCalls+=c.gpuCalls; fallback+=c.fallback; translucentCalls+=c.translucentCalls;
-            binds+=c.binds; switches+=c.switches; vehicles+=c.vehicles; scripts+=c.scripts;
+            binds+=c.binds; switches+=c.switches; vehicles+=c.vehicles; rigidVehicles+=c.rigidVehicles; scripts+=c.scripts;
+            reducedVehicles+=c.reducedVehicles;
             opaqueTris+=c.opaqueTris; translucentTris+=c.translucentTris; bytes+=c.bytes;
             irStaticGroups+=c.irStaticGroups; irAnimatedGroups+=c.irAnimatedGroups;
             irStaticCutout+=c.irStaticCutout; irAnimatedCutout+=c.irAnimatedCutout;
@@ -83,6 +84,10 @@ public final class InstancingStats implements AutoCloseable {
     }
 
     public void vehicle(ResourceLocation model) { frame.vehicles++; models.merge(model, 1, Integer::sum); }
+    public void rigidVehicle(boolean reduced) {
+        if (reduced) frame.reducedVehicles++;
+        else frame.rigidVehicles++;
+    }
     public void addEntity(long nanos) { frame.entity += nanos; }
     public void addPose(long nanos) { frame.pose += nanos; }
     public void addSubmission(long nanos) { frame.submit += nanos; }
@@ -195,7 +200,7 @@ public final class InstancingStats implements AutoCloseable {
         lastFrame = now;
         if (now - windowStart < LOG_INTERVAL) return;
         LOGGER.info("Vehicle render [{}] frames={} window={}ms fpsEstimate={} frameAvg={}ms transparency={} "
-                        + "| perFrame vehicles={} requests={} cutout={} mixed={} groups={} covered={} gpuCalls={} cpuFallback={} "
+                        + "| perFrame vehicles={} rigidVehicles={} reducedVehicles={} requests={} cutout={} mixed={} groups={} covered={} gpuCalls={} cpuFallback={} "
                         + "opaqueCalls={} rangeCallsBefore={} rangeCallsAfter={} rangeCallsSaved={} translucentCalls={} "
                         + "opaqueTris={} translucentTris={} shaderBinds={} shaderSwitches={} upload={}B scriptCalls={} "
                         + "| cpu entity={} pose={} submit={} script={} enqueue={} opaque={} translucent={} group={} rangeMerge={} pack={} upload={} ms/frame "
@@ -207,7 +212,8 @@ public final class InstancingStats implements AutoCloseable {
                 scene, frames, ms(now-windowStart),
                 String.format(Locale.ROOT, "%.1f", frames * 1_000_000_000d / (now-windowStart)),
                 ms((now-windowStart)/frames), transparency,
-                avg(window.vehicles), avg(window.requests), avg(window.cutout), avg(window.mixed), avg(window.groups), avg(window.covered),
+                avg(window.vehicles), avg(window.rigidVehicles), avg(window.reducedVehicles), avg(window.requests),
+                avg(window.cutout), avg(window.mixed), avg(window.groups), avg(window.covered),
                 avg(window.gpuCalls), avg(window.fallback), avg(window.groups+window.gpuCalls+window.fallback),
                 avg(window.rangeCallsBefore), avg(window.rangeCallsAfter), avg(window.rangeCallsBefore-window.rangeCallsAfter),
                 avg(window.translucentCalls), avg(window.opaqueTris), avg(window.translucentTris), avg(window.binds),

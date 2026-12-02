@@ -9,16 +9,16 @@ import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.resource.PackageAsset;
-import com.unrealtrainmod.vehicle.VehiclePartRole;
+import com.unrealtrainmod.vehicle.VehicleDefinition;
 import com.unrealtrainmod.vehicle.VehiclePose;
 import java.io.IOException;
 import java.util.Collection;
-import java.util.EnumMap;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
@@ -31,15 +31,15 @@ import org.slf4j.LoggerFactory;
  */
 public final class VehicleScriptManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(VehicleScriptManager.class);
-    private record Handle(LoadedModel.Source source, VehicleScriptRuntime runtime) {}
+    private record Handle(VehicleScriptRuntime runtime) {}
+    private record VehicleHandles(ResourceLocation model, Map<VehicleDefinition.Instance, Handle> parts) {}
 
     private static final RtmScriptCache PROGRAMS = new RtmScriptCache();
     private static final LinkedHashSet<PackageAsset> SCRIPTS = new LinkedHashSet<>();
     private static final LinkedHashSet<PackageAsset> PREWARM = new LinkedHashSet<>();
     private static long prewarmCalls, prewarmNanos, prewarmFailures;
-    private static final Map<TrainEntity, EnumMap<VehiclePartRole, Handle>> ENTITIES = new IdentityHashMap<>();
-    private static final Map<ModelDrawSink, Map<LoadedModel.Source, EnumMap<VehiclePartRole, Handle>>> PREVIEWS =
-            new IdentityHashMap<>();
+    private static final Map<TrainEntity, VehicleHandles> ENTITIES = new IdentityHashMap<>();
+    private static final Map<ModelDrawSink, Map<VehicleDefinition.Instance, Handle>> PREVIEWS = new IdentityHashMap<>();
     private static Level world;
 
     private VehicleScriptManager() {}
@@ -93,52 +93,41 @@ public final class VehicleScriptManager {
         var script = definition.source().rendererPath();
         if (script == null) return false;
         if (!PROGRAMS.isReady(script)) return false;
-        var source = instance.model();
-        var role = definition.role();
-        var model = definition.source().model();
         Handle handle = entity == null
-                ? preview(queue, source, role, script, model)
-                : entityHandle(entity, source, role, script, model);
+                ? PREVIEWS.computeIfAbsent(queue, ignored -> new IdentityHashMap<>())
+                        .computeIfAbsent(definition, ignored -> create(instance, script, "preview " + script.entry()))
+                : entityHandle(entity, instance, script);
         if (handle.runtime() == null) return false;
         return handle.runtime().render(queue, entity, vehiclePose, partialTick, pose, light);
     }
 
-    private static Handle preview(ModelDrawSink queue, LoadedModel.Source source, VehiclePartRole role,
-                                   PackageAsset script, PackageAsset model) {
-        var scene = PREVIEWS.computeIfAbsent(queue, ignored -> new IdentityHashMap<>());
-        var handles = scene.computeIfAbsent(source, ignored -> new EnumMap<>(VehiclePartRole.class));
-        var handle = handles.get(role);
-        if (handle != null) return handle;
-        var created = create(source, role, script, model, "preview " + script.entry());
-        handles.put(role, created);
-        return created;
-    }
-
-    private static Handle entityHandle(TrainEntity entity, LoadedModel.Source source, VehiclePartRole role,
-                                       PackageAsset script, PackageAsset model) {
+    private static Handle entityHandle(TrainEntity entity, LoadedModel.Instance instance, PackageAsset script) {
         if (world != entity.level()) {
             clearInstances();
             world = entity.level();
             refillPrewarm();
         }
-        var handles = ENTITIES.computeIfAbsent(entity, ignored -> new EnumMap<>(VehiclePartRole.class));
-        var handle = handles.get(role);
-        if (handle != null && handle.source() == source) return handle;
-        close(handle);
-        var created = create(source, role, script, model, entity.getUUID() + " " + role);
-        handles.put(role, created);
-        return created;
+        var handles = ENTITIES.get(entity);
+        var model = entity.getModelId();
+        if (handles == null || !handles.model().equals(model)) {
+            if (handles != null) handles.parts().values().forEach(VehicleScriptManager::close);
+            handles = new VehicleHandles(model, new IdentityHashMap<>());
+            ENTITIES.put(entity, handles);
+        }
+        return handles.parts().computeIfAbsent(instance.definition(), ignored ->
+                create(instance, script, entity.getUUID() + " " + instance.definition().role()));
     }
 
-    private static Handle create(LoadedModel.Source source, VehiclePartRole role, PackageAsset script,
-                                 PackageAsset model, String label) {
+    private static Handle create(LoadedModel.Instance instance, PackageAsset script, String label) {
+        var definition = instance.definition();
         try {
-            return new Handle(source, VehicleScriptRuntime.create(PROGRAMS, script, model, source, role, label));
+            return new Handle(VehicleScriptRuntime.create(PROGRAMS, script, definition.source().model(),
+                    instance.model(), definition.role(), label));
         } catch (IOException | RuntimeException | LinkageError exception) {
             LOGGER.warn("Cannot initialise vehicle script {}!{} for {}: {}", script.archive(), script.entry(), label,
                     exception.getMessage());
             LOGGER.debug("Vehicle script initialisation failure", exception);
-            return new Handle(source, null);
+            return new Handle(null);
         }
     }
 
@@ -147,7 +136,7 @@ public final class VehicleScriptManager {
         while (iterator.hasNext()) {
             var entry = iterator.next();
             if (!entry.getKey().isRemoved()) continue;
-            entry.getValue().values().forEach(VehicleScriptManager::close);
+            entry.getValue().parts().values().forEach(VehicleScriptManager::close);
             iterator.remove();
         }
     }
@@ -177,7 +166,7 @@ public final class VehicleScriptManager {
     }
 
     private static void clearInstances() {
-        ENTITIES.values().forEach(handles -> handles.values().forEach(VehicleScriptManager::close));
+        ENTITIES.values().forEach(handles -> handles.parts().values().forEach(VehicleScriptManager::close));
         ENTITIES.clear();
         PREVIEWS.values().forEach(VehicleScriptManager::closeScene);
         PREVIEWS.clear();
@@ -192,11 +181,11 @@ public final class VehicleScriptManager {
         if (scene != null) closeScene(scene);
     }
 
-    private static void closeScene(Map<LoadedModel.Source, EnumMap<VehiclePartRole, Handle>> scene) {
-        scene.values().forEach(handles -> handles.values().forEach(VehicleScriptManager::close));
+    private static void closeScene(Map<VehicleDefinition.Instance, Handle> scene) {
+        scene.values().forEach(VehicleScriptManager::close);
     }
 
     private static void close(Handle handle) {
-        if (handle != null && handle.runtime() != null) handle.runtime().close();
+        if (handle.runtime() != null) handle.runtime().close();
     }
 }

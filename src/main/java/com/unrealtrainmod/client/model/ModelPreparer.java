@@ -104,7 +104,8 @@ public final class ModelPreparer {
                             entry.getValue().irComponents(), regions,
                             actions.getOrDefault(entry.getKey(), List.of()),
                             irDefinitions.getOrDefault(entry.getKey(), Set.of()), irPreparer,
-                            rollsigns.getOrDefault(entry.getKey(), Set.of()), textures));
+                            rollsigns.getOrDefault(entry.getKey(), Set.of()), textures,
+                            cache.digest(entry.getKey().model().archive())));
                 } catch (RuntimeException e) {
                     LOGGER.error("Unable to prepare vehicle model {}", entry.getKey().model(), e);
                 }
@@ -253,11 +254,15 @@ public final class ModelPreparer {
                                                List<IrModelComponent> irComponents,
                                                Map<ResourceLocation, TextureAtlas.Region> regions,
                                                List<VehicleActions> actions, Set<IrVehicleDefinition> irDefinitions,
-                                               IrModelPreparer irPreparer, Set<RtmRollsign> rollsigns, TexturePool textures) {
+                                               IrModelPreparer irPreparer, Set<RtmRollsign> rollsigns, TexturePool textures,
+                                               String packageDigest) {
         var originalVisible = parts.stream().filter(ModelPart::visible).flatMap(part -> part.batches().stream())
                 .filter(batch -> batch.category() == RenderCategory.CUTOUT).toList();
         int beforeAtlas = OpaqueBatchMerger.visibleBatchCount(parts);
-        var merged = OpaqueBatchMerger.merge(parts, regions);
+        boolean ir = source.format() == ModelSource.Format.IR_OBJ;
+        var namedComponents = ir ? IrModelPreparer.componentsByName(irComponents) : Map.<String, IrModelComponent>of();
+        var packingOrder = ir ? IrModelPreparer.rigidOrder(parts, namedComponents) : parts;
+        var merged = OpaqueBatchMerger.merge(parts, packingOrder, regions);
         var visible = merged.parts().stream().filter(ModelPart::visible).toList();
         var named = new HashMap<String, List<ModelPart>>();
         var allBatches = new ArrayList<RenderBatch>();
@@ -308,8 +313,8 @@ public final class ModelPreparer {
             // Register the extra ranges before GPU upload; they alias the same packed meshes.
             allBatches.addAll(selection.batches());
         }
-        var irBindings = source.format() == ModelSource.Format.IR_OBJ
-                ? irPreparer.prepare(source, merged.parts(), irComponents, irDefinitions, allBatches)
+        var irBindings = ir
+                ? irPreparer.prepare(source, merged.parts(), namedComponents, irDefinitions, allBatches)
                 : Map.<IrVehicleDefinition, IrModelBinding>of();
         var rollsignFrames = new HashMap<RtmRollsign, List<PreparedModel.RollsignFrame>>();
         for (var sign : rollsigns) {
@@ -333,7 +338,7 @@ public final class ModelPreparer {
                 source.model(), beforeAtlas, mergedVisible.size());
         return new PreparedModel(merged.parts(), visibleSelection, Map.copyOf(bodySelections),
                 Collections.unmodifiableMap(actionSelections), Map.copyOf(partsByName), irBindings,
-                Map.copyOf(rollsignFrames), List.copyOf(allBatches));
+                Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), packageDigest);
     }
 
     /** Resolve one ordered selection per node; repeated names intentionally retain repeated geometry. */

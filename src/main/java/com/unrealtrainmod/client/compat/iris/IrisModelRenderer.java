@@ -9,6 +9,9 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.LoadedModel.Detail;
+import com.unrealtrainmod.client.model.LoadedModel.Reduction;
+import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.client.model.PartSelection;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
 import com.unrealtrainmod.client.renderer.RenderBatch;
@@ -268,7 +271,9 @@ public final class IrisModelRenderer {
         private IntBuffer multiRanges;
         private RangeDiagnostics rangeDiagnostics;
         private final SortBuffer sorted = new SortBuffer();
-        private boolean ready, poseReady;
+        private boolean ready, poseReady, reducedSelection, reducedUploadFailed;
+        private Detail detail, lastDetail;
+        private LoadedModel lastModel;
         private VehiclePose vehiclePose;
         private int lights;
         private final List<IrFlareRenderer.Flare> flares = new ArrayList<>();
@@ -305,14 +310,19 @@ public final class IrisModelRenderer {
             return posed;
         }
 
-        private void resetFrame() {
+        private void clearCommands() {
             commands.clear();
             flares.clear();
-            prepared.clear();
             for (int i = 0; i < commandCount; i++) commandPool.get(i).clear();
+            commandCount = 0;
+        }
+
+        private void resetFrame() {
+            clearCommands();
+            prepared.clear();
             for (int i = 0; i < preparedCount; i++) preparedPool.get(i).clear();
-            commandCount = preparedCount = viewPoseCount = 0;
-            ready = poseReady = false;
+            preparedCount = viewPoseCount = 0;
+            ready = poseReady = reducedSelection = reducedUploadFailed = false;
             vehiclePose = null;
         }
 
@@ -396,14 +406,22 @@ public final class IrisModelRenderer {
         @Override public boolean worldView() { return true; }
         @Override public int lights() { return lights; }
         @Override public void lights(int value) { lights = value; }
-        @Override public void submitGeometry(LoadedModel.Source source, PartSelection selection,
+        @Override public void submitGeometry(LoadedModel.Geometry source, PartSelection selection,
                                              PoseStack.Pose pose, int light, boolean directionalLighting) {
             submitGeometry(source, selection, pose, light, directionalLighting, SurfaceLighting.NONE);
         }
-        @Override public void submitGeometry(LoadedModel.Source source, PartSelection selection,
+        @Override public void submitGeometry(LoadedModel.Geometry source, PartSelection selection,
                                              PoseStack.Pose pose, int light, boolean directionalLighting, SurfaceLighting lighting) {
             PoseStack.Pose local = null;
-            for (var batch : selection.batches()) {
+            var batches = selection.irisBatches();
+            for (int i = 0; i < batches.size(); i++) {
+                var batch = batches.get(i);
+                if (reducedSelection && batch.category() == RenderCategory.CUTOUT
+                        && batch != selection.batches().get(i)
+                        && !IrisGeometryCache.residentVehicleOpaque(batch.mesh(), batch.firstIndex(), batch.indexCount(),
+                        batch.mode() == MaterialRenderMode.OPAQUE)) {
+                    batch = selection.batches().get(i);
+                }
                 if (!batch.lightLayer().enabled(lights)) continue;
                 if (local == null) local = pose.copy();
                 addCommand(batch, local, batch.lightLayer().emissive() ? LightTexture.FULL_BRIGHT : lighting.light(light),
@@ -463,23 +481,77 @@ public final class IrisModelRenderer {
     }
 
     public static void render(Entity identity, LoadedModel model, VehiclePose vehiclePose, TrainEntity train,
-                              float partialTick, PoseStack viewPose, MultiBufferSource buffers, int light) {
-        if (!com.unrealtrainmod.compat.rtm.script.VehicleScriptManager.ready(model)) return;
+                              float partialTick, PoseStack viewPose, MultiBufferSource buffers, int light, Detail requested) {
         boolean shadow = IrisCompat.shadowPass();
         try (var metrics = IrisRenderStats.begin(IrisRenderStats.VEHICLE, shadow)) {
             long start = IrisRenderStats.clock();
             var snapshot = ENTITIES.computeIfAbsent(identity, ignored -> new Snapshot());
-            if (!snapshot.ready) {
-                TrainModelRenderer.submit(snapshot, model, vehiclePose, train, partialTick, new PoseStack(), light);
-                snapshot.ready = true;
-            }
-            if (!ready(snapshot)) return;
+            if (!snapshot.ready && !selectDetail(snapshot, model, vehiclePose, train, partialTick, light, requested)) return;
+            if (snapshot.detail != Detail.FULL) IrisRenderStats.rigidVehicle(snapshot.detail == Detail.REDUCED);
             prepare(snapshot, viewPose, shadow);
             IrisRenderStats.prepare(start);
             int temporal = IrisVehicleReprojection.capture(train, viewPose, shadow);
             var ranges = IrisRenderStats.rangeSample(train);
             draw(snapshot, buffers, shadow, temporal, ranges);
         }
+    }
+
+    private static boolean selectDetail(Snapshot snapshot, LoadedModel model, VehiclePose pose, TrainEntity train,
+                                        float partialTick, int light, Detail requested) {
+        if (snapshot.lastModel != model) snapshot.lastDetail = null;
+        var local = new PoseStack();
+        if (requested == Detail.REDUCED) {
+            var reduction = model.requestReduction();
+            if (reduction == Reduction.READY && submitRigid(snapshot, model, pose, train, local, light, Detail.REDUCED))
+                return true;
+            if (reduction != Reduction.UNAVAILABLE && !snapshot.reducedUploadFailed && snapshot.lastDetail == null) return false;
+            requested = Detail.RIGID;
+        }
+        if (requested == Detail.RIGID) {
+            if (submitRigid(snapshot, model, pose, train, local, light, Detail.RIGID)) return true;
+            return snapshot.lastDetail == Detail.REDUCED
+                    && submitRigid(snapshot, model, pose, train, local, light, Detail.REDUCED);
+        }
+        if (!VehicleScriptManager.ready(model)) return false;
+        TrainModelRenderer.submit(snapshot, model, pose, train, partialTick, local, light);
+        if (acceptDetail(snapshot, model, Detail.FULL)) return true;
+        return train != null && snapshot.lastDetail != null && snapshot.lastDetail != Detail.FULL
+                && !TrainModelRenderer.forceFullDetail(train)
+                && submitRigid(snapshot, model, pose, train, local, light, snapshot.lastDetail);
+    }
+
+    private static boolean submitRigid(Snapshot snapshot, LoadedModel model, VehiclePose pose, TrainEntity train,
+                                       PoseStack local, int light, Detail detail) {
+        snapshot.reducedSelection = detail == Detail.REDUCED;
+        try {
+            TrainModelRenderer.submitRigid(snapshot, model, pose, train, local, light, detail);
+        } finally {
+            snapshot.reducedSelection = false;
+        }
+        return acceptDetail(snapshot, model, detail);
+    }
+
+    private static boolean acceptDetail(Snapshot snapshot, LoadedModel model, Detail detail) {
+        boolean ready = ready(snapshot);
+        if (detail == Detail.REDUCED && ready) {
+            for (var command : snapshot.commands) {
+                var batch = command.batch();
+                if (batch.category() == RenderCategory.CUTOUT && IrisGeometryCache.vehicleOpaqueFailed(batch.mesh(),
+                        batch.mode() == MaterialRenderMode.OPAQUE)) {
+                    snapshot.reducedUploadFailed = true;
+                    break;
+                }
+            }
+            ready = !snapshot.reducedUploadFailed;
+        }
+        if (!ready) {
+            snapshot.clearCommands();
+            return false;
+        }
+        snapshot.lastModel = model;
+        snapshot.detail = snapshot.lastDetail = detail;
+        snapshot.ready = true;
+        return true;
     }
 
     public static boolean renderPart(LoadedModel.Instance instance, String name, PoseStack pose, MultiBufferSource buffers, int light) {
@@ -763,6 +835,7 @@ public final class IrisModelRenderer {
     }
 
     public static void clear() {
+        com.unrealtrainmod.client.ClientModelManager.INSTANCE.releaseLodGpu();
         BATCH_READINESS.clear();
         IrFlareRenderer.release();
         IrisVehicleReprojection.reset();

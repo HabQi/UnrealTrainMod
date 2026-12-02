@@ -22,11 +22,17 @@ public final class PartSelection implements IntPredicate {
     private record CutoutKey(IndexedMesh mesh, ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided) {}
     private final List<ModelPart> parts;
     private final List<RenderBatch> batches;
+    private final List<RenderBatch> irisBatches;
     private final BitSet indices = new BitSet();
 
     PartSelection(List<ModelPart> parts, List<RenderBatch> batches) {
+        this(parts, batches, batches);
+    }
+
+    PartSelection(List<ModelPart> parts, List<RenderBatch> batches, List<RenderBatch> irisBatches) {
         this.parts = List.copyOf(parts);
         this.batches = List.copyOf(batches);
+        this.irisBatches = irisBatches == batches ? this.batches : List.copyOf(irisBatches);
         for (var part : parts) indices.set(part.index());
     }
 
@@ -81,9 +87,10 @@ public final class PartSelection implements IntPredicate {
         return new PartSelection(parts, batches);
     }
 
-    /** IR-only packing: keep vertices shared and preserve every non-cutout ordering boundary. */
+    /** Pack native indices while retaining the original source ranges for the expanded Iris buffers. */
     Packed compactCutout() {
         var packed = new ArrayList<RenderBatch>();
+        var iris = new ArrayList<RenderBatch>();
         var run = new LinkedHashMap<CutoutKey, List<RenderBatch>>();
         long bytes = 0;
         for (var batch : batches) {
@@ -91,20 +98,23 @@ public final class PartSelection implements IntPredicate {
                 var key = new CutoutKey(batch.mesh(), batch.texture(), batch.mode(), batch.doubleSided());
                 run.computeIfAbsent(key, ignored -> new ArrayList<>()).add(batch);
             } else {
-                bytes += packRun(run, packed);
+                bytes += packRun(run, packed, iris);
                 packed.add(batch);
+                iris.add(batch);
             }
         }
-        bytes += packRun(run, packed);
-        return new Packed(new PartSelection(parts, packed), bytes);
+        bytes += packRun(run, packed, iris);
+        return new Packed(new PartSelection(parts, packed, bytes == 0 ? packed : iris), bytes);
     }
 
-    private static long packRun(LinkedHashMap<CutoutKey, List<RenderBatch>> run, List<RenderBatch> output) {
+    private static long packRun(LinkedHashMap<CutoutKey, List<RenderBatch>> run, List<RenderBatch> output,
+                                List<RenderBatch> iris) {
         long bytes = 0;
         for (var ranges : run.values()) {
             var first = ranges.getFirst();
             if (ranges.size() == 1) {
                 output.add(first);
+                iris.add(first);
                 continue;
             }
             int count = 0, end = first.firstIndex();
@@ -117,6 +127,7 @@ public final class PartSelection implements IntPredicate {
             var mesh = first.mesh();
             int start = first.firstIndex();
             if (!contiguous) {
+                iris.addAll(ranges);
                 int[] indices = new int[count];
                 int offset = 0;
                 for (var range : ranges) {
@@ -127,8 +138,10 @@ public final class PartSelection implements IntPredicate {
                 start = 0;
                 bytes += (long) count * Integer.BYTES;
             }
-            output.add(new RenderBatch(mesh, start, count, first.texture(), RenderCategory.CUTOUT,
-                    first.mode(), first.doubleSided()));
+            var combined = new RenderBatch(mesh, start, count, first.texture(), RenderCategory.CUTOUT,
+                    first.mode(), first.doubleSided());
+            output.add(combined);
+            if (contiguous) iris.add(combined);
         }
         run.clear();
         return bytes;
@@ -136,6 +149,7 @@ public final class PartSelection implements IntPredicate {
 
     public List<ModelPart> parts() { return parts; }
     public List<RenderBatch> batches() { return batches; }
+    public List<RenderBatch> irisBatches() { return irisBatches; }
     @Override public boolean test(int index) { return indices.get(index); }
 }
 

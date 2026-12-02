@@ -57,7 +57,7 @@ public record VehiclePose(Body body, Bogie frontBogie, Bogie rearBogie) {
     /** Source-local geometry to body-local geometry; static offsets are applied exactly once. */
     public Bogie partTransform(VehicleDefinition.Instance part) {
         var offset = part.offset();
-        if (part.role() == VehiclePartRole.BODY) {
+        if (!part.role().followsRail()) {
             return new Bogie(new TrackVector(offset.x(), offset.y(), offset.z()), 0, 0, 0, 1);
         }
         var bogie = part.role() == VehiclePartRole.FRONT_BOGIE ? frontBogie : rearBogie;

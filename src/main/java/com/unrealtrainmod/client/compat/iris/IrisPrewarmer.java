@@ -22,27 +22,28 @@ public final class IrisPrewarmer {
     public static void schedule(Collection<LoadedModel.Source> sources) {
         scheduled = true;
         var batches = Collections.newSetFromMap(new IdentityHashMap<RenderBatch, Boolean>());
-        // Include whole-model and script-specific selections without duplicating batch objects.
-        for (var source : sources) for (var batch : source.visibleParts().batches()) {
-            batches.add(batch);
-        }
+        // Register the same ranges the Iris draw sink consumes.
         for (var source : sources) {
+            batches.addAll(source.visibleParts().irisBatches());
             for (var binding : source.irBindings().values()) {
-                for (var selection : binding.staticParts().values()) for (var batch : selection.batches()) {
-                    batches.add(batch);
+                for (var selection : binding.staticParts().values()) {
+                    batches.addAll(selection.irisBatches());
                 }
-                for (var parts : binding.parts().values()) for (var part : parts) for (var batch : part.selection().batches()) {
-                    batches.add(batch);
+                for (var selection : binding.rigidParts().values()) {
+                    batches.addAll(selection.irisBatches());
+                }
+                for (var parts : binding.parts().values()) for (var part : parts) {
+                    batches.addAll(part.selection().irisBatches());
                 }
             }
-            for (var selection : source.bodyParts().values()) for (var batch : selection.batches()) {
-                batches.add(batch);
+            for (var selection : source.bodyParts().values()) {
+                batches.addAll(selection.irisBatches());
             }
-            for (var action : source.actionSelections().values()) for (var batch : action.selection().batches()) {
-                batches.add(batch);
+            for (var action : source.actionSelections().values()) {
+                batches.addAll(action.selection().irisBatches());
             }
-            for (var part : source.parts()) for (var batch : part.batches()) {
-                batches.add(batch);
+            for (var part : source.parts()) {
+                batches.addAll(part.batches());
             }
         }
         // Register descriptors only. A source's first accepted upload can then include all known ranges once.

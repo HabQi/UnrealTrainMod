@@ -7,11 +7,14 @@ package com.unrealtrainmod.client.renderer;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.LoadedModel.Detail;
+import com.unrealtrainmod.client.model.LoadedModel.Reduction;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehiclePose;
 import com.unrealtrainmod.model.ModelSource;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -31,8 +34,37 @@ public final class TrainModelRenderer {
 
     /** Running or placed world vehicle: each source owns its part transform, then a script or the static geometry. */
     public static void render(LoadedModel model, VehiclePose vehiclePose, TrainEntity entity, float partialTick,
-                              PoseStack pose, int light) {
-        submit(WORLD, model, vehiclePose, entity, partialTick, pose, light);
+                              PoseStack pose, int light, Detail detail) {
+        if (detail == Detail.REDUCED) {
+            var reduction = model.requestReduction();
+            if (reduction == Reduction.READY && reducedReady(model)) {
+                submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
+                return;
+            }
+            boolean uploadFailed = reduction == Reduction.READY
+                    && model.instances().stream().anyMatch(instance -> instance.lod().result().geometry().uploadFailed());
+            if (reduction != Reduction.UNAVAILABLE && !uploadFailed
+                    && !model.instances().stream().allMatch(instance -> instance.model().resident())) return;
+            detail = Detail.RIGID;
+        }
+        if (detail == Detail.RIGID) {
+            if (ready(model)) submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.RIGID);
+            else if (model.reduction() == Reduction.READY && reducedReady(model))
+                submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
+            return;
+        }
+        if (ready(model)) submitReady(WORLD, model, vehiclePose, entity, partialTick, pose, light);
+        else if (!forceFullDetail(entity) && model.reduction() == Reduction.READY
+                && model.instances().stream().allMatch(instance -> instance.lod().result().geometry().resident())
+                && reducedReady(model)) {
+            submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
+        }
+    }
+
+    public static boolean forceFullDetail(TrainEntity entity) {
+        var minecraft = Minecraft.getInstance();
+        return minecraft.gameRenderer.getMainCamera().getEntity() == entity
+                || minecraft.player != null && minecraft.player.getVehicle() == entity;
     }
 
     /** Static display model with no entity and no rail pose; scripts run in the entity-less preview context. */
@@ -48,6 +80,11 @@ public final class TrainModelRenderer {
     public static void submit(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
                                TrainEntity entity, float partialTick, PoseStack pose, int light) {
         if (queue instanceof ModelRenderQueue && !ready(model)) return;
+        submitReady(queue, model, vehiclePose, entity, partialTick, pose, light);
+    }
+
+    private static void submitReady(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
+                                    TrainEntity entity, float partialTick, PoseStack pose, int light) {
         var stats = queue.statistics();
         long submitStart = stats == null ? 0L : System.nanoTime();
         int previousLights = queue.lights();
@@ -82,13 +119,7 @@ public final class TrainModelRenderer {
                         // A working body script owns every body part, including any part named by a door action.
                         VehicleActionRenderer.submit(queue, instance, entity, partialTick, pose, light, true);
                     }
-                    var rollsigns = instance.rollsigns();
-                    if (!rollsigns.isEmpty()) {
-                        int index = entity == null ? 0 : entity.rollsignIndex();
-                        var frame = rollsigns.get(index >= 0 && index < rollsigns.size() ? index : 0);
-                        queue.submitGeometry(instance.model(), frame.lit(), pose, light);
-                        queue.submitGeometry(instance.model(), frame.fullBright(), pose.last(), light, false, ROLLSIGN_FULL_BRIGHT);
-                    }
+                    submitRollsign(queue, instance, instance.model(), entity, pose, light);
                 } finally {
                     pose.popPose();
                 }
@@ -97,6 +128,56 @@ public final class TrainModelRenderer {
             queue.lights(previousLights);
             if (stats != null) stats.addSubmission(System.nanoTime() - submitStart);
         }
+    }
+
+    public static void submitRigid(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
+                                   TrainEntity entity, PoseStack pose, int light, Detail detail) {
+        var stats = queue.statistics();
+        long start = stats == null ? 0L : System.nanoTime();
+        int previousLights = queue.lights();
+        queue.lights(entity.lights());
+        try {
+            for (var instance : model.instances()) {
+                long poseStart = stats == null ? 0L : System.nanoTime();
+                pose.pushPose();
+                try {
+                    transformInstance(instance, vehiclePose, pose);
+                    if (stats != null) stats.addPose(System.nanoTime() - poseStart);
+                    var reduced = detail == Detail.REDUCED ? instance.lod().result() : null;
+                    var geometry = reduced == null ? instance.model() : reduced.geometry();
+                    queue.submitGeometry(geometry, reduced == null ? instance.rigidParts() : reduced.selection(), pose, light);
+                    submitRollsign(queue, instance, geometry, entity, pose, light);
+                } finally {
+                    pose.popPose();
+                }
+            }
+        } finally {
+            queue.lights(previousLights);
+            if (stats != null) {
+                stats.rigidVehicle(detail == Detail.REDUCED);
+                stats.addSubmission(System.nanoTime() - start);
+            }
+        }
+    }
+
+    private static void submitRollsign(ModelDrawSink queue, LoadedModel.Instance instance, LoadedModel.Geometry geometry,
+                                       TrainEntity entity, PoseStack pose, int light) {
+        var rollsigns = instance.rollsigns();
+        if (rollsigns.isEmpty()) return;
+        int index = entity == null ? 0 : entity.rollsignIndex();
+        var frame = rollsigns.get(index >= 0 && index < rollsigns.size() ? index : 0);
+        queue.submitGeometry(geometry, frame.lit(), pose, light);
+        queue.submitGeometry(geometry, frame.fullBright(), pose.last(), light, false, ROLLSIGN_FULL_BRIGHT);
+    }
+
+    private static boolean reducedReady(LoadedModel model) {
+        boolean ready = true;
+        for (var instance : model.instances()) {
+            var geometry = instance.lod().result().geometry();
+            ready &= geometry.texturesReady();
+            ready &= geometry.nativeReady() && !geometry.uploadFailed();
+        }
+        return ready;
     }
 
     public static boolean ready(LoadedModel model) {

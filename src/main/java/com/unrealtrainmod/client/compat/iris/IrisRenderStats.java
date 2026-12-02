@@ -21,13 +21,13 @@ public final class IrisRenderStats {
             POSE_SNAPSHOTS = 27, POSE_VALUES = 28, POSE_RUNS = 29, POSE_GROUPS = 30, LIGHT_GROUPS = 31,
             RANGE_CPU = 32, RANGE_BEFORE = 33, RANGE_AFTER = 34, MERGE_CPU = 35,
             BIND_REQUESTS = 36, COMMAND_GROWTH = 37, PREPARED_GROWTH = 38, VIEW_POSE_GROWTH = 39,
-            OPAQUE_CALLS = 40, MULTI_CALLS = 41, MULTI_RANGES = 42;
+            OPAQUE_CALLS = 40, MULTI_CALLS = 41, MULTI_RANGES = 42, RIGID_VEHICLES = 43, REDUCED_VEHICLES = 44;
     private static final Window[] WINDOWS = {new Window("Vehicle"), new Window("Track")};
     private static Sample current;
 
     private static final class Window {
         final String name;
-        final long[][] values = new long[2][43];
+        final long[][] values = new long[2][REDUCED_VEHICLES + 1];
         final long[] viewFrame = {-1, -1};
         final RangeSample[] ranges = new RangeSample[2];
         final IrisGpuTimer[] timers = new IrisGpuTimer[3];
@@ -57,13 +57,14 @@ public final class IrisRenderStats {
         void logState(int slot) {
             var v = values[slot];
             if (v[0] == 0) return;
-            LOGGER.info("Vehicle Iris state [{}] | perView scopes={} opaqueGroups={} stateSetups={} shaderApplies={} matrixChanges={} bufferBinds={} bufferBindRequests={} bufferBindsSaved={} "
+            LOGGER.info("Vehicle Iris state [{}] | perView rigidVehicles={} reducedVehicles={} scopes={} opaqueGroups={} stateSetups={} shaderApplies={} matrixChanges={} bufferBinds={} bufferBindRequests={} bufferBindsSaved={} "
                             + "| opaque poseSnapshots={} poseValues={} poseRunsBefore={} poseGroups={} lightGroups={} poseRunsSaved={} "
                             + "rangeCallsBefore={} rangeCallsAfter={} rangeCallsSaved={} "
                             + "opaqueDrawCalls={} multiDrawCalls={} multiDrawRanges={} multiDrawSaved={} "
                             + "| cpu group={} merge={} ranges={} capture={} direct={} restore={} ms/view | gpuOpaqueRange={} gpuTranslucentRange={} "
                             + "| window preparePoolGrowth commands={} prepared={} viewPoses={}",
-                    slot == 0 ? "main" : "shadow", average(v[SCOPES], v[0]), average(v[GROUPS], v[0]),
+                    slot == 0 ? "main" : "shadow", average(v[RIGID_VEHICLES], v[0]), average(v[REDUCED_VEHICLES], v[0]),
+                    average(v[SCOPES], v[0]), average(v[GROUPS], v[0]),
                     average(v[SETUPS], v[0]), average(v[APPLIES], v[0]), average(v[MATRICES], v[0]), average(v[BINDS], v[0]),
                     average(v[BIND_REQUESTS], v[0]), average(v[BIND_REQUESTS] - v[BINDS], v[0]),
                     average(v[POSE_SNAPSHOTS], v[0]), average(v[POSE_VALUES], v[0]), average(v[POSE_RUNS], v[0]),
@@ -113,6 +114,7 @@ public final class IrisRenderStats {
         private long rangeBefore, rangeAfter, mergeNanos;
         private long commandGrowth, preparedGrowth, viewPoseGrowth;
         private long opaqueCalls, multiCalls, multiRanges;
+        private long rigidVehicles, reducedVehicles;
         private Sample(Window window, boolean shadow, boolean submission) {
             this.window = window;
             slot = shadow ? 1 : 0;
@@ -143,6 +145,8 @@ public final class IrisRenderStats {
             v[RANGE_BEFORE] += rangeBefore; v[RANGE_AFTER] += rangeAfter; v[MERGE_CPU] += mergeNanos;
             v[COMMAND_GROWTH] += commandGrowth; v[PREPARED_GROWTH] += preparedGrowth; v[VIEW_POSE_GROWTH] += viewPoseGrowth;
             v[OPAQUE_CALLS] += opaqueCalls; v[MULTI_CALLS] += multiCalls; v[MULTI_RANGES] += multiRanges;
+            v[RIGID_VEHICLES] += rigidVehicles;
+            v[REDUCED_VEHICLES] += reducedVehicles;
             if (System.nanoTime() - window.start < 5_000_000_000L) return;
             var main = window.values[0]; var shadow = window.values[1];
             LOGGER.info(
@@ -250,6 +254,12 @@ public final class IrisRenderStats {
     static void preparedPoolGrew() { if (current != null) current.preparedGrowth++; }
     static void viewPosePoolGrew() { if (current != null) current.viewPoseGrowth++; }
     public static long clock() { return current == null ? 0 : System.nanoTime(); }
+    static void rigidVehicle(boolean reduced) {
+        if (current != null) {
+            if (reduced) current.reducedVehicles++;
+            else current.rigidVehicles++;
+        }
+    }
     public static void prepare(long start) { if (current != null) current.prepare += Math.max(0, System.nanoTime() - start - current.draw); }
     public static void sort(long start) { if (current != null) current.sort += System.nanoTime() - start; }
     public static void submit(long start) { if (current != null) current.draw += System.nanoTime() - start; }

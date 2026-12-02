@@ -9,9 +9,15 @@ import com.mojang.math.Axis;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.unrealtrainmod.client.compat.iris.IrisModelRenderer;
+import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.LoadedModel.Detail;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
+import java.lang.ref.WeakReference;
+import java.util.Map;
+import java.util.WeakHashMap;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
@@ -21,17 +27,25 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 
 public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
+    private static final double RIGID_ENTER_SQUARED = 64 * 64;
+    private static final double RIGID_EXIT_SQUARED = 48 * 48;
+    private static final double REDUCED_ENTER_SQUARED = 128 * 128;
+    private static final double REDUCED_EXIT_SQUARED = 104 * 104;
+    private record Requested(WeakReference<LoadedModel> model, Detail detail) {}
+    private final Map<TrainEntity, Requested> distant = new WeakHashMap<>();
+
     public TrainEntityRenderer(EntityRendererProvider.Context context) { super(context); }
 
     @Override
     public void render(TrainEntity entity, float yaw, float partialTick, PoseStack pose,
                        MultiBufferSource buffers, int light) {
-        var stats = IrisCompat.active() ? null : TrainModelRenderer.worldStatistics();
+        boolean iris = IrisCompat.active();
+        var stats = iris ? null : TrainModelRenderer.worldStatistics();
         if (stats != null) stats.vehicle(entity.getModelId());
         long entityStart = stats == null ? 0L : System.nanoTime();
         var model = ClientModelManager.INSTANCE.model(entity.getModelId());
         long poseStart = stats == null ? 0L : System.nanoTime();
-        var vehiclePose = IrisCompat.active() ? IrisModelRenderer.vehiclePose(entity, partialTick) : entity.renderPose(partialTick);
+        var vehiclePose = iris ? IrisModelRenderer.vehiclePose(entity, partialTick) : entity.renderPose(partialTick);
         if (stats != null) stats.addPose(System.nanoTime() - poseStart);
         pose.pushPose();
         try {
@@ -64,14 +78,34 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
             } else {
                 // A placed vehicle may have no rail pose yet. Keep the entity and partial tick anyway, so door
                 // actions and scripts read authoritative state instead of the entity-less preview context.
-                if (IrisCompat.active()) IrisModelRenderer.render(entity, model, vehiclePose, entity, partialTick, pose, buffers, light);
-                else TrainModelRenderer.render(model, vehiclePose, entity, partialTick, pose, light);
+                var detail = detail(entity, model);
+                if (iris) IrisModelRenderer.render(entity, model, vehiclePose, entity, partialTick, pose, buffers, light, detail);
+                else TrainModelRenderer.render(model, vehiclePose, entity, partialTick, pose, light, detail);
             }
         } finally {
             pose.popPose();
             if (stats != null) stats.addEntity(System.nanoTime() - entityStart);
         }
         super.render(entity, yaw, partialTick, pose, buffers, light);
+    }
+
+    private Detail detail(TrainEntity entity, LoadedModel model) {
+        if (!model.rigidAvailable() || TrainModelRenderer.forceFullDetail(entity)) {
+            distant.remove(entity);
+            return Detail.FULL;
+        }
+        var last = distant.get(entity);
+        boolean sameModel = last != null && last.model().get() == model;
+        var previous = sameModel ? last.detail() : Detail.FULL;
+        var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
+        double distance = entity.getBoundingBox().distanceToSqr(camera.getPosition());
+        var detail = distance >= (previous == Detail.REDUCED ? REDUCED_EXIT_SQUARED : REDUCED_ENTER_SQUARED)
+                ? Detail.REDUCED
+                : distance >= (previous == Detail.FULL ? RIGID_ENTER_SQUARED : RIGID_EXIT_SQUARED)
+                ? Detail.RIGID : Detail.FULL;
+        if (detail == Detail.FULL) distant.remove(entity);
+        else if (!sameModel || detail != previous) distant.put(entity, new Requested(new WeakReference<>(model), detail));
+        return detail;
     }
 
     private static void lineBox(ModelBounds bounds, PoseStack pose, MultiBufferSource buffers) {

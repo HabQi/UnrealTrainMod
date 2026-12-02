@@ -21,7 +21,10 @@ import net.minecraft.resources.ResourceLocation;
 
 /** Packs static cutout geometry once; part selections and the visible union only differ in index ranges. */
 final class OpaqueBatchMerger {
-    record Result(List<ModelPart> parts, List<RenderBatch> visibleBatches) {}
+    record Result(List<ModelPart> parts, List<RenderBatch> visibleBatches,
+                  Map<IndexedMesh, List<TileRange>> tiles) {}
+    record Tile(ResourceLocation texture, float scaleU, float scaleV) {}
+    record TileRange(Tile tile, int first, int end) {}
     private record Key(ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided) {
         static Key of(RenderBatch batch, Map<ResourceLocation, TextureAtlas.Region> regions) {
             var region = regions.get(batch.texture());
@@ -43,11 +46,11 @@ final class OpaqueBatchMerger {
         return states.size();
     }
 
-    static Result merge(List<ModelPart> parts, Map<ResourceLocation, TextureAtlas.Region> regions) {
+    static Result merge(List<ModelPart> parts, List<ModelPart> packingOrder, Map<ResourceLocation, TextureAtlas.Region> regions) {
         var groups = new LinkedHashMap<Key, Group>();
         // Visible ranges form a prefix in every group, so the default selection needs one draw per state.
         for (int pass = 0; pass < 2; pass++) {
-            for (var part : parts) {
+            for (var part : packingOrder) {
                 if (part.visible() != (pass == 0)) continue;
                 var byState = new LinkedHashMap<Key, List<RenderBatch>>();
                 for (var batch : part.batches()) {
@@ -62,6 +65,7 @@ final class OpaqueBatchMerger {
         var replacements = new ArrayList<Map<Key, RenderBatch>>();
         for (int i = 0; i < parts.size(); i++) replacements.add(new HashMap<>());
         var visibleByState = new HashMap<Key, RenderBatch>();
+        var tiles = new HashMap<IndexedMesh, List<TileRange>>();
         for (var group : groups.values()) {
             var mesh = new IndexedMesh(group.vertices.toFloatArray(), group.colors.toIntArray(), group.indices.toIntArray());
             for (var range : group.ranges) {
@@ -69,6 +73,7 @@ final class OpaqueBatchMerger {
             }
             if (group.visibleIndexCount > 0) {
                 visibleByState.put(group.key, group.batch(mesh, 0, group.visibleIndexCount));
+                tiles.put(mesh, List.copyOf(group.tiles));
             }
         }
 
@@ -93,7 +98,7 @@ final class OpaqueBatchMerger {
             }
             mergedParts.add(new ModelPart(part.index(), part.name(), part.visible(), batches));
         }
-        return new Result(List.copyOf(mergedParts), List.copyOf(visibleBatches));
+        return new Result(List.copyOf(mergedParts), List.copyOf(visibleBatches), Map.copyOf(tiles));
     }
 
     private static final class Group {
@@ -103,6 +108,7 @@ final class OpaqueBatchMerger {
         // Array identity retains the original vertex sharing; texture selects the UV transform.
         private final Map<VertexSource, int[]> remaps = new HashMap<>();
         private final List<Range> ranges = new ArrayList<>();
+        private final List<TileRange> tiles = new ArrayList<>();
         private int visibleIndexCount;
 
         private Group(Key key) { this.key = key; }
@@ -112,6 +118,7 @@ final class OpaqueBatchMerger {
             for (var batch : batches) {
                 var mesh = batch.mesh();
                 var region = regions.get(batch.texture());
+                int tileFirst = indices.size();
                 int[] remap = remaps.computeIfAbsent(new VertexSource(mesh.vertices(), batch.texture()), ignored -> {
                     int[] mapping = new int[mesh.colors().length];
                     Arrays.fill(mapping, -1);
@@ -133,6 +140,15 @@ final class OpaqueBatchMerger {
                         colors.add(mesh.colors()[source]);
                     }
                     indices.add(target);
+                }
+                if (part.visible()) {
+                    var tile = region == null ? new Tile(batch.texture(), 1, 1)
+                            : new Tile(batch.texture(), (float)region.pageWidth() / region.width(),
+                                    (float)region.pageHeight() / region.height());
+                    if (!tiles.isEmpty() && tiles.getLast().tile().equals(tile)) {
+                        tileFirst = tiles.removeLast().first();
+                    }
+                    tiles.add(new TileRange(tile, tileFirst, indices.size()));
                 }
             }
             ranges.add(new Range(part.index(), first, indices.size() - first));

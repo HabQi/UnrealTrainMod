@@ -13,4 +13,5 @@ import java.util.Map;
 public record IrModelBinding(Map<VehiclePartRole, PartSelection> staticParts,
                               Map<VehiclePartRole, List<IrModelPart>> parts,
                               Map<Integer, IrAnimatrix> animations,
-                              Map<VehiclePartRole, List<IrPickPart>> picking) {}
+                              Map<VehiclePartRole, List<IrPickPart>> picking,
+                              Map<VehiclePartRole, PartSelection> rigidParts) {}

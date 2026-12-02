@@ -39,6 +39,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
     private ClientModelManager() {}
     public LoadedModel model(ResourceLocation id) { return id == null ? null : models.get(id); }
     public void releaseGpu() { sources.values().forEach(LoadedModel.Source::close); }
+    public void releaseLodGpu() { sources.values().forEach(LoadedModel.Source::releaseLodGpu); }
 
     public void prewarmIris() {
         if (!com.unrealtrainmod.client.compat.iris.IrisPrewarmer.scheduled()) {
@@ -80,7 +81,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             }
             for (var entry : prepared.sources().entrySet()) {
                 var source = entry.getValue();
-                uploaded.put(entry.getKey(), new LoadedModel.Source(source));
+                uploaded.put(entry.getKey(), new LoadedModel.Source(entry.getKey().model(), source));
             }
             var loaded = new HashMap<ResourceLocation, LoadedModel>();
             for (var vehicle : prepared.vehicles()) {

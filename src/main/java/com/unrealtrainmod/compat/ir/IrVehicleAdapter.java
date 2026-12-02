@@ -111,7 +111,7 @@ final class IrVehicleAdapter {
         var parts = new ArrayList<VehicleDefinition.Instance>();
         groups.forEach((role, builder) -> {
             double z = switch (role) {
-                case BODY -> 0;
+                case BODY, ADDITIONAL_BOGIE -> 0;
                 case FRONT_BOGIE -> spec.frontBogieOffset();
                 case REAR_BOGIE -> spec.rearBogieOffset();
             };

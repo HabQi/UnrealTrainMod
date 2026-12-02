@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.model;
 
 import com.unrealtrainmod.client.renderer.RenderBatch;
+import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.vehicle.VehicleAction;
 import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
 import com.unrealtrainmod.compat.rtm.RtmRollsign;
@@ -17,6 +18,7 @@ public record PreparedModel(List<ModelPart> parts, PartSelection visibleParts,
                             Map<Set<String>, PartSelection> bodyParts,
                             Map<VehicleAction, ActionSelection> actionSelections,
                             Map<String, PartSelection> partsByName, Map<IrVehicleDefinition, IrModelBinding> irBindings,
-                            Map<RtmRollsign, List<RollsignFrame>> rollsigns, List<RenderBatch> batches) {
+                            Map<RtmRollsign, List<RollsignFrame>> rollsigns, List<RenderBatch> batches,
+                            Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles, String packageDigest) {
     public record RollsignFrame(PartSelection lit, PartSelection fullBright) {}
 }

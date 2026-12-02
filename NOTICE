@@ -30,6 +30,8 @@ license; see TEMPLATE_LICENSE.txt. Rights independently granted by the
 template's copyright holders under that MIT license remain available.
 Nashorn (org.openjdk.nashorn:nashorn-core, provided by NeoForge at
 runtime) remains subject to GPL version 2 with the Classpath Exception.
+The Windows x64 vehicle LOD library incorporates meshoptimizer v1.3 under
+the MIT license. See META-INF/licenses/meshoptimizer-LICENSE.md in the JAR.
 Other third-party components remain subject to their respective licenses.
 
 Sources and implementation references

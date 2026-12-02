@@ -18,10 +18,10 @@ public interface ModelDrawSink {
     int lights();
     void lights(int value);
 
-    void submitGeometry(LoadedModel.Source source, PartSelection selection, PoseStack.Pose pose,
+    void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                         int light, boolean directionalLighting);
 
-    void submitGeometry(LoadedModel.Source source, PartSelection selection, PoseStack.Pose pose,
+    void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                         int light, boolean directionalLighting, SurfaceLighting lighting);
 
     void submitFlare(IrLightingDefinition.Flare flare,
@@ -29,7 +29,7 @@ public interface ModelDrawSink {
 
     default InstancingStats statistics() { return null; }
 
-    default void submitGeometry(LoadedModel.Source source, PartSelection selection, PoseStack pose, int light) {
+    default void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack pose, int light) {
         submitGeometry(source, selection, pose.last(), light, true);
     }
 

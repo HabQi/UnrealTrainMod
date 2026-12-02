@@ -41,7 +41,7 @@ public record VehicleDefinition(ResourceLocation id, String name, PackageAsset c
 
     public VehicleDefinition withMotionSpec(VehicleMotionSpec spec) {
         var calibrated = parts.stream().map(part -> {
-            if (part.source().format() != ModelSource.Format.IR_OBJ || part.role() == VehiclePartRole.BODY) return part;
+            if (part.source().format() != ModelSource.Format.IR_OBJ || !part.role().followsRail()) return part;
             double z = part.role() == VehiclePartRole.FRONT_BOGIE
                     ? spec.frontBogieOffset() : spec.rearBogieOffset();
             return new Instance(part.source(), part.offset(), part.role(),

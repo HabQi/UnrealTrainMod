@@ -5,5 +5,7 @@
 package com.unrealtrainmod.vehicle;
 
 public enum VehiclePartRole {
-    BODY, FRONT_BOGIE, REAR_BOGIE
+    BODY, FRONT_BOGIE, REAR_BOGIE, ADDITIONAL_BOGIE;
+
+    public boolean followsRail() { return this == FRONT_BOGIE || this == REAR_BOGIE; }
 }
