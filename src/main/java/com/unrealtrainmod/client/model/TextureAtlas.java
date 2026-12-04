@@ -39,6 +39,8 @@ final class TextureAtlas {
             float normalized = (float)((v - offsetV) * uvScale);
             return (y + normalized * height) / pageHeight;
         }
+        float sourceU(float u) { return (float)((u * pageWidth - x) / width / uvScale + offsetU); }
+        float sourceV(float v) { return (float)((v * pageHeight - y) / height / uvScale + offsetV); }
     }
 
     private record Tile(ResourceLocation texture, NativeImage image, UvBounds uniformUvs) {}

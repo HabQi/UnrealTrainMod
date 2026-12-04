@@ -7,6 +7,7 @@ package com.unrealtrainmod.compat.rtm.script;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.PartSelection;
+import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot.Draw;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -18,19 +19,13 @@ import java.util.List;
  * static fallback. Commands are only submitted after the script returns successfully.
  */
 final class ScriptDrawContext extends ScriptMatrixContext {
-    private record Command(PartSelection selection, PoseStack.Pose pose, int light, boolean directionalLighting) {}
-
-    private final ModelDrawSink queue;
-    private final LoadedModel.Source source;
     private final ScriptPartResolver parts;
-    private final List<Command> commands = new ArrayList<>();
+    private final List<Draw> commands = new ArrayList<>();
     private int light;
     private boolean directionalLighting = true;
 
-    ScriptDrawContext(ModelDrawSink queue, LoadedModel.Source source, ScriptPartResolver parts, PoseStack pose, int light) {
+    ScriptDrawContext(ScriptPartResolver parts, PoseStack pose, int light) {
         super(pose);
-        this.queue = queue;
-        this.source = source;
         this.parts = parts;
         this.light = light;
     }
@@ -49,15 +44,17 @@ final class ScriptDrawContext extends ScriptMatrixContext {
             var selection = parts.selection(name);
             if (selection == null || !drawn.add(selection)) continue;
             if (snapshot == null) snapshot = pose.last().copy();
-            commands.add(new Command(selection, snapshot, light, directionalLighting));
+            commands.add(new Draw(selection, snapshot, light, directionalLighting));
         }
     }
 
-    void submit() {
+    void submit(ModelDrawSink queue, LoadedModel.Source source) {
         for (var command : commands) {
             queue.submitGeometry(source, command.selection(), command.pose(), command.light(), command.directionalLighting());
         }
     }
+
+    List<Draw> capture() { return List.copyOf(commands); }
 
     @Override
     void discard() {

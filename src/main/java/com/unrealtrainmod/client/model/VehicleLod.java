@@ -1,15 +1,20 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.client.model;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.RenderCategory;
+import com.unrealtrainmod.client.renderer.ModelDrawSink;
+import com.unrealtrainmod.client.renderer.ModelRenderQueue;
 import com.unrealtrainmod.client.renderer.RenderBatch;
+import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.cache.ModelCache;
-import com.unrealtrainmod.vehicle.VehiclePartRole;
+import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
+import java.io.BufferedOutputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -19,41 +24,143 @@ import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
-import java.util.Collections;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import net.minecraft.resources.ResourceLocation;
 import org.slf4j.LoggerFactory;
 
-/** One source-local rigid selection and its independently resident reduced geometry. */
+/** LOD2 uses the selections and draw state of one prepared LOD1 rigid part. */
 public final class VehicleLod {
-    public record Result(PartSelection selection, LoadedModel.Geometry geometry, long bytes) {}
-    record Candidate(int[][] indices, long originalTriangles, long triangles, long bytes) {}
+    record Group(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose localPose,
+                 int light, boolean directionalLighting) {
+        static Group rigid(LoadedModel.Source source, PartSelection selection) {
+            return new Group(source, selection, null, VehicleScriptSnapshot.AMBIENT_LIGHT, true);
+        }
+    }
+
+    private record Draw(Group group, PartSelection original, PartSelection cold, PartSelection replacement) {}
+    private record Piece(ResourceLocation texture, IndexedMesh mesh) {}
+    private record Replacement(int[] indices, List<Piece> pieces, int planarRemoved, int partialEdgeRemoved,
+                               int partialEdgeVerticesRemoved, float error) {
+        int indexCount() {
+            int size = indices.length;
+            for (var piece : pieces) size += piece.mesh.indices().length;
+            return size;
+        }
+    }
+    record Candidate(Replacement[] replacements, long originalTriangles, long triangles, long bytes) {}
     private record Compact(IndexedMesh mesh, int[] sourceVertices) {}
+    private static final String CACHE_RECIPE = VehicleMeshOptimizer.RECIPE + "-planar-regions-1";
     private static final org.slf4j.Logger LOGGER = LoggerFactory.getLogger(VehicleLod.class);
+
+    public static final class Result {
+        private final List<Draw> draws;
+        private final LoadedModel.Geometry changed;
+        private final Map<LoadedModel.Geometry, LoadedModel.Geometry> cold;
+        private final long bytes;
+
+        private Result(List<Draw> draws, LoadedModel.Geometry changed,
+                       Map<LoadedModel.Geometry, LoadedModel.Geometry> cold, long bytes) {
+            this.draws = List.copyOf(draws);
+            this.changed = changed;
+            this.cold = Map.copyOf(cold);
+            this.bytes = bytes;
+        }
+
+        public boolean nativeReady() {
+            boolean ready = changed.texturesReady() && !changed.texturesFailed();
+            ready &= changed.nativeReady() && !changed.uploadFailed();
+            for (var entry : cold.entrySet()) {
+                var copy = entry.getValue();
+                ready &= copy.texturesReady() && !copy.texturesFailed();
+                if (!entry.getKey().resident()) ready &= copy.nativeReady() && !copy.uploadFailed();
+            }
+            return ready;
+        }
+
+        public boolean nativeResident() {
+            if (!changed.resident()) return false;
+            for (var entry : cold.entrySet()) {
+                if (!entry.getKey().resident() && !entry.getValue().resident()) return false;
+            }
+            return true;
+        }
+
+        public boolean uploadFailed() {
+            if (changed.uploadFailed() || changed.texturesFailed()) return true;
+            for (var entry : cold.entrySet()) {
+                if (entry.getValue().texturesFailed() || !entry.getKey().resident() && entry.getValue().uploadFailed()) return true;
+            }
+            return false;
+        }
+
+        public LoadedModel.Geometry originalGeometry(ModelDrawSink queue, LoadedModel.Geometry source) {
+            if (queue instanceof ModelRenderQueue && !source.resident()) return cold.getOrDefault(source, source);
+            return source;
+        }
+
+        public void submit(ModelDrawSink queue, PoseStack pose, int ambientLight) {
+            Group active = null;
+            PoseStack.Pose current = null;
+            int light = ambientLight;
+            for (var draw : draws) {
+                var group = draw.group;
+                if (active != group) {
+                    active = group;
+                    current = pose.last();
+                    if (group.localPose != null) {
+                        current = current.copy();
+                        current.pose().mul(group.localPose.pose());
+                        current.normal().mul(group.localPose.normal());
+                    }
+                    light = group.light == VehicleScriptSnapshot.AMBIENT_LIGHT ? ambientLight : group.light;
+                }
+                if (draw.replacement != null) {
+                    queue.submitGeometry(changed, draw.replacement, current, light, group.directionalLighting);
+                } else {
+                    var geometry = originalGeometry(queue, group.source);
+                    queue.submitGeometry(geometry, geometry == group.source ? draw.original : draw.cold,
+                            current, light, group.directionalLighting);
+                }
+            }
+        }
+
+        private void releaseGpu() {
+            changed.close();
+            cold.values().forEach(LoadedModel.Geometry::close);
+        }
+    }
+
+    private final LoadedModel.Source source;
     private final PackageAsset asset;
-    private final String packageDigest;
-    private final VehiclePartRole role;
-    private final PartSelection original;
+    private final String packageDigest, slot;
+    private final List<Group> groups;
+    private final List<RenderBatch> batches;
     private final Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles;
     private final Collection<List<PreparedModel.RollsignFrame>> rollsigns;
+    private final boolean voxel;
     private ModelPreparation.Ticket<Candidate> pending;
     private ModelPreparation.Ticket<Result> packing;
     private Candidate candidate;
     private Result result;
     private boolean unavailable;
 
-    VehicleLod(PackageAsset asset, String packageDigest, VehiclePartRole role, PartSelection original,
+    VehicleLod(LoadedModel.Source source, PackageAsset asset, String packageDigest, String slot, List<Group> groups,
                Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles,
-               Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
+               Collection<List<PreparedModel.RollsignFrame>> rollsigns, boolean voxel) {
+        this.source = source;
         this.asset = asset;
         this.packageDigest = packageDigest;
-        this.role = role;
-        this.original = original;
+        this.slot = slot;
+        this.groups = groups;
+        this.batches = groups.stream().flatMap(group -> group.selection.batches().stream()).toList();
         this.tiles = tiles;
         this.rollsigns = rollsigns;
+        this.voxel = voxel;
     }
 
     public Result result() { return result; }
@@ -63,16 +170,18 @@ public final class VehicleLod {
     void request() {
         if (candidate != null || unavailable) return;
         if (pending == null) {
-            pending = ModelPreparation.geometry(this::prepareIndices, value -> value == null ? 0 : value.bytes(), ignored -> {});
-            return;
+            pending = ModelPreparation.geometry(this::prepareCandidate, value -> value == null ? 0 : value.bytes, ignored -> {});
+            if (pending != null) pending.whenReady(this::publishCandidate);
         }
-        if (!pending.ready()) return;
+    }
+
+    private void publishCandidate() {
         try {
             candidate = pending.take();
             unavailable = candidate == null;
         } catch (RuntimeException exception) {
             unavailable = true;
-            LOGGER.warn("Vehicle LOD2 preparation failed for {} {}; using LOD1", asset, role, exception);
+            LOGGER.warn("Vehicle LOD2 preparation failed for {} {}; using LOD1", asset, slot, exception);
         } finally {
             pending.close();
             pending = null;
@@ -82,114 +191,211 @@ public final class VehicleLod {
     void releaseGpu() {
         if (pending != null) { pending.close(); pending = null; }
         if (packing != null) { packing.close(); packing = null; }
-        if (result != null) result.geometry().close();
+        if (result != null) result.releaseGpu();
     }
 
     void requestGeometry() {
-        if (result != null || unavailable) return;
-        if (packing == null) {
-            var indices = candidate.indices();
-            packing = ModelPreparation.geometry(() -> compactGeometry(indices), Result::bytes, ignored -> {});
-            return;
-        }
-        if (!packing.ready()) return;
+        if (result != null || unavailable || packing != null) return;
+        var replacements = candidate.replacements;
+        packing = ModelPreparation.geometry(() -> compactGeometry(replacements), value -> value.bytes, ignored -> {});
+        if (packing != null) packing.whenReady(this::publishGeometry);
+    }
+
+    private void publishGeometry() {
         try {
             result = packing.take();
-            candidate = new Candidate(null, candidate.originalTriangles(), candidate.triangles(), 0);
+            candidate = new Candidate(null, candidate.originalTriangles, candidate.triangles, 0);
         } catch (RuntimeException exception) {
             unavailable = true;
-            LOGGER.warn("Vehicle LOD2 geometry packing failed for {} {}; using LOD1", asset, role, exception);
+            LOGGER.warn("Vehicle LOD2 geometry packing failed for {} {}; using LOD1", asset, slot, exception);
         } finally {
             packing.close();
             packing = null;
         }
     }
 
-    private Candidate prepareIndices() {
-        if (!VehicleMeshOptimizer.available()) return null;
-        var batches = original.batches();
+    private Candidate prepareCandidate() {
+        if (!voxel && !VehicleMeshOptimizer.available()) return null;
         try (var cache = new ModelCache("vehicle LOD2")) {
-            String key = VehicleMeshOptimizer.RECIPE + ":" + role + ":" + fingerprint(batches);
+            String key = (voxel ? VehicleVoxelLod.RECIPE : CACHE_RECIPE) + ":" + slot + ":" + fingerprint();
             boolean[] generated = {false};
-            var reduced = cache.load(asset, packageDigest, "vehicle-lod2", key, codec(batches), () -> {
+            var reduced = cache.load(asset, packageDigest, "vehicle-lod2", key, codec(), () -> {
                 generated[0] = true;
-                int[][] indices = new int[batches.size()][];
+                var replacements = new Replacement[batches.size()];
+                var usage = new VehiclePlanarLod.Uses(groups.stream().filter(group -> group.localPose == null)
+                        .flatMap(group -> group.selection.batches().stream()).toList());
                 for (int i = 0; i < batches.size(); i++) {
                     var batch = batches.get(i);
-                    if (batch.category() == RenderCategory.CUTOUT) indices[i] = reduce(batch);
+                    if (reducible(batch)) replacements[i] = voxel ? reduceVoxel(batch) : reduce(batch, usage);
                 }
-                return indices;
+                return replacements;
             });
-            long before = 0, after = 0, bytes = 0;
+            long before = 0, after = 0, indexed = 0, rebuilt = 0, planar = 0, partialEdges = 0;
+            long partialVertices = 0;
+            int outputBatches = 0;
+            float maxError = 0;
+            var standalone = new HashSet<ResourceLocation>();
             for (int i = 0; i < batches.size(); i++) {
                 var batch = batches.get(i);
-                var indices = reduced[i];
-                if (indices != null) bytes += (long)indices.length * Integer.BYTES;
+                var replacement = reduced[i];
                 if (!batch.isLightLayer()) {
                     before += batch.indexCount() / 3;
-                    after += (indices == null ? batch.indexCount() : indices.length) / 3;
+                    after += (replacement == null ? batch.indexCount() : replacement.indexCount()) / 3;
                 }
+                if (replacement == null) { outputBatches++; continue; }
+                indexed += (long)replacement.indices.length * Integer.BYTES;
+                planar += replacement.planarRemoved;
+                partialEdges += replacement.partialEdgeRemoved;
+                partialVertices += replacement.partialEdgeVerticesRemoved;
+                maxError = Math.max(maxError, replacement.error);
+                var textures = new HashSet<ResourceLocation>();
+                if (replacement.indices.length != 0) textures.add(batch.texture());
+                for (var piece : replacement.pieces) {
+                    rebuilt += bytes(piece.mesh);
+                    textures.add(piece.texture);
+                    if (!voxel && !piece.texture.equals(batch.texture())) standalone.add(piece.texture);
+                }
+                outputBatches += textures.size();
             }
-            LOGGER.info("Vehicle LOD2 {} {} cache={} triangles={}->{} indexBytes={}",
-                    asset.entry(), role, generated[0] ? "miss" : "hit", before, after, bytes);
-            return new Candidate(reduced, before, after, bytes);
+            long clustered = voxel ? before - after : 0;
+            LOGGER.info("Vehicle LOD2 {} {} cache={} triangles={}->{} clusterRemoved={} planarRemoved={} partialEdgeRemoved={} partialEdgeVerticesRemoved={} simplifyRemoved={} approximateError={} batches={}->{} standaloneTextures={} indexBytes={} rebuiltBytes={}",
+                    asset.entry(), slot, generated[0] ? "miss" : "hit", before, after, clustered, planar, partialEdges, partialVertices,
+                    before - after - planar - clustered, voxel ? "n/a" : Float.toString(maxError),
+                    batches.size(), outputBatches, standalone.size(), indexed, rebuilt);
+            return new Candidate(reduced, before, after, indexed + rebuilt);
         } catch (IOException exception) {
             throw new IllegalStateException("Cannot prepare cached reduced geometry", exception);
         }
     }
 
-    private Result compactGeometry(int[][] reduced) {
-        var batches = original.batches();
-        var nativeBatches = new ArrayList<RenderBatch>(batches.size());
-        var irisBatches = new ArrayList<RenderBatch>(batches.size());
+    private Result compactGeometry(Replacement[] reduced) {
+        var draws = new ArrayList<Draw>();
+        var changed = new ArrayList<RenderBatch>();
+        var coldBatches = new IdentityHashMap<LoadedModel.Geometry, List<RenderBatch>>();
+        var reusedCopies = new IdentityHashMap<RenderBatch, RenderBatch>();
         long bytes = 0;
-        for (int i = 0; i < batches.size(); i++) {
-            var batch = batches.get(i);
-            var indices = reduced[i];
-            var mesh = batch.mesh();
-            if (indices == null) indices = Arrays.copyOfRange(mesh.indices(), batch.firstIndex(),
-                    batch.firstIndex() + batch.indexCount());
-            var compact = compact(mesh, indices).mesh();
-            var low = new RenderBatch(compact, 0, compact.indices().length, batch.texture(), batch.category(),
-                    batch.mode(), batch.doubleSided(), batch.centers(), batch.lightLayer());
-            nativeBatches.add(low);
-            irisBatches.add(reduced[i] == null ? batch : low);
-            bytes += ((long)compact.vertices().length + compact.colors().length + compact.indices().length) * Integer.BYTES;
+        int i = 0;
+        for (var group : groups) {
+            for (var batch : group.selection.batches()) {
+                var replacement = reduced[i++];
+                if (replacement == null) {
+                    var copy = reusedCopies.get(batch);
+                    if (copy == null) {
+                        var mesh = compact(batch.mesh(), indices(batch)).mesh;
+                        copy = withMesh(batch, mesh, batch.texture());
+                        bytes += bytes(mesh);
+                        reusedCopies.put(batch, copy);
+                    }
+                    coldBatches.computeIfAbsent(group.source, ignored -> new ArrayList<>()).add(copy);
+                    draws.add(new Draw(group, selection(batch), selection(copy), null));
+                } else {
+                    var byTexture = new LinkedHashMap<ResourceLocation, MeshParts>();
+                    if (replacement.indices.length != 0) {
+                        byTexture.computeIfAbsent(batch.texture(), ignored -> new MeshParts())
+                                .add(compact(batch.mesh(), replacement.indices).mesh);
+                    }
+                    for (var piece : replacement.pieces) {
+                        byTexture.computeIfAbsent(piece.texture, ignored -> new MeshParts()).add(piece.mesh);
+                    }
+                    var output = new ArrayList<RenderBatch>();
+                    for (var entry : byTexture.entrySet()) {
+                        var mesh = entry.getValue().build();
+                        var render = withMesh(batch, mesh, entry.getKey());
+                        output.add(render);
+                        changed.add(render);
+                        bytes += bytes(mesh);
+                    }
+                    draws.add(new Draw(group, null, null, new PartSelection(List.of(), output)));
+                }
+            }
         }
-        var selection = new PartSelection(List.of(), nativeBatches, irisBatches);
         for (var frames : rollsigns) for (var frame : frames) {
-            nativeBatches.addAll(frame.lit().batches());
-            nativeBatches.addAll(frame.fullBright().batches());
+            var signBatches = coldBatches.computeIfAbsent(source, ignored -> new ArrayList<>());
+            signBatches.addAll(frame.lit().batches());
+            signBatches.addAll(frame.fullBright().batches());
         }
-        return new Result(selection, new LoadedModel.Geometry(nativeBatches), bytes);
+        var cold = new IdentityHashMap<LoadedModel.Geometry, LoadedModel.Geometry>();
+        coldBatches.forEach((geometry, values) -> cold.put(geometry, new LoadedModel.Geometry(values.stream().distinct().toList())));
+        LOGGER.info("Vehicle LOD2 geometry {} {} replacementBatches={} preparedBytes={}",
+                asset.entry(), slot, changed.size(), bytes);
+        return new Result(draws, new LoadedModel.Geometry(changed), cold, bytes);
     }
 
-    private int[] reduce(RenderBatch batch) {
+    private static PartSelection selection(RenderBatch batch) { return new PartSelection(List.of(), List.of(batch)); }
+
+    private static RenderBatch withMesh(RenderBatch batch, IndexedMesh mesh, ResourceLocation texture) {
+        return new RenderBatch(mesh, 0, mesh.indices().length, texture, batch.category(), batch.mode(),
+                batch.doubleSided(), batch.centers(), batch.lightLayer());
+    }
+
+    private static boolean reducible(RenderBatch batch) { return batch.category() == RenderCategory.CUTOUT && !batch.isLightLayer(); }
+
+    private Replacement reduceVoxel(RenderBatch batch) {
+        var mesh = VehicleVoxelLod.reduce(batch, tiles.get(batch.mesh()));
+        return mesh == null ? null : new Replacement(new int[0], List.of(new Piece(TextureLoader.WHITE, mesh)), 0, 0, 0, 0);
+    }
+
+    private Replacement reduce(RenderBatch batch, VehiclePlanarLod.Uses usage) {
         var mesh = batch.mesh();
+        var ranges = tiles.get(mesh);
+        if (ranges == null) return null;
         var byTile = new LinkedHashMap<OpaqueBatchMerger.Tile, IntArrayList>();
-        int end = batch.firstIndex() + batch.indexCount();
-        for (var range : tiles.get(mesh)) {
+        int end = batch.firstIndex() + batch.indexCount(), classified = 0;
+        for (var range : ranges) {
             int first = Math.max(range.first(), batch.firstIndex());
             int last = Math.min(range.end(), end);
             if (first >= last) continue;
             var indices = byTile.computeIfAbsent(range.tile(), ignored -> new IntArrayList());
             indices.addElements(indices.size(), mesh.indices(), first, last - first);
+            classified += last - first;
         }
+        if (classified != batch.indexCount()) return null;
+        var positions = new VehiclePlanarLod.Positions(mesh, usage);
         var reduced = new IntArrayList();
+        var pieces = new ArrayList<Piece>();
+        int planarRemoved = 0, partialEdgeRemoved = 0, partialEdgeVerticesRemoved = 0;
+        float maxError = 0;
+        float[] error = new float[1];
         for (var entry : byTile.entrySet()) {
             var tile = entry.getKey();
             var indices = entry.getValue().toIntArray();
-            if (indices.length < 12) {
-                reduced.addElements(reduced.size(), indices, 0, indices.length);
+            var planar = VehiclePlanarLod.reduce(mesh, indices, tile, positions);
+            var remaining = planar.remaining();
+            int planarCount = remaining.length;
+            if (planar.atlas() != null) {
+                pieces.add(new Piece(batch.texture(), planar.atlas()));
+                planarCount += planar.atlas().indices().length;
+            }
+            if (planar.repeating() != null) {
+                pieces.add(new Piece(tile.texture(), planar.repeating()));
+                planarCount += planar.repeating().indices().length;
+            }
+            planarRemoved += (indices.length - planarCount) / 3;
+            partialEdgeRemoved += planar.partialEdgeRemoved();
+            partialEdgeVerticesRemoved += planar.partialEdgeVerticesRemoved();
+            if (remaining.length < 12) {
+                reduced.addElements(reduced.size(), remaining);
                 continue;
             }
-            var input = compact(mesh, indices);
-            var compact = input.mesh();
+            var input = compact(mesh, remaining);
+            var compact = input.mesh;
             var output = VehicleMeshOptimizer.simplify(compact.vertices(), compact.colors(), compact.indices(),
-                    tile.scaleU(), tile.scaleV());
-            for (int index : output) reduced.add(input.sourceVertices()[index]);
+                    tile.scaleU(), tile.scaleV(), error);
+            maxError = Math.max(maxError, error[0]);
+            for (int index : output) reduced.add(input.sourceVertices[index]);
         }
-        return !reduced.isEmpty() && reduced.size() < batch.indexCount() ? reduced.toIntArray() : null;
+        var result = new Replacement(reduced.toIntArray(), List.copyOf(pieces), planarRemoved, partialEdgeRemoved,
+                partialEdgeVerticesRemoved, maxError);
+        int count = result.indexCount();
+        return count > 0 && count < batch.indexCount() ? result : null;
+    }
+
+    private static int[] indices(RenderBatch batch) {
+        return Arrays.copyOfRange(batch.mesh().indices(), batch.firstIndex(), batch.firstIndex() + batch.indexCount());
+    }
+
+    private static long bytes(IndexedMesh mesh) {
+        return ((long)mesh.vertices().length + mesh.colors().length + mesh.indices().length) * Integer.BYTES;
     }
 
     private static Compact compact(IndexedMesh mesh, int[] indices) {
@@ -216,30 +422,62 @@ public final class VehicleLod {
         return new Compact(new IndexedMesh(vertices, colors, remapped), source.toIntArray());
     }
 
-    private String fingerprint(List<RenderBatch> batches) throws IOException {
+    private static final class MeshParts {
+        private final List<IndexedMesh> meshes = new ArrayList<>();
+        void add(IndexedMesh mesh) { meshes.add(mesh); }
+        IndexedMesh build() {
+            if (meshes.size() == 1) return meshes.getFirst();
+            var vertices = new FloatArrayList();
+            var colors = new IntArrayList();
+            var indices = new IntArrayList();
+            for (var mesh : meshes) {
+                int start = colors.size();
+                vertices.addElements(vertices.size(), mesh.vertices());
+                colors.addElements(colors.size(), mesh.colors());
+                for (int index : mesh.indices()) indices.add(start + index);
+            }
+            return new IndexedMesh(vertices.toFloatArray(), colors.toIntArray(), indices.toIntArray());
+        }
+    }
+
+    private String fingerprint() throws IOException {
         MessageDigest digest;
         try { digest = MessageDigest.getInstance("SHA-256"); }
         catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
-        var written = Collections.newSetFromMap(new IdentityHashMap<IndexedMesh, Boolean>());
-        try (var out = new DataOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest))) {
+        var meshIds = new IdentityHashMap<IndexedMesh, Integer>();
+        try (var out = new DataOutputStream(new BufferedOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest)))) {
+            for (var group : groups) {
+                out.writeInt(group.light);
+                out.writeBoolean(group.directionalLighting);
+                out.writeInt(group.selection.batches().size());
+                out.writeBoolean(group.localPose != null);
+                if (group.localPose != null) for (float value : group.localPose.pose().get(new float[16])) out.writeFloat(value);
+            }
             for (var batch : batches) {
                 out.writeInt(batch.category().ordinal());
                 out.writeInt(batch.firstIndex());
                 out.writeInt(batch.indexCount());
-                if (batch.category() != RenderCategory.CUTOUT) continue;
+                out.writeUTF(batch.texture().toString());
+                out.writeInt(batch.mode() == null ? -1 : batch.mode().ordinal());
+                out.writeBoolean(batch.doubleSided());
                 var mesh = batch.mesh();
-                if (!written.add(mesh)) continue;
-                out.writeInt(mesh.colors().length);
-                for (float value : mesh.vertices()) out.writeFloat(value);
-                for (int value : mesh.colors()) out.writeInt(value);
-                out.writeInt(mesh.indices().length);
-                for (int value : mesh.indices()) out.writeInt(value);
-                var ranges = tiles.get(mesh);
+                var seen = meshIds.putIfAbsent(mesh, meshIds.size());
+                out.writeInt(seen == null ? meshIds.size() - 1 : seen);
+                if (seen != null) continue;
+                writeMesh(out, mesh);
+                var ranges = tiles.getOrDefault(mesh, List.of());
                 out.writeInt(ranges.size());
                 for (var range : ranges) {
-                    out.writeUTF(range.tile().texture().toString());
-                    out.writeFloat(range.tile().scaleU());
-                    out.writeFloat(range.tile().scaleV());
+                    var tile = range.tile();
+                    out.writeUTF(tile.texture().toString());
+                    out.writeInt(tile.width());
+                    out.writeInt(tile.height());
+                    out.writeBoolean(tile.uniform());
+                    if (voxel) out.writeInt(tile.lodColor());
+                    out.writeFloat(tile.scaleU());
+                    out.writeFloat(tile.scaleV());
+                    out.writeFloat(tile.sourceU(0));
+                    out.writeFloat(tile.sourceV(0));
                     out.writeInt(range.first());
                     out.writeInt(range.end());
                 }
@@ -248,35 +486,98 @@ public final class VehicleLod {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private static ModelCache.Codec<int[][]> codec(List<RenderBatch> batches) {
+    private ModelCache.Codec<Replacement[]> codec() {
         return new ModelCache.Codec<>() {
-            @Override public int[][] read(ModelCache.Reader input, PackageAsset asset) throws IOException {
-                int count = input.count(Integer.BYTES);
+            @Override public Replacement[] read(ModelCache.Reader input, PackageAsset asset) throws IOException {
+                int count = input.count(1);
                 ModelCache.Reader.require(count == batches.size(), "Invalid LOD batch count");
-                int[][] result = new int[count][];
+                var result = new Replacement[count];
                 for (int i = 0; i < count; i++) {
-                    int size = input.count(Integer.BYTES);
-                    if (size == 0) continue;
+                    if (!input.readBoolean()) continue;
                     var batch = batches.get(i);
-                    ModelCache.Reader.require(batch.category() == RenderCategory.CUTOUT && size % 3 == 0
-                            && size < batch.indexCount(), "Invalid LOD index count");
-                    int[] indices = new int[size];
-                    for (int j = 0; j < size; j++) {
-                        int index = input.readInt();
-                        ModelCache.Reader.require(index >= 0 && index < batch.mesh().colors().length, "Invalid LOD vertex");
-                        indices[j] = index;
+                    ModelCache.Reader.require(reducible(batch), "Invalid LOD material");
+                    int planar = input.readInt();
+                    int partialEdges = input.readInt();
+                    int partialVertices = input.readInt();
+                    float error = input.number();
+                    int[] indices = readIndices(input, batch.mesh().colors().length);
+                    int pieces = input.count(10);
+                    var allowed = new HashSet<String>();
+                    if (voxel) {
+                        ModelCache.Reader.require(indices.length == 0 && pieces == 1 && planar == 0, "Invalid voxel LOD replacement");
+                        allowed.add(TextureLoader.WHITE.toString());
+                    } else {
+                        allowed.add(batch.texture().toString());
+                        for (var range : tiles.getOrDefault(batch.mesh(), List.of())) allowed.add(range.tile().texture().toString());
                     }
-                    result[i] = indices;
+                    var output = new ArrayList<Piece>();
+                    for (int p = 0; p < pieces; p++) {
+                        String texture = input.readUTF();
+                        ModelCache.Reader.require(allowed.contains(texture), "Invalid LOD texture");
+                        output.add(new Piece(ResourceLocation.parse(texture), readMesh(input)));
+                    }
+                    var replacement = new Replacement(indices, List.copyOf(output), planar, partialEdges, partialVertices, error);
+                    int size = replacement.indexCount();
+                    ModelCache.Reader.require(size > 0 && size < batch.indexCount() && planar >= 0
+                            && partialEdges >= 0 && partialEdges <= planar && planar <= (batch.indexCount() - size) / 3
+                            && partialVertices >= 0 && partialVertices <= batch.indexCount()
+                            && (partialEdges == 0) == (partialVertices == 0),
+                            "Invalid LOD index count");
+                    result[i] = replacement;
                 }
                 return result;
             }
-            @Override public void write(DataOutputStream output, int[][] values) throws IOException {
+
+            @Override public void write(DataOutputStream output, Replacement[] values) throws IOException {
                 output.writeInt(values.length);
-                for (int[] indices : values) {
-                    output.writeInt(indices == null ? 0 : indices.length);
-                    if (indices != null) for (int index : indices) output.writeInt(index);
+                for (var replacement : values) {
+                    output.writeBoolean(replacement != null);
+                    if (replacement == null) continue;
+                    output.writeInt(replacement.planarRemoved);
+                    output.writeInt(replacement.partialEdgeRemoved);
+                    output.writeInt(replacement.partialEdgeVerticesRemoved);
+                    output.writeFloat(replacement.error);
+                    writeIndices(output, replacement.indices);
+                    output.writeInt(replacement.pieces.size());
+                    for (var piece : replacement.pieces) {
+                        output.writeUTF(piece.texture.toString());
+                        writeMesh(output, piece.mesh);
+                    }
                 }
             }
         };
+    }
+
+    private static void writeIndices(DataOutputStream out, int[] indices) throws IOException {
+        out.writeInt(indices.length);
+        for (int index : indices) out.writeInt(index);
+    }
+
+    private static int[] readIndices(ModelCache.Reader input, int vertexCount) throws IOException {
+        int count = input.count(Integer.BYTES);
+        ModelCache.Reader.require(count % 3 == 0, "Invalid LOD triangle indices");
+        int[] indices = new int[count];
+        for (int i = 0; i < count; i++) {
+            int index = input.readInt();
+            ModelCache.Reader.require(index >= 0 && index < vertexCount, "Invalid LOD vertex");
+            indices[i] = index;
+        }
+        return indices;
+    }
+
+    private static void writeMesh(DataOutputStream out, IndexedMesh mesh) throws IOException {
+        out.writeInt(mesh.colors().length);
+        for (float value : mesh.vertices()) out.writeFloat(value);
+        for (int color : mesh.colors()) out.writeInt(color);
+        writeIndices(out, mesh.indices());
+    }
+
+    private static IndexedMesh readMesh(ModelCache.Reader input) throws IOException {
+        int count = input.count(9 * Integer.BYTES);
+        float[] vertices = new float[count * 8];
+        int[] colors = new int[count];
+        for (int i = 0; i < vertices.length; i++) vertices[i] = input.number();
+        for (int i = 0; i < colors.length; i++) colors[i] = input.readInt();
+        return new IndexedMesh(vertices, colors, readIndices(input, count));
     }
 }

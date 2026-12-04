@@ -6,7 +6,7 @@ package com.unrealtrainmod.client.track;
 
 /** Immutable CPU source retained across GPU backend changes. */
 abstract class TrackStaticMesh implements TrackRenderMesh {
-    enum PageDomain { FIXED, ENDPOINT }
+    enum PageDomain { FIXED, FIXED_TURNOUT, ENDPOINT, REDUCED_TRACK, REDUCED_TURNOUT, REDUCED_ENDPOINT }
     PageDomain pageDomain() { return PageDomain.FIXED; }
     abstract void register(TrackStaticBuffers buffers, int structure);
 

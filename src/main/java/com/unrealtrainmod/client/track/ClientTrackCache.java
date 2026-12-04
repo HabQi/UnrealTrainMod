@@ -146,6 +146,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
             if (!entry.chunks.remove(chunk)) continue;
             closeMeshes(entry.meshes.remove(chunk));
             closeMeshes(entry.tongues.remove(chunk));
+            entry.nativeLod.removeChunk(chunk);
             if (entry.script != null) {
                 var mesh = entry.script.meshes.remove(chunk);
                 if (mesh != null) mesh.close();
@@ -162,8 +163,8 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         for (UUID id : members) {
             Entry entry = entries.get(id);
             entry.chunks.remove(chunk);
-            TrackRenderMesh mesh = entry.meshes.remove(chunk);
-            if (mesh != null) mesh.close();
+            var variants = entry.variants.remove(chunk);
+            if (variants != null) variants.releaseGpu();
             var retired = entry.retired.remove(chunk); if (retired != null) retired.close();
             if (entry.chunks.isEmpty()) {
                 entry.close();
@@ -210,10 +211,14 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
 
     /** Backend switches retain CPU geometry, scripts and animation timelines. */
     public void invalidateGpuBuffers() {
-        for (var entry : entries.values()) entry.meshes.values().forEach(TrackRenderMesh::close);
+        for (var entry : entries.values()) {
+            entry.variants.values().forEach(OrdinaryChunk::releaseGpu);
+            entry.retired.values().forEach(TrackRenderMesh::close);
+        }
         for (var entry : assemblies.values()) {
             entry.meshes.values().forEach(group -> group.forEach(TrackRenderMesh::close));
             entry.tongues.values().forEach(group -> group.forEach(TrackRenderMesh::close));
+            entry.nativeLod.releaseGpu();
             if (entry.nativeState != null) entry.nativeState.invalidateGpu();
             if (entry.crossoverState != null) entry.crossoverState.invalidateGpu();
             if (entry.doubleSlipState != null) entry.doubleSlipState.invalidateGpu();
@@ -297,6 +302,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         final Set<Long> chunks = new LinkedHashSet<>();
         final Map<Long, List<TrackRenderMesh>> meshes = new HashMap<>();
         final Map<Long, List<TrackRenderMesh>> tongues = new HashMap<>();
+        final NativeAssemblyLod nativeLod = new NativeAssemblyLod();
         final Map<String, TurnoutAnimation> animations = new LinkedHashMap<>();
         final TurnoutEntry script;
         NativeTurnoutRenderState nativeState;
@@ -385,7 +391,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
             generation++;
             if (preparation != null) { preparation.close(); preparation = null; }
             visibilityFrame = -1; visible = false;
-            clearFallback();
+            nativeLod.close(); clearFallback();
             diamondState = null;
             if (crossoverState != null) { crossoverState.close(); crossoverState = null; }
             if (doubleSlipState != null) { doubleSlipState.close(); doubleSlipState = null; }
@@ -399,7 +405,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
 
         void failDiamond(IllegalArgumentException failure) {
             LOGGER.warn("Native diamond {} uses simplified fallback: {}", data.id(), failure.getMessage());
-            clearFallback(); diamondState = null; nativeFailed = true;
+            nativeLod.close(); clearFallback(); diamondState = null; nativeFailed = true;
         }
     }
 
@@ -486,15 +492,47 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         }
     }
 
+    static final class OrdinaryChunk {
+        TrackStaticMesh full, reduced, active;
+        boolean preferReduced, fullFailed, reducedFailed;
+        long frame = -1;
+
+        TrackStaticMesh mesh(boolean reduced) { return reduced ? this.reduced : full; }
+
+        void publish(boolean reduced, TrackStaticMesh mesh) {
+            if (reduced) this.reduced = mesh;
+            else full = mesh;
+        }
+
+        boolean failed(boolean reduced) { return reduced ? reducedFailed : fullFailed; }
+
+        void fail(boolean reduced) {
+            if (reduced) reducedFailed = true;
+            else fullFailed = true;
+        }
+
+        void releaseGpu() {
+            if (full != null) full.close();
+            if (reduced != null) reduced.close();
+            frame = -1;
+        }
+
+        TrackStaticMesh detachActive() {
+            if (active == full) full = null;
+            if (active == reduced) reduced = null;
+            var previous = active;
+            active = null;
+            return previous;
+        }
+    }
+
     static final class Entry implements AutoCloseable {
-        com.unrealtrainmod.client.ModelPreparation.Ticket<TrackPreparation.Result> preparation;
-        long visibilityFrame = -1;
-        boolean visible;
+        com.unrealtrainmod.client.ModelPreparation.Ticket<List<TrackPreparation.OrdinaryMesh>> preparation;
         TrackSegmentData data;
         TrackGeometry geometry;
         final Set<Long> chunks = new HashSet<>();
-        final Map<Long, TrackRenderMesh> meshes = new HashMap<>();
-        final Map<Long, TrackRenderMesh> retired = new HashMap<>();
+        final Map<Long, OrdinaryChunk> variants = new HashMap<>();
+        final Map<Long, TrackStaticMesh> retired = new HashMap<>();
         RailStaticSnapshot staticSnapshot;
         boolean missingReported;
 
@@ -506,12 +544,13 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         private void replace(TrackSegmentData data) {
             TrackGeometry updated = data.createGeometry();
             var previous = new HashMap<>(retired);
-            for (var value : meshes.entrySet()) {
-                if (previous.containsKey(value.getKey())) value.getValue().close();
-                else previous.put(value.getKey(), value.getValue());
+            for (var value : variants.entrySet()) {
+                var active = value.getValue().detachActive();
+                if (active == null) continue;
+                var older = previous.put(value.getKey(), active);
+                if (older != null) older.close();
             }
             retired.clear();
-            meshes.clear();
             close();
             retired.putAll(previous);
             this.data = data;
@@ -519,9 +558,8 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
             missingReported = false;
         }
 
-        AABB broadBounds(int chunkX, int chunkZ) {
+        AABB broadBounds(int chunkX, int chunkZ, ClientRailModelManager.Model model) {
             double padding = (data.gauge() + 0.9) / 2 + 0.4;
-            var model = ClientRailModelManager.INSTANCE.model(data.modelId());
             if (model != null) padding = Math.max(padding, model.padding() * model.scaleForGauge(data.gauge()));
             double x = (double)chunkX * 16, z = (double)chunkZ * 16;
             double verticalPadding = model == null ? 0.4 : Math.max(0.4, padding);
@@ -538,10 +576,9 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         @Override
         public void close() {
             if (preparation != null) { preparation.close(); preparation = null; }
-            visibilityFrame = -1; visible = false;
-            for (TrackRenderMesh mesh : meshes.values()) mesh.close();
+            variants.values().forEach(OrdinaryChunk::releaseGpu);
             retired.values().forEach(TrackRenderMesh::close); retired.clear();
-            meshes.clear();
+            variants.clear();
             staticSnapshot = null;
         }
     }

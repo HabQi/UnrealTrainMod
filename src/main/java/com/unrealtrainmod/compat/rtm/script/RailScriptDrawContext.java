@@ -10,6 +10,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.mesh.RailMeshAccumulator;
+import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
 import com.unrealtrainmod.track.mesh.RailTrackMeshData;
 import java.util.List;
@@ -32,12 +33,18 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
     private final TrackVector origin;
     private final RailTrackMeshBuilder.Filter filter;
     private final RailMeshAccumulator output;
+    private final RailMeshLod lod;
     private List<Consumer<RailScriptDrawContext>> staticCommands;
     private List<TrackPartSnapshot.Part> dynamicParts;
     private TrackPartSnapshot previousDynamic;
 
     RailScriptDrawContext(TrackGeometry geometry, BlockPos start, int chunkX, int chunkZ,
                           double scale, double period, boolean preview, RailTrackMeshBuilder.Filter filter) {
+        this(geometry, start, chunkX, chunkZ, scale, period, preview, filter, null);
+    }
+
+    RailScriptDrawContext(TrackGeometry geometry, BlockPos start, int chunkX, int chunkZ,
+                          double scale, double period, boolean preview, RailTrackMeshBuilder.Filter filter, RailMeshLod lod) {
         super(new PoseStack());
         this.geometry = geometry;
         this.start = start;
@@ -47,6 +54,7 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
         this.period = period;
         this.preview = preview;
         this.filter = filter;
+        this.lod = lod;
         origin = preview ? new TrackVector(0, 0, 0) : new TrackVector((double)chunkX * 16,
                 Math.floor(geometry.sample(0).position().y() / 16) * 16, (double)chunkZ * 16);
         output = new RailMeshAccumulator(origin);
@@ -114,7 +122,7 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
                 if (selected.shouldRender(source.part(), 0, 1)) append(source, transform);
             }
         } else {
-            var mesh = RailTrackMeshBuilder.build(geometry, sources, chunkX, chunkZ, scale, period, selected);
+            var mesh = RailTrackMeshBuilder.build(geometry, sources, chunkX, chunkZ, scale, period, selected, lod);
             var o = mesh.origin();
             transform.translate((float)(o.x() - start.getX()), (float)(o.y() - start.getY()),
                     (float)(o.z() - start.getZ()));
@@ -151,7 +159,11 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
         if (!preview && (Math.floor((start.getX() + (double)matrix.m30()) / 16) != chunkX
                 || Math.floor((start.getZ() + (double)matrix.m32()) / 16) != chunkZ)) return;
         var transform = localTransform().scale((float)scale);
-        for (var source : sources) append(source, transform);
+        for (var source : sources) {
+            if (lod != null) source = new RailTrackMeshBuilder.Source(source.part(), source.texture(), source.doubleSided(),
+                    lod.rigid(source.mesh()));
+            append(source, transform);
+        }
     }
 
     /** Sample once per placement; matrix and draw calls also work while recording a CPU list. */

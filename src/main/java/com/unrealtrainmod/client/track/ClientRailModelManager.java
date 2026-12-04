@@ -15,6 +15,7 @@ import com.unrealtrainmod.resource.cache.ModelCacheCodecs;
 import com.unrealtrainmod.track.model.RailDefinition;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
+import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.client.model.TextureLoader;
 import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.client.texture.PbrDiscovery;
@@ -57,13 +58,23 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
      * source-level material merge; parts retain the authored grouping for scripts.
      */
     public record Model(List<Batch> batches, List<Part> parts, double padding, ModelBounds bounds,
-                        RailDefinition.Format format, double period, boolean scripted, RailScriptRuntime script) implements AutoCloseable {
+                        RailDefinition.Format format, double period, boolean scripted, RailScriptRuntime script,
+                        RailMeshLod lod, Map<String, List<RailTrackMeshBuilder.Source>> nativeLod) implements AutoCloseable {
+        public Model(List<Batch> batches, List<Part> parts, double padding, ModelBounds bounds, RailDefinition.Format format,
+                     double period, boolean scripted, RailScriptRuntime script) {
+            this(batches, parts, padding, bounds, format, period, scripted, script, new RailMeshLod(), Map.of());
+        }
+
         public Model {
             batches = List.copyOf(batches);
             parts = List.copyOf(parts);
         }
 
         public double scaleForGauge(double gauge) { return format.scaleForGauge(gauge); }
+
+        Model withNativeLod(Map<String, List<RailTrackMeshBuilder.Source>> alternatives) {
+            return new Model(batches, parts, padding, bounds, format, period, scripted, script, lod, Map.copyOf(alternatives));
+        }
 
         @Override
         public void close() {
@@ -224,27 +235,29 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 }
                 models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.R11, nativeModel);
                 try {
-                    var diamondModel = NativeDiamondModels.prepare(nativeModel);
+                    var diamondModel = NativeDiamondModels.prepare(nativeModel).withNativeLod(nativeModel.nativeLod());
                     models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.DIAMOND_R11, diamondModel);
                 } catch (IllegalArgumentException exception) {
                     LOGGER.error("Cannot prepare native r11 diamond: {}", exception.getMessage(), exception);
                 }
                 try (var stage = NativeLayoutProfile.stage("icon/singleCrossoverModel")) {
                     models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.SINGLE_CROSSOVER_R11,
-                            NativeCrossoverModels.prepare(nativeModel, com.unrealtrainmod.track.mesh.NativeCrossoverLayout.Kind.SINGLE));
+                            NativeCrossoverModels.prepare(nativeModel, com.unrealtrainmod.track.mesh.NativeCrossoverLayout.Kind.SINGLE)
+                                    .withNativeLod(nativeModel.nativeLod()));
                 } catch (IllegalArgumentException exception) {
                     NativeTurnoutLoading.failure(trace, exception);
                     LOGGER.error("Cannot prepare native r11 single crossover: {}", exception.getMessage(), exception);
                 }
                 try (var stage = NativeLayoutProfile.stage("icon/scissorsModel")) {
-                    models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.SCISSORS_R11, NativeCrossoverModels.prepare(nativeModel));
+                    models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.SCISSORS_R11,
+                            NativeCrossoverModels.prepare(nativeModel).withNativeLod(nativeModel.nativeLod()));
                 } catch (IllegalArgumentException exception) {
                     NativeTurnoutLoading.failure(trace, exception);
                     LOGGER.error("Cannot prepare native r11 scissors: {}", exception.getMessage(), exception);
                 }
                 try (var stage = NativeLayoutProfile.stage("icon/doubleSlipModel")) {
                     models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.DOUBLE_SLIP_R11,
-                            NativeDoubleSlipRenderState.model(nativeModel));
+                            NativeDoubleSlipRenderState.model(nativeModel).withNativeLod(nativeModel.nativeLod()));
                 } catch (IllegalArgumentException exception) {
                     NativeTurnoutLoading.failure(trace, exception);
                     LOGGER.error("Cannot prepare native r11 double slip: {}", exception.getMessage(), exception);

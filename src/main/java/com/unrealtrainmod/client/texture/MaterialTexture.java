@@ -35,7 +35,7 @@ public final class MaterialTexture extends AbstractTexture {
     private ModelPreparation.Ticket<NativeImage> decode;
     private long pixelsUsedFrame = Long.MIN_VALUE;
     private boolean uploaded;
-    private boolean pending, uploadFailed;
+    private boolean pending, uploadFailed, restoreFailed;
     private int uploadRow, generation;
     private int readers;
 
@@ -50,7 +50,7 @@ public final class MaterialTexture extends AbstractTexture {
         this.source = source;
         OWNED.add(this);
         if (material != null) material.retain();
-        installPixels(pixels);
+        if (pixels != null) installPixels(pixels);
     }
 
     public final class Pixels implements AutoCloseable {
@@ -114,8 +114,10 @@ public final class MaterialTexture extends AbstractTexture {
         NativeImage image;
         try {
             image = read.get();
+            restoreFailed = false;
             TexturePixelCache.restored(PreparedTexture.bytes(image));
         } catch (RuntimeException exception) {
+            restoreFailed = true;
             TexturePixelCache.failed();
             LoggerFactory.getLogger(MaterialTexture.class).warn("Cannot restore decoded vehicle texture; using missing texture", exception);
             image = readPixels(TextureLoader::readMissing);
@@ -143,6 +145,11 @@ public final class MaterialTexture extends AbstractTexture {
     public static boolean ready(ResourceLocation id) {
         var texture = Minecraft.getInstance().getTextureManager().getTexture(id);
         return !(texture instanceof MaterialTexture material) || material.requestReady();
+    }
+
+    public static boolean failed(ResourceLocation id) {
+        var texture = Minecraft.getInstance().getTextureManager().getTexture(id);
+        return texture instanceof MaterialTexture material && (material.uploadFailed || material.restoreFailed);
     }
 
     public boolean requestReady() {
@@ -185,6 +192,7 @@ public final class MaterialTexture extends AbstractTexture {
             pixels.upload(0, 0, uploadRow, 0, uploadRow, pixels.getWidth(), rows, blur, false, false, false);
             uploadRow += rows;
             super.setFilter(blur, false);
+            repeatBoundTexture();
         } finally { RenderSystem.bindTexture(previous); }
     }
 
@@ -203,6 +211,7 @@ public final class MaterialTexture extends AbstractTexture {
                 pixels.upload(0, 0, 0, false);
                 uploaded = true;
                 super.setFilter(blur, false);
+                repeatBoundTexture();
                 GpuResidency.uploaded(this, GpuResidency.Kind.BASE_TEXTURE,
                         (long) pixels.getWidth() * pixels.getHeight() * 4, this::releaseId);
             } catch (RuntimeException | Error exception) {
@@ -215,6 +224,11 @@ public final class MaterialTexture extends AbstractTexture {
         GpuResidency.used(this);
         if (material != null) material.used();
         return texture;
+    }
+
+    static void repeatBoundTexture() {
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_S, GL11.GL_REPEAT);
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D, GL11.GL_TEXTURE_WRAP_T, GL11.GL_REPEAT);
     }
 
     @Override public void releaseId() {

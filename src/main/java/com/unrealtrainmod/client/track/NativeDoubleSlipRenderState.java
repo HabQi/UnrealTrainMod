@@ -35,16 +35,29 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
     final NativeDoubleSlipLayout layout;
     final Map<String, NativeTurnoutRenderState> machines = new LinkedHashMap<>();
     final Map<Long, RailTrackMeshData> fixed;
+    private final Map<String,List<Source>> originals;
+    private final List<Source> fittings;
+    private Map<Long,RailTrackMeshData> fixedLod;
     NativeTurnoutLoading.Trace loading;
 
     NativeDoubleSlipRenderState(NativeDoubleSlipLayout base, ClientRailModelManager.Model model) {
         loading = NativeTurnoutLoading.current();
-        var originals = NativeTurnoutModels.sources(model.parts());
+        originals = NativeTurnoutModels.sources(model.parts());
         var preparedGeometry = NativeDoubleSlipFittingMeshes.prepare(base,originals);
         layout = preparedGeometry.layout();
+        fittings = preparedGeometry.sources();
+        fixed = bakeChunks(fittings);
+        try {
+            for (var machine : machineControls(layout)) try (var prepared = new PreparedMachine(layout, machine, originals)) {
+                machines.put(machine.name(), new NativeTurnoutRenderState(prepared.layout, prepared.sources, TrackStaticBuffers.WORLD));
+            }
+        } catch (RuntimeException | Error failure) { close(); throw failure; }
+    }
+
+    private Map<Long,RailTrackMeshData> bakeChunks(List<Source> fittings) {
         var chunks = new LinkedHashMap<Long, RailMeshAccumulator>();
         var position = new Vector3f(); var normal = new Vector3f();
-        bakeFixed(layout,originals,preparedGeometry.sources(),layout.origin(),(sources,matrix) -> {
+        bakeFixed(layout,originals,fittings,layout.origin(),(sources,matrix) -> {
             String part = sources.getFirst().part();
             double limit = 10*layout.scale();
             boolean split = part.startsWith("guard");
@@ -62,12 +75,7 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
         });
         var data = new LinkedHashMap<Long, RailTrackMeshData>();
         chunks.forEach((chunk, output) -> data.put(chunk, output.finish()));
-        fixed = Map.copyOf(data);
-        try {
-            for (var machine : machineControls(layout)) try (var prepared = new PreparedMachine(layout, machine, originals)) {
-                machines.put(machine.name(), new NativeTurnoutRenderState(prepared.layout, prepared.sources, TrackStaticBuffers.WORLD));
-            }
-        } catch (RuntimeException | Error failure) { close(); throw failure; }
+        return Map.copyOf(data);
     }
 
     private static TrackVector chunkOrigin(NativeDoubleSlipLayout layout, long chunk) {
@@ -96,6 +104,12 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
 
     RailTrackMeshData fixedData(long chunk) {
         var data = fixed.get(chunk);
+        return data != null ? data : new RailTrackMeshData(chunkOrigin(layout, chunk), new TrackMeshData.Bounds(0,0,0,0,0,0), List.of());
+    }
+
+    RailTrackMeshData buildLodData(long chunk, Map<String, List<Source>> alternatives) {
+        if (fixedLod == null) fixedLod = bakeChunks(NativeDoubleSlipFittingMeshes.lod(layout, fittings, alternatives));
+        var data = fixedLod.get(chunk);
         return data != null ? data : new RailTrackMeshData(chunkOrigin(layout, chunk), new TrackMeshData.Bounds(0,0,0,0,0,0), List.of());
     }
 
@@ -157,7 +171,8 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
                     .map(source -> NativeTurnoutModels.slipStrip(source,shape)).toList();
         }
         NativeTurnoutLayout.Motion motion(NativeTurnoutLayout.Motion next, double rotation, boolean opensInNormal) {
-            return NativeTurnoutLayout.Motion.horizontal(next,end,length,yaw,rotation,opensInNormal);
+            return NativeTurnoutLayout.Motion.horizontal(next,end,length,yaw,rotation,opensInNormal,
+                    shape.start().width() < shape.end().width() - 0.001, shape.visibleFrom());
         }
     }
 

@@ -42,15 +42,17 @@ public final class NativeTurnoutModels {
     private static final String ROOT = "models/native_turnout/r11_simplified/";
     private static final List<String> PARAMETER_PARTS = List.of("L1", "R1", "railL", "railR");
     private record PartResource(String file, String parameters, int duplicateTrianglesRemoved) {}
+    private sealed interface SourceKey permits DerivedKey, MovingProfileKey {}
     private record DerivedKey(IndexedMesh mesh, double length, NativeTurnoutLayout.BladeContact contact,
-                              NativeTurnoutLayout.RailBend bend, boolean fixed, NativeTurnoutCurves.SlipShape slip) {}
-    private static final Map<DerivedKey, DerivedSource> DERIVED = new LinkedHashMap<>();
+                              NativeTurnoutLayout.RailBend bend, boolean fixed, NativeTurnoutCurves.SlipShape slip) implements SourceKey {}
+    private record MovingProfileKey(double length, double scale, boolean tapered) implements SourceKey {}
+    private static final Map<SourceKey, DerivedSource> DERIVED = new LinkedHashMap<>();
     private static final Map<Source, DerivedSource> OWNED = new IdentityHashMap<>();
     private static final class DerivedSource {
-        final DerivedKey key;
+        final SourceKey key;
         final Source source;
         int references;
-        DerivedSource(DerivedKey key, Source source) { this.key = key; this.source = source; }
+        DerivedSource(SourceKey key, Source source) { this.key = key; this.source = source; }
     }
     private NativeTurnoutModels() {}
     static ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath("unrealtrainmod", path); }
@@ -70,6 +72,7 @@ public final class NativeTurnoutModels {
 
     static ClientRailModelManager.Model load(ResourceManager resources) throws IOException {
         var parts = new ArrayList<ClientRailModelManager.Part>();
+        var lod = new LinkedHashMap<String, List<Source>>();
         double padding = 0;
         for (var entry : files(resources)) {
             String file = entry.file();
@@ -119,6 +122,10 @@ public final class NativeTurnoutModels {
                         batches.add(new ClientRailModelManager.Batch(mesh, TEXTURE, batch.material().doubleSided()));
                     }
                     parts.add(new ClientRailModelManager.Part(part.name(), batches));
+                    if (part.name().startsWith("sleeper_") || part.name().startsWith("ballast0")) {
+                        var alternatives = loadLod(resources, file, part.name(), batches);
+                        if (!alternatives.isEmpty()) lod.put(part.name(), alternatives);
+                    }
                 }
             }
         }
@@ -135,7 +142,34 @@ public final class NativeTurnoutModels {
                 (float)b.maxX(), (float)b.maxY(), (float)b.maxZ());
         var batches = example.batches().stream().map(batch ->
                 new ClientRailModelManager.Batch(batch.mesh(), batch.texture(), batch.doubleSided())).toList();
-        return new ClientRailModelManager.Model(batches, parts, Math.max(padding, 6.5), bounds, RailDefinition.Format.IR_OBJ, 0.5, false, null);
+        return new ClientRailModelManager.Model(batches, parts, Math.max(padding, 6.5), bounds, RailDefinition.Format.IR_OBJ, 0.5, false, null)
+                .withNativeLod(lod);
+    }
+
+    private static List<Source> loadLod(ResourceManager resources, String file, String name, List<ClientRailModelManager.Batch> originals) {
+        var id = id(ROOT + "lod1/" + file);
+        var resource = resources.getResource(id);
+        if (resource.isEmpty()) return List.of();
+        try (var reader = resource.get().openAsReader()) {
+            var data = ObjParser.parse(reader, id.getPath(), path ->
+                    new InputStreamReader(resources.getResourceOrThrow(id(path)).open(), StandardCharsets.UTF_8));
+            var model = ModelMesh.prepare(data, 0.01f, false, true);
+            var renderParts = model.parts().stream().filter(part -> !part.batches().isEmpty()).toList();
+            int originalSize = originals.stream().mapToInt(batch -> batch.mesh().indices().length).sum();
+            if (model.triangleCount() * 3L >= originalSize || renderParts.size() != 1
+                    || !renderParts.getFirst().name().equals(name)) return List.of();
+            var result = new ArrayList<Source>();
+            for (var batch : renderParts.getFirst().batches()) {
+                var mesh = batch.mesh();
+                var vertices = mesh.vertices().clone();
+                for (int i = 1; i < vertices.length; i += 8) vertices[i] -= 0.25f;
+                result.add(new Source(name, TEXTURE, batch.material().doubleSided(), new IndexedMesh(vertices, mesh.colors(), mesh.indices())));
+            }
+            return List.copyOf(result);
+        } catch (IOException | RuntimeException exception) {
+            LoggerFactory.getLogger(NativeTurnoutModels.class).warn("Cannot load R11 far-detail part {}", id, exception);
+            return List.of();
+        }
     }
 
     private static void validateFixedProfile(IndexedMesh mesh, String name) throws IOException {
@@ -167,6 +201,9 @@ public final class NativeTurnoutModels {
     static Source generated(String name, IndexedMesh mesh) {
         return derived(new DerivedKey(mesh, 0, null, null, false, null), () -> new Source(name, TEXTURE, false, mesh));
     }
+    static Source movingProfile(double length, double scale, boolean tapered, Supplier<IndexedMesh> build) {
+        return derived(new MovingProfileKey(length, scale, tapered), () -> new Source("r11_lod1_link", TEXTURE, false, build.get()));
+    }
     static Source slipStrip(Source source, NativeTurnoutCurves.SlipShape shape) {
         return derived(new DerivedKey(source.mesh(), 0, null, null, false, shape), () ->
                 new Source(source.part(), source.texture(), source.doubleSided(), NativeTurnoutCurves.slipStrip(source.mesh(), shape)));
@@ -178,14 +215,15 @@ public final class NativeTurnoutModels {
         }
         return source;
     }
-    private static Source derived(DerivedKey key, Supplier<Source> build) {
+    private static Source derived(SourceKey key, Supplier<Source> build) {
         synchronized (NativeTurnoutModels.class) {
             var cached = DERIVED.get(key);
             if (cached != null) { cached.references++; return cached.source; }
         }
         // Deformation must never hold the cache monitor needed by a frame-end release.
         Source source;
-        try (var stage = NativeLayoutProfile.stage(key.contact() != null ? "geometry/bladeDeformation" : "geometry/railOrGeneratedSource")) {
+        try (var stage = NativeLayoutProfile.stage(key instanceof DerivedKey shape && shape.contact() != null
+                ? "geometry/bladeDeformation" : "geometry/railOrGeneratedSource")) {
             source = build.get();
         }
         synchronized (NativeTurnoutModels.class) {

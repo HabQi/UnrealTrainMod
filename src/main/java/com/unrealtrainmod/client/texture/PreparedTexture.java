@@ -7,7 +7,7 @@ package com.unrealtrainmod.client.texture;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.io.IOException;
 
-/** Transfers initial pixels and an optional lossless reload recipe to the registered texture. */
+/** Transfers available initial pixels and the lossless reload recipe to the registered texture. */
 public record PreparedTexture(NativeImage image, PbrSource pbr, Source source) implements AutoCloseable {
     @FunctionalInterface
     public interface Source {
@@ -18,5 +18,5 @@ public record PreparedTexture(NativeImage image, PbrSource pbr, Source source) i
 
     static long bytes(NativeImage image) { return (long)image.getWidth() * image.getHeight() * Integer.BYTES; }
 
-    @Override public void close() { image.close(); }
+    @Override public void close() { if (image != null) image.close(); }
 }

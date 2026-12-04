@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdint>
 #include <exception>
+#include <unordered_map>
 #include <vector>
 
 namespace {
@@ -18,6 +19,10 @@ struct Normal {
     float x = 0, y = 0, z = 0;
     float dot(const Normal& other) const { return x * other.x + y * other.y + z * other.z; }
 };
+struct EdgeUse {
+    unsigned count = 0;
+    int direction = 0;
+};
 
 Normal faceNormal(const Vertex& a, const Vertex& b, const Vertex& c) {
     const auto& p = a.data;
@@ -29,7 +34,8 @@ Normal faceNormal(const Vertex& a, const Vertex& b, const Vertex& c) {
     return length > 0 ? Normal{n.x / length, n.y / length, n.z / length} : Normal{};
 }
 
-std::vector<unsigned> simplify(std::vector<unsigned> indices, const std::vector<Vertex>& original, float scaleU, float scaleV) {
+std::vector<unsigned> simplify(std::vector<unsigned> indices, const std::vector<Vertex>& original, float scaleU, float scaleV,
+        float& error) {
     std::vector<unsigned> remap(original.size());
     size_t count = meshopt_generateVertexRemap(remap.data(), indices.data(), indices.size(), original.data(), original.size(), sizeof(Vertex));
     std::vector<unsigned> reverse(count);
@@ -43,22 +49,53 @@ std::vector<unsigned> simplify(std::vector<unsigned> indices, const std::vector<
     std::vector<unsigned> positions(count);
     meshopt_generatePositionRemap(positions.data(), vertices.front().data.data(), count, sizeof(Vertex));
     std::vector<unsigned char> locks(count);
+    std::vector<unsigned char> planarLocks(count);
     for (unsigned i = 0; i < count; ++i) {
-        if (i != positions[i]) locks[i] = locks[positions[i]] = meshopt_SimplifyVertex_Lock;
+        unsigned position = positions[i];
+        if (i == position) continue;
+        planarLocks[position] = meshopt_SimplifyVertex_Lock;
+        const auto& a = vertices[i];
+        const auto& b = vertices[position];
+        Normal an{a.data[5], a.data[6], a.data[7]}, bn{b.data[5], b.data[6], b.data[7]};
+        if (std::abs(a.data[3] - b.data[3]) * scaleU > 1e-5f ||
+                std::abs(a.data[4] - b.data[4]) * scaleV > 1e-5f ||
+                an.dot(bn) < .707107f || a.color != b.color)
+            locks[position] = meshopt_SimplifyVertex_Protect;
     }
-    auto planarLocks = locks;
     std::vector<Normal> firstNormal(count);
+    std::unordered_map<std::uint64_t, EdgeUse> edges;
+    edges.reserve(indices.size() / 2);
     for (size_t i = 0; i < indices.size(); i += 3) {
         auto n = faceNormal(vertices[indices[i]], vertices[indices[i + 1]], vertices[indices[i + 2]]);
         if (n.dot(n) == 0) continue;
         for (size_t corner = 0; corner < 3; ++corner) {
             unsigned v = indices[i + corner];
-            auto& first = firstNormal[v];
+            unsigned position = positions[v];
+            unsigned next = positions[indices[i + (corner + 1) % 3]];
+            if (position != next) {
+                std::uint64_t key = (std::uint64_t(std::min(position, next)) << 32) | std::max(position, next);
+                auto& edge = edges[key];
+                ++edge.count;
+                edge.direction += position < next ? 1 : -1;
+            }
+            auto& first = firstNormal[position];
             if (first.dot(first) == 0) first = n;
             float agreement = first.dot(n);
-            if (agreement < 0.999999f) planarLocks[v] = meshopt_SimplifyVertex_Lock;
-            if (agreement < 0.707107f) locks[v] = meshopt_SimplifyVertex_Lock;
+            if (agreement < 0.999999f) planarLocks[position] = meshopt_SimplifyVertex_Lock;
+            if (agreement < 0.707107f) locks[position] |= meshopt_SimplifyVertex_Lock;
         }
+    }
+    for (const auto& [edge, use] : edges) {
+        if (use.count == 2 && use.direction == 0) continue;
+        auto a = static_cast<unsigned>(edge >> 32), b = static_cast<unsigned>(edge);
+        locks[a] |= meshopt_SimplifyVertex_Lock;
+        locks[b] |= meshopt_SimplifyVertex_Lock;
+        planarLocks[a] |= meshopt_SimplifyVertex_Lock;
+        planarLocks[b] |= meshopt_SimplifyVertex_Lock;
+    }
+    for (unsigned i = 0; i < count; ++i) {
+        locks[i] = locks[positions[i]];
+        planarLocks[i] = planarLocks[positions[i]];
     }
 
     std::vector<std::array<float, 9>> attributes(count);
@@ -72,14 +109,19 @@ std::vector<unsigned> simplify(std::vector<unsigned> indices, const std::vector<
     const unsigned flags = meshopt_SimplifyLockBorder | meshopt_SimplifyErrorAbsolute;
     const size_t target = std::max<size_t>(3, indices.size() / 15 * 3);
     std::vector<unsigned> output(indices.size());
-    auto reduce = [&](const auto& protectedVertices, float error) {
+    auto reduce = [&](const auto& protectedVertices, float limit, unsigned extraFlags) {
+        float measured = 0;
         auto size = meshopt_simplifyWithAttributes(output.data(), indices.data(), indices.size(),
                 vertices.front().data.data(), count, sizeof(Vertex), attributes.front().data(), sizeof(attributes.front()),
-                weights, 9, protectedVertices.data(), target, error, flags, nullptr);
-        if (size > 0 && size < indices.size()) indices.assign(output.begin(), output.begin() + size);
+                weights, 9, protectedVertices.data(), target, limit, flags | extraFlags, &measured);
+        if (size > 0 && size < indices.size()) {
+            indices.assign(output.begin(), output.begin() + size);
+            error = measured;
+        }
     };
-    reduce(planarLocks, 0);
-    if (indices.size() > target) reduce(locks, .10f);
+    reduce(planarLocks, 0, 0);
+    if (indices.size() > target)
+        reduce(locks, .10f, meshopt_SimplifyPermissive | meshopt_SimplifyPreserveFolds);
     for (auto& index : indices) index = reverse[index];
     return indices;
 }
@@ -87,7 +129,7 @@ std::vector<unsigned> simplify(std::vector<unsigned> indices, const std::vector<
 
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_unrealtrainmod_client_model_VehicleMeshOptimizer_simplify(JNIEnv* env, jclass, jfloatArray data,
-        jintArray argb, jintArray triangles, jfloat scaleU, jfloat scaleV) {
+        jintArray argb, jintArray triangles, jfloat scaleU, jfloat scaleV, jfloatArray measured) {
     try {
         auto count = env->GetArrayLength(argb);
         auto references = env->GetArrayLength(triangles);
@@ -103,7 +145,9 @@ Java_com_unrealtrainmod_client_model_VehicleMeshOptimizer_simplify(JNIEnv* env, 
             std::copy_n(raw.data() + size_t(i) * 8, 8, vertices[i].data.data());
             vertices[i].color = static_cast<std::uint32_t>(colors[i]);
         }
-        auto result = simplify(std::vector<unsigned>(source.begin(), source.end()), vertices, scaleU, scaleV);
+        float error = 0;
+        auto result = simplify(std::vector<unsigned>(source.begin(), source.end()), vertices, scaleU, scaleV, error);
+        env->SetFloatArrayRegion(measured, 0, 1, &error);
         source.assign(result.begin(), result.end());
         auto output = env->NewIntArray(static_cast<jsize>(source.size()));
         if (output) env->SetIntArrayRegion(output, 0, static_cast<jsize>(source.size()), source.data());

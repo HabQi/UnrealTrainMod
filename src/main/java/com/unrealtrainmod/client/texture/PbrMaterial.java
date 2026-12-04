@@ -103,6 +103,7 @@ final class PbrMaterial {
                 bind();
                 image.upload(0, 0, 0, false);
                 setFilter(blur, false);
+                MaterialTexture.repeatBoundTexture();
             } catch (RuntimeException | Error exception) { releaseId(); throw exception; }
         }
         @Override public void load(ResourceManager resources) {}

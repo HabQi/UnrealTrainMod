@@ -10,14 +10,14 @@ import net.neoforged.fml.loading.FMLPaths;
 import org.slf4j.LoggerFactory;
 
 final class VehicleMeshOptimizer {
-    static final String RECIPE = "meshoptimizer-1.3-utm-1";
+    static final String RECIPE = "meshoptimizer-1.3-utm-2";
     private static final String LIBRARY = "utm_vehicle_lod.dll";
 
     private VehicleMeshOptimizer() {}
 
     static boolean available() { return Library.LOADED; }
 
-    static native int[] simplify(float[] vertices, int[] colors, int[] indices, float scaleU, float scaleV);
+    static native int[] simplify(float[] vertices, int[] colors, int[] indices, float scaleU, float scaleV, float[] error);
 
     private static final class Library {
         static final boolean LOADED = load();

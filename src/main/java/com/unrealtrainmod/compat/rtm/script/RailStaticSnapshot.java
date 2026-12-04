@@ -5,6 +5,7 @@
 package com.unrealtrainmod.compat.rtm.script;
 
 import com.unrealtrainmod.track.geometry.TrackGeometry;
+import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
 import com.unrealtrainmod.track.mesh.RailTrackMeshData;
 import java.util.List;
@@ -34,8 +35,12 @@ public final class RailStaticSnapshot {
     }
 
     public RailTrackMeshData build(int chunkX, int chunkZ) {
+        return build(chunkX, chunkZ, null);
+    }
+
+    public RailTrackMeshData build(int chunkX, int chunkZ, RailMeshLod lod) {
         var context = new RailScriptDrawContext(geometry, start, chunkX, chunkZ, scale, period, preview,
-                RailTrackMeshBuilder.Filter.ALL);
+                RailTrackMeshBuilder.Filter.ALL, lod);
         try {
             for (var command : commands) command.accept(context);
             return context.finish();

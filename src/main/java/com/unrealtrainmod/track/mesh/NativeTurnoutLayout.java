@@ -70,23 +70,48 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         private final double horizontal, rise, yaw, travel;
         private final double pitchSine, pitchCosine, offsetX, offsetY, offsetZ;
         private final boolean reverse;
+        private final boolean tapered;
+        private final float visibleFrom;
         private float cachedMovement = Float.NaN;
         private TrackVector cachedStart;
         private double cachedSine, cachedCosine;
 
         private Motion(Motion next, TrackVector end, double length, double yaw, double pitch,
-                       double travel, boolean reverse, double localX, double localZ) {
+                       double travel, boolean reverse, double localX, double localZ, boolean tapered, float visibleFrom) {
             this.next = next; root = end;
             pitchSine = Math.sin(pitch); pitchCosine = Math.cos(pitch);
             horizontal = length * pitchCosine; rise = length * pitchSine;
             offsetX = -localX; offsetY = -localZ * pitchSine; offsetZ = -localZ * pitchCosine;
             this.yaw = yaw; this.travel = travel; this.reverse = reverse;
+            this.tapered = tapered;
+            this.visibleFrom = visibleFrom;
         }
 
         public static Motion horizontal(Motion next, TrackVector end, double length, double yaw,
                                         double travel, boolean opensInNormal) {
-            return new Motion(next, end, length, yaw, 0, travel, opensInNormal, 0, 0);
+            return horizontal(next, end, length, yaw, travel, opensInNormal, false, 0);
         }
+
+        public static Motion horizontal(Motion next, TrackVector end, double length, double yaw,
+                                        double travel, boolean opensInNormal, boolean tapered, float visibleFrom) {
+            return new Motion(next, end, length, yaw, 0, travel, opensInNormal, 0, 0, tapered, visibleFrom);
+        }
+        public Motion next() { return next; }
+        public TrackVector root() { return root; }
+        public boolean tapered() { return tapered; }
+        public float visibleFrom() { return visibleFrom; }
+        /** Worker-side sampling takes the downstream endpoint explicitly and leaves the live pose cache alone. */
+        public TrackVector startFrom(TrackVector end, float movement) {
+            double angle = direction(movement);
+            return new TrackVector(end.x() - Math.sin(angle) * horizontal, end.y() - rise, end.z() - Math.cos(angle) * horizontal);
+        }
+
+        public TrackVector partOrigin(TrackVector start, double scale, float movement) {
+            double angle = direction(movement), sine = Math.sin(angle), cosine = Math.cos(angle);
+            return new TrackVector(start.x() + scale * (cosine*offsetX + sine*offsetZ), start.y() + scale*offsetY,
+                    start.z() + scale * (-sine*offsetX + cosine*offsetZ));
+        }
+
         public double direction(float movement) { return yaw + travel * (reverse ? 1 - movement : movement); }
         public TrackVector start(float movement) {
             if (cachedMovement != movement) {
@@ -619,7 +644,8 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
             Motion motion = null;
             // A zero-rotation suffix is fixed; the remaining chain anchors to its start.
             if (next != null || travel != 0) {
-                next = new Motion(next, frame.end(), frame.length(), frame.yaw(), frame.pitch(), travel, reverse, inner * RAIL_X, localZ);
+                next = new Motion(next, frame.end(), frame.length(), frame.yaw(), frame.pitch(), travel, reverse,
+                        inner * RAIL_X, localZ, i == 0, 0);
                 motion = next;
             }
             double startYaw = chain.tangents().get(i), endYaw = chain.tangents().get(i + 1);

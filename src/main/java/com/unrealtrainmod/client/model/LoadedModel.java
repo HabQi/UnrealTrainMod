@@ -11,13 +11,15 @@ import com.unrealtrainmod.client.ModelUploads;
 import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelData;
+import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.vehicle.VehicleAction;
 import com.unrealtrainmod.vehicle.VehicleDefinition;
 import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
 import com.unrealtrainmod.compat.rtm.RtmRollsign;
+import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
-import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -31,25 +33,46 @@ public final class LoadedModel {
     private final ModelBounds bounds;
     private final IrVehicleDefinition ir;
     private final boolean rigidAvailable;
-    private Reduction reduction = Reduction.PENDING;
-    private boolean enoughReduction;
+    private final boolean hasRenderScripts;
+    private Reduction reduction;
+    private boolean reductionAccepted;
 
     public LoadedModel(List<Instance> instances, ModelBounds bounds, IrVehicleDefinition ir) {
         this.instances = List.copyOf(instances);
         this.bounds = bounds;
         this.ir = ir;
-        rigidAvailable = instances.stream().noneMatch(instance -> instance.definition().source().rendererPath() != null);
+        hasRenderScripts = this.instances.stream().anyMatch(Instance::hasRenderScript);
+        rigidAvailable = this.instances.stream().allMatch(instance -> !instance.hasRenderScript() || instance.scriptLod() != null);
+        reduction = rigidAvailable ? Reduction.PENDING : Reduction.UNAVAILABLE;
     }
 
     public List<Instance> instances() { return instances; }
     public ModelBounds bounds() { return bounds; }
     public IrVehicleDefinition ir() { return ir; }
     public boolean rigidAvailable() { return rigidAvailable; }
+    public boolean hasRenderScripts() { return hasRenderScripts; }
     public Reduction reduction() { return reduction; }
+
+    public boolean requestScriptRigid() {
+        if (!rigidAvailable) return false;
+        boolean ready = true;
+        for (var instance : instances) {
+            var lod = instance.scriptLod();
+            if (lod != null) ready &= lod.request();
+        }
+        return ready;
+    }
 
     public Reduction requestReduction() {
         if (reduction != Reduction.PENDING) return reduction;
-        if (!enoughReduction) {
+        if (hasRenderScripts && !requestScriptRigid()) {
+            for (var instance : instances) {
+                var script = instance.scriptLod();
+                if (script != null && script.unavailable()) return reduction = Reduction.UNAVAILABLE;
+            }
+            return Reduction.PENDING;
+        }
+        if (!reductionAccepted) {
             long original = 0, reduced = 0;
             boolean ready = true;
             for (var instance : instances) {
@@ -64,12 +87,12 @@ public final class LoadedModel {
                 }
             }
             if (!ready) return Reduction.PENDING;
-            enoughReduction = original > 0 && 10 * reduced <= 7 * original;
-            if (!enoughReduction) {
-                LoggerFactory.getLogger(LoadedModel.class).info("Vehicle LOD2 {} triangles={}->{} below 30% reduction; using LOD1",
+            if (reduced >= original) {
+                LoggerFactory.getLogger(LoadedModel.class).info("Vehicle LOD2 {} triangles={}->{} no triangle reduction; using LOD1",
                         instances.getFirst().definition().source().model().entry(), original, reduced);
                 return reduction = Reduction.UNAVAILABLE;
             }
+            reductionAccepted = true;
         }
         boolean ready = true;
         for (var instance : instances) {
@@ -100,6 +123,10 @@ public final class LoadedModel {
         public List<com.unrealtrainmod.client.renderer.RenderBatch> batches() { return batches; }
         public boolean resident() { return gpu != null || batches.isEmpty(); }
         public boolean uploadFailed() { return uploadFailed; }
+        public boolean texturesFailed() {
+            for (var texture : textures) if (MaterialTexture.failed(texture)) return true;
+            return false;
+        }
 
         public boolean texturesReady() {
             if (texturesFrame != ModelUploads.frame()) {
@@ -161,14 +188,18 @@ public final class LoadedModel {
     }
 
     public static final class Source extends Geometry {
+        private record RigidKey(VehiclePartRole role, PartSelection parts) {}
         private final PackageAsset asset;
         private final PreparedModel prepared;
-        private final Map<VehiclePartRole, VehicleLod> lods = new EnumMap<>(VehiclePartRole.class);
+        private final Map<RigidKey, VehicleLod> lods = new HashMap<>();
+        private final VehicleScriptLod scriptLod;
 
-        public Source(PackageAsset asset, PreparedModel prepared) {
+        public Source(ModelSource asset, PreparedModel prepared, VehicleScriptSnapshot.Capture capture) {
             super(prepared.batches());
-            this.asset = asset;
+            this.asset = asset.model();
             this.prepared = prepared;
+            var profile = VehicleScriptSnapshot.Profile.forSource(asset);
+            scriptLod = profile == null ? null : new VehicleScriptLod(asset, this, profile, capture);
         }
         public List<ModelPart> parts() { return prepared.parts(); }
         public PartSelection visibleParts() { return prepared.visibleParts(); }
@@ -176,16 +207,31 @@ public final class LoadedModel {
         public Map<VehicleAction, ActionSelection> actionSelections() { return prepared.actionSelections(); }
         public Map<String, PartSelection> partsByName() { return prepared.partsByName(); }
         public Map<IrVehicleDefinition, IrModelBinding> irBindings() { return prepared.irBindings(); }
+        public boolean hasScriptLod() { return scriptLod != null; }
+        Map<com.unrealtrainmod.model.IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles() { return prepared.tiles(); }
         public List<PreparedModel.RollsignFrame> rollsigns(RtmRollsign sign) {
             return sign == null ? List.of() : prepared.rollsigns().getOrDefault(sign, List.of());
         }
 
-        VehicleLod lod(VehiclePartRole role, PartSelection selection) {
-            return lods.computeIfAbsent(role, ignored -> new VehicleLod(asset, prepared.packageDigest(), role,
-                    selection, prepared.tiles(), role == VehiclePartRole.BODY ? prepared.rollsigns().values() : List.of()));
+        VehicleLod lod(Instance instance) {
+            var role = instance.definition.role();
+            var rollsigns = role == VehiclePartRole.BODY ? prepared.rollsigns().values() : List.<List<PreparedModel.RollsignFrame>>of();
+            var script = instance.scriptLod();
+            if (script != null) return script.reduction(prepared.packageDigest(), rollsigns);
+            var selection = instance.rigidParts();
+            return lods.computeIfAbsent(new RigidKey(role, selection),
+                    ignored -> new VehicleLod(this, asset, prepared.packageDigest(), role.name(),
+                            List.of(VehicleLod.Group.rigid(this, selection)), tiles(), rollsigns, prepared.voxelLod()));
         }
 
-        public void releaseLodGpu() { lods.values().forEach(VehicleLod::releaseGpu); }
+        public void releaseLodGpu() {
+            lods.values().forEach(VehicleLod::releaseGpu);
+            if (scriptLod != null) scriptLod.releaseGpu();
+        }
+
+        public void cancelScriptLodPreparation() {
+            if (scriptLod != null) scriptLod.cancelPreparation();
+        }
 
         @Override public void close() {
             releaseLodGpu();
@@ -196,9 +242,14 @@ public final class LoadedModel {
     public record Instance(Source model, VehicleDefinition.Instance definition, PartSelection visibleParts,
                            IrModelBinding irBinding, List<PreparedModel.RollsignFrame> rollsigns) {
         public ModelData.Position offset() { return definition.offset(); }
+        private boolean hasRenderScript() { return definition.source().rendererPath() != null; }
+        public VehicleScriptLod scriptLod() {
+            var lod = model.scriptLod;
+            return lod != null && lod.appliesTo(definition.role()) ? lod : null;
+        }
         public PartSelection rigidParts() {
             return irBinding == null ? model.visibleParts() : irBinding.rigidParts().get(definition.role());
         }
-        public VehicleLod lod() { return model.lod(definition.role(), rigidParts()); }
+        public VehicleLod lod() { return model.lod(this); }
     }
 }

@@ -23,7 +23,14 @@ import net.minecraft.resources.ResourceLocation;
 final class OpaqueBatchMerger {
     record Result(List<ModelPart> parts, List<RenderBatch> visibleBatches,
                   Map<IndexedMesh, List<TileRange>> tiles) {}
-    record Tile(ResourceLocation texture, float scaleU, float scaleV) {}
+    record Tile(ResourceLocation texture, TextureAtlas.Region region, int width, int height, boolean uniform, int lodColor) {
+        float scaleU() { return region == null ? 1 : (float)(region.pageWidth() / (width * region.uvScale())); }
+        float scaleV() { return region == null ? 1 : (float)(region.pageHeight() / (height * region.uvScale())); }
+        float sourceU(float u) { return region == null ? u : region.sourceU(u); }
+        float sourceV(float v) { return region == null ? v : region.sourceV(v); }
+        float atlasU(float u) { return region == null ? u : region.u(u); }
+        float atlasV(float v) { return region == null ? v : region.v(v); }
+    }
     record TileRange(Tile tile, int first, int end) {}
     private record Key(ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided) {
         static Key of(RenderBatch batch, Map<ResourceLocation, TextureAtlas.Region> regions) {
@@ -46,8 +53,10 @@ final class OpaqueBatchMerger {
         return states.size();
     }
 
-    static Result merge(List<ModelPart> parts, List<ModelPart> packingOrder, Map<ResourceLocation, TextureAtlas.Region> regions) {
+    static Result merge(List<ModelPart> parts, List<ModelPart> packingOrder,
+                        Map<ResourceLocation, TextureAtlas.Region> regions, TexturePool textures, boolean voxelLod) {
         var groups = new LinkedHashMap<Key, Group>();
+        var sourceTiles = new HashMap<ResourceLocation, Tile>();
         // Visible ranges form a prefix in every group, so the default selection needs one draw per state.
         for (int pass = 0; pass < 2; pass++) {
             for (var part : packingOrder) {
@@ -58,7 +67,8 @@ final class OpaqueBatchMerger {
                         byState.computeIfAbsent(Key.of(batch, regions), ignored -> new ArrayList<>()).add(batch);
                     }
                 }
-                byState.forEach((key, batches) -> groups.computeIfAbsent(key, Group::new).append(part, batches, regions));
+                byState.forEach((key, batches) -> groups.computeIfAbsent(key, Group::new)
+                        .append(part, batches, regions, sourceTiles, textures, voxelLod));
             }
         }
 
@@ -73,8 +83,8 @@ final class OpaqueBatchMerger {
             }
             if (group.visibleIndexCount > 0) {
                 visibleByState.put(group.key, group.batch(mesh, 0, group.visibleIndexCount));
-                tiles.put(mesh, List.copyOf(group.tiles));
             }
+            tiles.put(mesh, List.copyOf(group.tiles));
         }
 
         var mergedParts = new ArrayList<ModelPart>();
@@ -113,7 +123,8 @@ final class OpaqueBatchMerger {
 
         private Group(Key key) { this.key = key; }
 
-        private void append(ModelPart part, List<RenderBatch> batches, Map<ResourceLocation, TextureAtlas.Region> regions) {
+        private void append(ModelPart part, List<RenderBatch> batches, Map<ResourceLocation, TextureAtlas.Region> regions,
+                            Map<ResourceLocation, Tile> sourceTiles, TexturePool textures, boolean voxelLod) {
             int first = indices.size();
             for (var batch : batches) {
                 var mesh = batch.mesh();
@@ -141,15 +152,16 @@ final class OpaqueBatchMerger {
                     }
                     indices.add(target);
                 }
-                if (part.visible()) {
-                    var tile = region == null ? new Tile(batch.texture(), 1, 1)
-                            : new Tile(batch.texture(), (float)region.pageWidth() / region.width(),
-                                    (float)region.pageHeight() / region.height());
-                    if (!tiles.isEmpty() && tiles.getLast().tile().equals(tile)) {
-                        tileFirst = tiles.removeLast().first();
-                    }
-                    tiles.add(new TileRange(tile, tileFirst, indices.size()));
+                var tile = sourceTiles.computeIfAbsent(batch.texture(), id -> {
+                    if (id.equals(TextureLoader.WHITE)) return new Tile(id, null, 1, 1, true, 0xffffffff);
+                    var image = textures.image(id);
+                    return new Tile(id, region, image.getWidth(), image.getHeight(), textures.canNormalizeUvs(id),
+                            voxelLod ? textures.opaqueLodColor(id) : 0);
+                });
+                if (!tiles.isEmpty() && tiles.getLast().tile().equals(tile)) {
+                    tileFirst = tiles.removeLast().first();
                 }
+                tiles.add(new TileRange(tile, tileFirst, indices.size()));
             }
             ranges.add(new Range(part.index(), first, indices.size() - first));
             if (part.visible()) visibleIndexCount = indices.size();

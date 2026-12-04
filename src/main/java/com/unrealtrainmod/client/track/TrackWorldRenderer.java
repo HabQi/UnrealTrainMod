@@ -34,6 +34,8 @@ public final class TrackWorldRenderer {
     private static final int UPLOADS_PER_FRAME = 4;
     private static final long BUILD_BUDGET_NANOS = 2_000_000L;
     private static final long SLOW_BUILD_NANOS = 8_000_000L;
+    private static final double LOD_ENTER_SQUARED = 64 * 64;
+    private static final double LOD_EXIT_SQUARED = 48 * 48;
     private record SlowBuild(String resource, String type) {}
     private static final Set<SlowBuild> REPORTED_SLOW_BUILDS = new HashSet<>();
 
@@ -87,6 +89,7 @@ public final class TrackWorldRenderer {
     private static int frameUploads = UPLOADS_PER_FRAME;
     private static double frameTime = Double.NaN;
     private static long frame;
+    private static long failureFlushFrame = -1;
     private static final TrackDrawQueue DRAW_QUEUE = new TrackDrawQueue();
 
     static void releaseDrawQueue() { DRAW_QUEUE.close(); }
@@ -128,45 +131,18 @@ public final class TrackWorldRenderer {
         var dynamic = new ArrayList<ClientTrackCache.TurnoutEntry>();
         var nativeDynamic = new ArrayList<NativeDynamic>();
         var camera = event.getCamera().getPosition();
+        var lodCamera = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
         var modelView = new Matrix4f();
         try (var metrics = iris ? IrisRenderStats.begin(IrisRenderStats.TRACK, shadow) : null;
              var irisScope = iris ? new IrisDrawScope() : null;
              var state = iris ? null : new TrackRenderState(stats)) {
-            cache.flushScriptFailures();
+            if (failureFlushFrame != frame) {
+                failureFlushFrame = frame;
+                cache.flushScriptFailures();
+            }
             RenderSystem.setShaderColor(1, 1, 1, 1);
             for (var entry : cache.entries.values()) {
-                var chunks = TrackPreparation.loaded(entry.chunks, level);
-                boolean inView = chunks.stream().anyMatch(chunk -> event.getFrustum().isVisible(entry.broadBounds(ChunkPos.getX(chunk), ChunkPos.getZ(chunk))));
-                if (!inView) {
-                    if (entry.preparation != null) TrackPreparation.track(entry, ClientRailModelManager.INSTANCE.model(entry.data.modelId()), level);
-                    continue;
-                }
-                var model = ClientRailModelManager.INSTANCE.model(entry.data.modelId());
-                if (entry.staticSnapshot == null && model != null && model.script() != null && !model.script().failed()) {
-                    if (shadow || !budget.available()) {
-                        uploads = drawRetired(entry, chunks, stats, queue, event, level, camera, modelView, uploads);
-                        continue;
-                    }
-                    long start = System.nanoTime();
-                    try { prepareTrackScript(entry, model); }
-                    finally { budget.finished(start, entry.data.modelId(), entry.data.id(), 0, 0, "railStaticCapture"); }
-                }
-                boolean complete = TrackPreparation.track(entry, model, level);
-                boolean ready = stage(entry.meshes, chunks, level, stats, TrackRenderStats.STRUCTURE_TRACK);
-                if (entry.visibilityFrame != frame) {
-                    entry.visibilityFrame = frame;
-                    entry.visible = complete && ready;
-                }
-                if (!entry.visible) {
-                    if (stats != null) stats.pending();
-                    uploads = drawRetired(entry, chunks, stats, queue, event, level, camera, modelView, uploads);
-                    continue;
-                }
-                entry.retired.values().forEach(TrackRenderMesh::close); entry.retired.clear();
-                for (long chunk : chunks) {
-                    if (stats != null) stats.chunk();
-                    uploads = draw(stats, queue, event, level, camera, modelView, uploads, entry.meshes.get(chunk), TrackRenderStats.STRUCTURE_TRACK);
-                }
+                uploads = drawOrdinary(entry, event, level, camera, lodCamera, modelView, queue, budget, stats, shadow, uploads);
             }
             for (var entry : cache.assemblies.values()) {
                 if (!entry.rendersModel()) continue;
@@ -233,18 +209,35 @@ public final class TrackWorldRenderer {
                         });
                     }
                 }
-                boolean ready = entry.scriptActive ? stage(entry.script.meshes, chunks, level, stats)
-                        && entry.script.parts.ready(entry.script.currentSnapshot, iris, stats)
-                        : stageGroups(entry.meshes, chunks, level, stats);
-                if (!entry.scriptActive) {
-                    for (var group : entry.tongues.values()) for (var mesh : group)
-                        ((TrackMorphMesh)mesh).movement(entry.animations.get("main").position(time));
-                    ready &= stageGroups(entry.tongues, chunks, level, stats);
+                var lod = entry.nativeLod;
+                boolean nativeLayout = entry.nativeState != null || entry.crossoverState != null || entry.diamondState != null
+                        || entry.doubleSlipState != null;
+                boolean preferLod = nativeLayout && lod.requestDetail(entry.broadBounds().distanceToSqr(lodCamera));
+                if (preferLod && model != null && !shadow) lod.request(entry, model, chunks, natives);
+                boolean lodReady = false;
+                if (nativeLayout && (preferLod || lod.active)) {
+                    lodReady = stage(lod.fixed, chunks, level, stats) && lod.covers(chunks);
+                    for (var nativeState : natives) lodReady &= nativeState.lodReady(iris, stats);
                 }
-                for (var nativeState : natives) ready &= nativeState.parts.ready(nativeState.snapshot, iris, stats);
+                boolean keepFull = entry.visibilityFrame == frame ? !lod.active : !preferLod || !lodReady;
+                boolean ready = false;
+                if (keepFull) {
+                    ready = entry.scriptActive ? stage(entry.script.meshes, chunks, level, stats)
+                            && entry.script.parts.ready(entry.script.currentSnapshot, iris, stats)
+                            : stageGroups(entry.meshes, chunks, level, stats);
+                    if (!entry.scriptActive) {
+                        for (var group : entry.tongues.values()) for (var mesh : group)
+                            ((TrackMorphMesh)mesh).movement(entry.animations.get("main").position(time));
+                        ready &= stageGroups(entry.tongues, chunks, level, stats);
+                    }
+                    for (var nativeState : natives) ready &= nativeState.fullReady(iris, stats);
+                }
                 if (entry.visibilityFrame != frame) {
                     entry.visibilityFrame = frame;
-                    entry.visible = (entry.scriptActive || complete) && ready;
+                    boolean fullReady = (entry.scriptActive || complete) && ready;
+                    lod.active = lodReady && (preferLod || !fullReady);
+                    entry.visible = lod.active || fullReady;
+                    if (preferLod && !lodReady && stats != null) stats.nativeLodPending();
                 }
                 if (!entry.visible) { if (stats != null) stats.pending(); continue; }
                 if (entry.scriptActive) {
@@ -254,13 +247,20 @@ public final class TrackWorldRenderer {
                     continue;
                 }
                 for (var nativeState : natives) {
+                    nativeState.detail(lod.active);
                     if (!prepareNativeEndpoint(nativeState, entry.chunks, event, level, queue, budget, shadow, stats))
                         nativeDynamic.add(new NativeDynamic(nativeState, entry.chunks));
                 }
                 for (long chunk : chunks) {
                     if (stats != null) stats.chunk();
-                    var fixed = entry.meshes.get(chunk);
-                    if (fixed != null) uploads = drawAll(stats, queue, event, level, camera, modelView, uploads, fixed);
+                    if (lod.active) {
+                        var reduced = lod.fixed.get(chunk);
+                        if (reduced != null) uploads = draw(stats, queue, event, level, camera, modelView, uploads, reduced,
+                                TrackRenderStats.STRUCTURE_ASSEMBLY);
+                    } else {
+                        var fixed = entry.meshes.get(chunk);
+                        if (fixed != null) uploads = drawAll(stats, queue, event, level, camera, modelView, uploads, fixed);
+                    }
                     var moving = entry.tongues.get(chunk);
                     if (moving != null) {
                         for (var mesh : moving) ((TrackMorphMesh)mesh).movement(entry.animations.get("main").position(time));
@@ -406,13 +406,71 @@ public final class TrackWorldRenderer {
         return true;
     }
 
-    private static int drawRetired(ClientTrackCache.Entry entry, Set<Long> chunks, TrackRenderStats stats, TrackDrawQueue queue,
-                                   RenderLevelStageEvent event, ClientLevel level, Vec3 camera, Matrix4f modelView, int uploads) {
-        for (long chunk : chunks) {
-            var old = entry.retired.get(chunk);
-            if (old != null) uploads = draw(stats, queue, event, level, camera, modelView, uploads, old, TrackRenderStats.STRUCTURE_TRACK);
+    private static int drawOrdinary(ClientTrackCache.Entry entry, RenderLevelStageEvent event, ClientLevel level,
+                                    Vec3 camera, Vec3 lodCamera, Matrix4f modelView, TrackDrawQueue queue,
+                                    BuildBudget budget, TrackRenderStats stats, boolean shadow, int uploads) {
+        var model = ClientRailModelManager.INSTANCE.model(entry.data.modelId());
+        TrackPreparation.finishTrack(entry, model);
+        boolean needsScript = entry.staticSnapshot == null && model != null && model.script() != null && !model.script().failed();
+        boolean tryCapture = needsScript && !shadow;
+        var missing = new ArrayList<TrackPreparation.OrdinaryRequest>();
+        for (long chunk : TrackPreparation.loaded(entry.chunks, level)) {
+            var bounds = entry.broadBounds(ChunkPos.getX(chunk), ChunkPos.getZ(chunk), model);
+            var previous = entry.variants.get(chunk);
+            var retained = previous == null || previous.active == null ? entry.retired.get(chunk) : previous.active;
+            if (!event.getFrustum().isVisible(bounds)
+                    && (retained == null || retained.isEmpty() || !event.getFrustum().isVisible(retained.bounds()))) continue;
+            if (tryCapture) {
+                tryCapture = false;
+                if (budget.available()) {
+                    long start = System.nanoTime();
+                    try { prepareTrackScript(entry, model); }
+                    finally { budget.finished(start, entry.data.modelId(), entry.data.id(), 0, 0, "railStaticCapture"); }
+                    needsScript = false;
+                }
+            }
+
+            if (stats != null) stats.chunk();
+            var variants = entry.variants.computeIfAbsent(chunk, ignored -> new ClientTrackCache.OrdinaryChunk());
+            boolean firstView = variants.frame != frame;
+            if (firstView) {
+                double threshold = variants.preferReduced ? LOD_EXIT_SQUARED : LOD_ENTER_SQUARED;
+                var full = variants.full;
+                var reference = full != null && !full.isEmpty() ? full : variants.reduced;
+                var lodBounds = reference == null || reference.isEmpty() ? bounds : reference.bounds();
+                variants.preferReduced = model != null && lodBounds.distanceToSqr(lodCamera) >= threshold;
+                variants.frame = frame;
+            }
+            boolean reduced = variants.preferReduced;
+            if (model != null && (variants.failed(reduced) || TrackStaticBuffers.WORLD.failed(variants.mesh(reduced)))) {
+                reduced = !reduced;
+            }
+            var target = variants.mesh(reduced);
+            if (target == null && !variants.failed(reduced) && !needsScript && entry.preparation == null) {
+                missing.add(new TrackPreparation.OrdinaryRequest(chunk, variants, reduced));
+            }
+            boolean ready = ordinaryReady(target, level, stats);
+            if (!ready && stats != null) stats.pendingLod(reduced);
+            if (firstView) {
+                var other = variants.mesh(!reduced);
+                if (ready) variants.active = target;
+                else variants.active = ordinaryReady(other, level, stats) ? other : null;
+                if (variants.active != null) {
+                    var retired = entry.retired.remove(chunk);
+                    if (retired != null) retired.close();
+                }
+            }
+            var display = variants.active == null ? entry.retired.get(chunk) : variants.active;
+            if (display != null) {
+                uploads = draw(stats, queue, event, level, camera, modelView, uploads, display, TrackRenderStats.STRUCTURE_TRACK);
+            }
         }
+        TrackPreparation.requestTrack(entry, model, missing);
         return uploads;
+    }
+
+    private static boolean ordinaryReady(TrackStaticMesh mesh, ClientLevel level, TrackRenderStats stats) {
+        return mesh != null && stage(mesh, level, stats, TrackRenderStats.STRUCTURE_TRACK);
     }
 
     private static int drawAll(TrackRenderStats stats, TrackDrawQueue queue, RenderLevelStageEvent event,

@@ -73,17 +73,30 @@ final class NativeDoubleSlipFittingMeshes {
         var controls = NativeDoubleSlipGuardClearance.resolve(layout,originals,result);
         for (var fitting : layout.fittings().parts()) {
             if (fitting.guard()) continue;
-            var part = fitting.part();
-            var transform = fitting.transform(layout.origin(),layout.scale());
-            var span = fitting.bed();
-            for (var source : sources(originals,part.name())) {
-                var transformed = span != null ? bed(source.mesh(),span,layout.origin(),layout.scale())
-                        : transform(source.mesh(),transform);
-                append(result,source,transformed);
-            }
+            appendFitting(result, layout, fitting, sources(originals,fitting.part().name()));
         }
         return new Prepared(new NativeDoubleSlipLayout(layout.origin(),layout.scale(),layout.fixed(),controls,layout.fittings()),
                 List.copyOf(result));
+    }
+
+    static List<Source> lod(NativeDoubleSlipLayout layout, List<Source> full, Map<String,List<Source>> alternatives) {
+        var reduced = new ArrayList<Source>();
+        for (var source : full) if (!alternatives.containsKey(source.part())) reduced.add(source);
+        for (var fitting : layout.fittings().parts()) {
+            var sources = alternatives.get(fitting.part().name());
+            if (!fitting.guard() && sources != null) appendFitting(reduced, layout, fitting, sources);
+        }
+        return List.copyOf(reduced);
+    }
+
+    private static void appendFitting(List<Source> output, NativeDoubleSlipLayout layout,
+                                      NativeDoubleSlipFittings.Placement fitting, List<Source> sources) {
+        var matrix = fitting.transform(layout.origin(),layout.scale());
+        var span = fitting.bed();
+        for (var source : sources) {
+            var mesh = span != null ? bed(source.mesh(),span,layout.origin(),layout.scale()) : transform(source.mesh(),matrix);
+            append(output,source,mesh);
+        }
     }
 
     private static List<Source> sources(Map<String,List<Source>> originals, String part) {

@@ -12,6 +12,8 @@ import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
 import com.unrealtrainmod.vehicle.VehiclePose;
 import java.io.IOException;
+import java.util.List;
+import javax.script.ScriptException;
 import org.joml.Vector3f;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,7 +55,11 @@ public final class VehicleScriptRuntime implements AutoCloseable {
     public static VehicleScriptRuntime create(RtmScriptCache cache, PackageAsset script, PackageAsset model, LoadedModel.Source source,
                                               VehiclePartRole role, String label)
             throws IOException {
-        var program = cache.program(script);
+        return create(cache.program(script), script, model, source, role, label);
+    }
+
+    static VehicleScriptRuntime create(RtmScriptProgram program, PackageAsset script, PackageAsset model,
+                                       LoadedModel.Source source, VehiclePartRole role, String label) throws IOException {
         var renderer = new VehicleScriptRenderer(source, script + " model " + model);
         RtmScriptInstance instance = null;
         boolean transferred = false;
@@ -89,14 +95,12 @@ public final class VehicleScriptRuntime implements AutoCloseable {
                           float partialTick, PoseStack pose, int light) {
         if (failed) return false;
         updateWheel(entity, vehiclePose, partialTick);
-        var context = new ScriptDrawContext(queue, source, renderer.parts(), pose, light);
+        var context = new ScriptDrawContext(renderer.parts(), pose, light);
         var vehicleView = adapter.sample(entity, partialTick, wheelDegrees(), light);
-        renderer.context(context);
-        GL11.attach(context);
         boolean completed = false;
         try {
-            instance.invoke("render", vehicleView, 0, partialTick);
-            context.submit();
+            invoke(context, vehicleView, partialTick);
+            context.submit(queue, source);
             completed = true;
             return true;
         } catch (Exception | LinkageError exception) {
@@ -106,10 +110,30 @@ public final class VehicleScriptRuntime implements AutoCloseable {
             LOGGER.debug("Vehicle script render failure", exception);
             return false;
         } finally {
-            GL11.detach();
             context.restore();
-            renderer.context(null);
             if (!completed) close();
+        }
+    }
+
+    List<VehicleScriptSnapshot.Draw> capture(RtmVehicleView vehicleView) throws ScriptException, NoSuchMethodException {
+        var context = new ScriptDrawContext(renderer.parts(), new PoseStack(), VehicleScriptSnapshot.AMBIENT_LIGHT);
+        try {
+            invoke(context, vehicleView, 0.0f);
+            return context.capture();
+        } finally {
+            context.restore();
+        }
+    }
+
+    private void invoke(ScriptDrawContext context, RtmVehicleView vehicleView, float partialTick)
+            throws ScriptException, NoSuchMethodException {
+        renderer.context(context);
+        GL11.attach(context);
+        try {
+            instance.invoke("render", vehicleView, 0, partialTick);
+        } finally {
+            GL11.detach();
+            renderer.context(null);
         }
     }
 

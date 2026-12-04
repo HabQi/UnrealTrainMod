@@ -160,13 +160,6 @@ public final class IrisGeometryCache {
         registerOpaque(mesh, first, count, opaque);
     }
 
-    static boolean residentVehicleOpaque(IndexedMesh mesh, int first, int count, boolean opaque) {
-        var entry = SHARED.get(new SharedKey(mesh, opaque));
-        if (entry == null || entry.storage.buffer == null) return false;
-        var range = entry.ranges.get(((long)first << 32) | (count & 0xffffffffL));
-        return range != null && range.mesh.ready();
-    }
-
     static boolean vehicleOpaqueFailed(IndexedMesh mesh, boolean opaque) {
         var entry = SHARED.get(new SharedKey(mesh, opaque));
         return entry != null && entry.failed;

@@ -47,7 +47,7 @@ public final class ModelPreparer {
     public record PreparedReload(Map<ModelSource, PreparedModel> sources,
                                  List<VehicleDefinition> vehicles, Map<ResourceLocation, PreparedTexture> images) {}
 
-    private record ClassifiedSource(List<ModelPart> parts, List<IrModelComponent> irComponents) {}
+    private record ClassifiedSource(List<ModelPart> parts, List<IrModelComponent> irComponents, boolean voxelLod) {}
 
     private ModelPreparer() {}
 
@@ -101,7 +101,7 @@ public final class ModelPreparer {
                 var entry = iterator.next();
                 try {
                     prepared.put(entry.getKey(), prepareSource(entry.getKey(), entry.getValue().parts(),
-                            entry.getValue().irComponents(), regions,
+                            entry.getValue().irComponents(), entry.getValue().voxelLod(), regions,
                             actions.getOrDefault(entry.getKey(), List.of()),
                             irDefinitions.getOrDefault(entry.getKey(), Set.of()), irPreparer,
                             rollsigns.getOrDefault(entry.getKey(), Set.of()), textures,
@@ -114,7 +114,7 @@ public final class ModelPreparer {
             }
             var vehicles = definitions.stream().filter(definition -> definition.parts().stream()
                     .allMatch(instance -> prepared.containsKey(instance.source()))).toList();
-            return new PreparedReload(Map.copyOf(prepared), vehicles, textures.takeImages(prepared.values()));
+            return new PreparedReload(Map.copyOf(prepared), vehicles, textures.takeImages(prepared.values(), regions.keySet()));
         }
     }
 
@@ -137,11 +137,16 @@ public final class ModelPreparer {
         var parts = new ArrayList<ModelPart>();
         var summaries = new LinkedHashMap<String, MaterialSummary>();
         int[] counts = new int[RenderCategory.values().length];
+        boolean ir = source.format() == ModelSource.Format.IR_OBJ;
+        var alignment = new VehicleVoxelLod.Alignment();
+        boolean littleTilesMaterial = false;
         for (var part : mesh.parts()) {
             int index = parts.size();
             var batches = new ArrayList<RenderBatch>();
+            boolean measureAlignment = ir && part.visible();
             for (var batch : part.batches()) {
                 var material = batch.material();
+                if (ir && !littleTilesMaterial) littleTilesMaterial = material.name().startsWith("littletiles_");
                 var modes = source.materialRenderModes();
                 var mode = modes.getOrDefault(material.name(), modes.get("default"));
                 var summary = summaries.computeIfAbsent(material.name(), name -> new MaterialSummary(mode,
@@ -170,17 +175,20 @@ public final class ModelPreparer {
                     }
                 }
                 IntArrayList[] classified = {new IntArrayList(), new IntArrayList(), new IntArrayList()};
+                float[] vertices = original.vertices();
+                int[] vertexColors = original.colors();
                 int[] indices = original.indices();
                 for (int i = 0; i < indices.length; i += 3) {
-                    var category = alpha.classify(original.vertices(), original.colors(),
-                            indices[i], indices[i + 1], indices[i + 2], alphaBlend, mode);
+                    int a = indices[i], b = indices[i + 1], c = indices[i + 2];
+                    if (measureAlignment) alignment.include(vertices, a, b, c);
+                    var category = alpha.classify(vertices, vertexColors, a, b, c, alphaBlend, mode);
                     if (category == null) {
                         summary.skipped++;
                         continue;
                     }
                     summary.counts[category.ordinal()]++;
                     var target = classified[category.ordinal()];
-                    target.add(indices[i]); target.add(indices[i + 1]); target.add(indices[i + 2]);
+                    target.add(a); target.add(b); target.add(c);
                 }
                 for (var category : RenderCategory.values()) {
                     var selected = classified[category.ordinal()];
@@ -247,11 +255,18 @@ public final class ModelPreparer {
                 summary.alphaBlend, summary.reducedAlpha, summary.counts[0], summary.counts[1], summary.counts[2], summary.skipped));
         LOGGER.info("Prepared {} {}: {} parts, {} triangles; CUTOUT={}, BLEND={}, MIXED={}",
                 source.format(), source.model(), mesh.parts().size(), mesh.triangleCount(), counts[0], counts[1], counts[2]);
-        return new ClassifiedSource(List.copyOf(parts), imported.irComponents());
+        boolean axial = alignment.meetsThreshold();
+        boolean voxelLod = axial || littleTilesMaterial;
+        if (ir) {
+            String reason = axial ? "axis-aligned" : littleTilesMaterial ? "littletiles-material" : "default";
+            LOGGER.info("Vehicle LOD strategy {} mode={} reason={} axisAlignedTriangles={}/{}", source.model(),
+                    voxelLod ? "voxel" : "standard", reason, alignment.axialTriangles(), alignment.triangles());
+        }
+        return new ClassifiedSource(List.copyOf(parts), imported.irComponents(), voxelLod);
     }
 
     private static PreparedModel prepareSource(ModelSource source, List<ModelPart> parts,
-                                               List<IrModelComponent> irComponents,
+                                               List<IrModelComponent> irComponents, boolean voxelLod,
                                                Map<ResourceLocation, TextureAtlas.Region> regions,
                                                List<VehicleActions> actions, Set<IrVehicleDefinition> irDefinitions,
                                                IrModelPreparer irPreparer, Set<RtmRollsign> rollsigns, TexturePool textures,
@@ -262,7 +277,7 @@ public final class ModelPreparer {
         boolean ir = source.format() == ModelSource.Format.IR_OBJ;
         var namedComponents = ir ? IrModelPreparer.componentsByName(irComponents) : Map.<String, IrModelComponent>of();
         var packingOrder = ir ? IrModelPreparer.rigidOrder(parts, namedComponents) : parts;
-        var merged = OpaqueBatchMerger.merge(parts, packingOrder, regions);
+        var merged = OpaqueBatchMerger.merge(parts, packingOrder, regions, textures, voxelLod);
         var visible = merged.parts().stream().filter(ModelPart::visible).toList();
         var named = new HashMap<String, List<ModelPart>>();
         var allBatches = new ArrayList<RenderBatch>();
@@ -338,7 +353,7 @@ public final class ModelPreparer {
                 source.model(), beforeAtlas, mergedVisible.size());
         return new PreparedModel(merged.parts(), visibleSelection, Map.copyOf(bodySelections),
                 Collections.unmodifiableMap(actionSelections), Map.copyOf(partsByName), irBindings,
-                Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), packageDigest);
+                Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), packageDigest, voxelLod);
     }
 
     /** Resolve one ordered selection per node; repeated names intentionally retain repeated geometry. */

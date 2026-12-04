@@ -25,6 +25,9 @@ public final class IrisPrewarmer {
         // Register the same ranges the Iris draw sink consumes.
         for (var source : sources) {
             batches.addAll(source.visibleParts().irisBatches());
+            if (source.hasScriptLod()) {
+                for (var selection : source.partsByName().values()) batches.addAll(selection.irisBatches());
+            }
             for (var binding : source.irBindings().values()) {
                 for (var selection : binding.staticParts().values()) {
                     batches.addAll(selection.irisBatches());

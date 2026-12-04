@@ -40,6 +40,7 @@ final class TexturePool implements AutoCloseable {
     private final Map<LightPair, Entry> lightPairs = new HashMap<>();
     private final Map<ResourceLocation, PreparedTexture> images = new LinkedHashMap<>();
     private final Set<ResourceLocation> uniformTextures = new HashSet<>();
+    private final Map<ResourceLocation, Integer> lodColors = new HashMap<>();
     private final PbrDiscovery pbr = new PbrDiscovery();
     private final int maximumTextureSize = ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
     private int atlasPages;
@@ -217,6 +218,28 @@ final class TexturePool implements AutoCloseable {
     PreparedTexture.Source source(ResourceLocation id) { return images.get(id).source(); }
     boolean canNormalizeUvs(ResourceLocation id) { return uniformTextures.contains(id); }
 
+    /** Store only the opaque base tone, so late LOD requests can run after decoded pixels are released. */
+    int opaqueLodColor(ResourceLocation id) {
+        return lodColors.computeIfAbsent(id, texture -> {
+            var prepared = images.get(texture);
+            if (prepared.pbr() != null || texture.equals(TextureLoader.MISSING)) return 0;
+
+            var image = prepared.image();
+            long red = 0, green = 0, blue = 0;
+            for (int y = 0; y < image.getHeight(); y++) {
+                for (int x = 0; x < image.getWidth(); x++) {
+                    int abgr = image.getPixelRGBA(x, y);
+                    if ((abgr >>> 24) != 255) return 0;
+                    red += abgr & 255;
+                    green += (abgr >>> 8) & 255;
+                    blue += (abgr >>> 16) & 255;
+                }
+            }
+            long count = (long)image.getWidth() * image.getHeight();
+            return 0xff000000 | (int)(red / count) << 16 | (int)(green / count) << 8 | (int)(blue / count);
+        });
+    }
+
     /** Takes ownership of a completed atlas page. */
     ResourceLocation addAtlas(NativeImage image, PbrSource auxiliary, PreparedTexture.Source source) {
         var id = ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "textures/vehicle_atlas/" + atlasPages++);
@@ -224,7 +247,7 @@ final class TexturePool implements AutoCloseable {
         return id;
     }
 
-    Map<ResourceLocation, PreparedTexture> takeImages(Collection<PreparedModel> models) {
+    Map<ResourceLocation, PreparedTexture> takeImages(Collection<PreparedModel> models, Set<ResourceLocation> atlasSources) {
         int unique = pixels.values().stream().mapToInt(List::size).sum();
         long preparationPeakBytes = decodedPixels() * Integer.BYTES;
         var used = new HashSet<ResourceLocation>(flareTextures);
@@ -234,8 +257,12 @@ final class TexturePool implements AutoCloseable {
             var entry = iterator.next();
             // Include hidden-part batches too. Forced OPAQUE can still require an alpha-zero image.
             if (!used.contains(entry.getKey())) {
-                entry.getValue().close();
-                iterator.remove();
+                var texture = entry.getValue();
+                texture.close();
+                if (atlasSources.contains(entry.getKey())) {
+                    // Periodic LOD2 faces may bind the atlas source directly, on first use.
+                    entry.setValue(new PreparedTexture(null, texture.pbr(), texture.source()));
+                } else iterator.remove();
             }
         }
         long pixelCount = decodedPixels();
@@ -250,7 +277,8 @@ final class TexturePool implements AutoCloseable {
     }
 
     private long decodedPixels() {
-        return images.values().stream().mapToLong(texture -> (long)texture.image().getWidth() * texture.image().getHeight()).sum();
+        return images.values().stream().map(PreparedTexture::image).filter(java.util.Objects::nonNull)
+                .mapToLong(image -> (long)image.getWidth() * image.getHeight()).sum();
     }
 
     @Override
@@ -258,5 +286,6 @@ final class TexturePool implements AutoCloseable {
         images.values().forEach(PreparedTexture::close);
         images.clear();
         uniformTextures.clear();
+        lodColors.clear();
     }
 }

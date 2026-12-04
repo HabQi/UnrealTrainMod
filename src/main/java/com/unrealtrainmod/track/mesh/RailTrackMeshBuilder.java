@@ -5,6 +5,7 @@
 package com.unrealtrainmod.track.mesh;
 
 import com.unrealtrainmod.model.IndexedMesh;
+import com.unrealtrainmod.track.geometry.StraightTrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
@@ -49,13 +50,20 @@ public final class RailTrackMeshBuilder {
 
     public static RailTrackMeshData build(TrackGeometry geometry, List<Source> sources, int chunkX, int chunkZ,
                                           double scale, double referencePeriod, Filter filter) {
+        return build(geometry, sources, chunkX, chunkZ, scale, referencePeriod, filter, null);
+    }
+
+    public static RailTrackMeshData build(TrackGeometry geometry, List<Source> sources, int chunkX, int chunkZ,
+                                          double scale, double referencePeriod, Filter filter, RailMeshLod lod) {
         var builder = new RailTrackMeshBuilder(geometry, chunkX, chunkZ, scale, referencePeriod);
         var modules = new LongArrayList();
         if (!sources.isEmpty()) builder.collectModules(0, builder.count, modules);
         var output = new RailMeshAccumulator(builder.origin);
+        if (modules.isEmpty()) return output.finish();
+        boolean straight = geometry instanceof StraightTrackGeometry;
         // Keep source/module invocation order even when nonadjacent sources share an output material.
         for (var source : sources) {
-            var mesh = source.mesh();
+            var mesh = lod == null ? source.mesh() : lod.repeated(source.mesh(), straight);
             for (int i = 0; i < modules.size(); i++) {
                 long module = modules.getLong(i);
                 if (!filter.shouldRender(source.part(), module, builder.count)) continue;

@@ -25,8 +25,8 @@ import net.minecraft.world.level.ChunkPos;
 /** Immutable inputs in, complete CPU appearances out. No worker accesses a level or a live cache. */
 final class TrackPreparation {
     record Mesh(TrackMeshData normal, TrackMeshData reverse, RailTrackMeshData rail) {
-        TrackRenderMesh create() {
-            return rail != null ? new RailTrackGpuMesh(rail) : reverse != null
+        TrackRenderMesh create(TrackStaticMesh.PageDomain domain) {
+            return rail != null ? new RailTrackGpuMesh(rail, domain) : reverse != null
                     ? new TrackMorphMesh(normal, reverse) : new TrackGpuMesh(normal);
         }
         long bytes() {
@@ -34,13 +34,18 @@ final class TrackPreparation {
             return (long)normal.vertexCount() * 32 + (reverse == null ? 0 : (long)reverse.vertexCount() * 32);
         }
     }
+
+    record OrdinaryRequest(long chunk, ClientTrackCache.OrdinaryChunk owner, boolean reduced) {}
+    record OrdinaryMesh(OrdinaryRequest request, Mesh mesh, RuntimeException failure) {
+        long bytes() { return mesh == null ? 0 : mesh.bytes(); }
+    }
+
     static final class Result implements AutoCloseable {
         final Map<Long, List<Mesh>> meshes = new LinkedHashMap<>();
         NativeTurnoutRenderState turnout;
         NativeCrossoverRenderState crossover;
         NativeDiamondRenderState diamond;
         NativeDoubleSlipRenderState doubleSlip;
-        boolean scriptFailed;
         long bytes() {
             long bytes = 0;
             for (var group : meshes.values()) for (var mesh : group) bytes += mesh.bytes();
@@ -65,44 +70,56 @@ final class TrackPreparation {
         return Set.copyOf(result);
     }
 
-    static boolean track(ClientTrackCache.Entry entry, ClientRailModelManager.Model model, ClientLevel level) {
-        var chunks = loaded(entry.chunks, level);
-        if (entry.meshes.keySet().containsAll(chunks)) return true;
-        if (entry.preparation == null) {
-            var geometry = entry.geometry;
-            var data = entry.data;
-            var snapshot = entry.staticSnapshot;
-            var missing = new LinkedHashSet<>(chunks); missing.removeAll(entry.meshes.keySet());
-            entry.preparation = ModelPreparation.geometry(() -> {
-                var result = new Result();
-                for (long chunk : missing) {
-                    Mesh mesh;
-                    try { mesh = ordinary(geometry, data.gauge(), model, snapshot, chunk); }
-                    catch (RuntimeException exception) {
-                        if (snapshot == null) throw exception;
-                        result.scriptFailed = true;
-                        mesh = ordinary(geometry, data.gauge(), model, null, chunk);
-                    }
-                    result.meshes.put(chunk, List.of(mesh));
+    static void requestTrack(ClientTrackCache.Entry entry, ClientRailModelManager.Model model, List<OrdinaryRequest> missing) {
+        if (entry.preparation != null || missing.isEmpty()) return;
+        var geometry = entry.geometry;
+        double gauge = entry.data.gauge();
+        var snapshot = entry.staticSnapshot;
+        var requests = List.copyOf(missing);
+        entry.preparation = ModelPreparation.geometry(() -> {
+            var result = new ArrayList<OrdinaryMesh>(requests.size());
+            for (var request : requests) {
+                try {
+                    var mesh = ordinary(geometry, gauge, model, snapshot, request.chunk(), request.reduced());
+                    result.add(new OrdinaryMesh(request, mesh, null));
+                } catch (RuntimeException exception) {
+                    result.add(new OrdinaryMesh(request, null, exception));
+                    if (snapshot != null && !request.reduced()) break;
                 }
-                return result;
-            }, Result::bytes, Result::close);
-        }
-        if (entry.preparation == null || !entry.preparation.ready()) return false;
-        try {
-            var result = entry.preparation.take();
-            for (var group : result.meshes.entrySet()) if (entry.chunks.contains(group.getKey())) {
-                entry.meshes.put(group.getKey(), group.getValue().getFirst().create());
             }
-            if (result.scriptFailed) {
-                model.script().close(); entry.staticSnapshot = null;
-                ClientTrackCache.INSTANCE.invalidateScriptedModel(model);
+            return result;
+        }, result -> result.stream().mapToLong(OrdinaryMesh::bytes).sum(), ignored -> {});
+    }
+
+    static void finishTrack(ClientTrackCache.Entry entry, ClientRailModelManager.Model model) {
+        if (entry.preparation == null || !entry.preparation.ready()) return;
+        try {
+            for (var output : entry.preparation.take()) {
+                var request = output.request();
+                var owner = request.owner();
+                if (entry.variants.get(request.chunk()) != owner) continue;
+                if (output.failure() != null) {
+                    owner.fail(request.reduced());
+                    org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn("Cannot prepare track {} chunk {} LOD{}",
+                            entry.data.id(), new ChunkPos(request.chunk()), request.reduced() ? 1 : 0, output.failure());
+                    if (!request.reduced() && entry.staticSnapshot != null) {
+                        model.script().close(); entry.staticSnapshot = null;
+                        ClientTrackCache.INSTANCE.invalidateScriptedModel(model);
+                    }
+                    continue;
+                }
+                var mesh = output.mesh();
+                if (mesh.rail() == null) {
+                    owner.publish(false, new TrackGpuMesh(mesh.normal()));
+                    owner.fail(true);
+                } else {
+                    var domain = request.reduced() ? TrackStaticMesh.PageDomain.REDUCED_TRACK : TrackStaticMesh.PageDomain.FIXED;
+                    owner.publish(request.reduced(), new RailTrackGpuMesh(mesh.rail(), domain));
+                }
             }
         } catch (RuntimeException exception) {
             org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn("Cannot prepare track {}", entry.data.id(), exception);
-            for (long chunk : chunks) entry.meshes.putIfAbsent(chunk, new TrackGpuMesh(TrackMeshData.EMPTY));
         } finally { entry.preparation.close(); entry.preparation = null; }
-        return entry.meshes.keySet().containsAll(chunks);
     }
 
     static boolean assembly(ClientTrackCache.AssemblyEntry entry, ClientRailModelManager.Model model, ClientLevel level) {
@@ -161,7 +178,7 @@ final class TrackPreparation {
                         }
                     } else for (long chunk : missing) {
                         var group = new ArrayList<Mesh>();
-                        for (var geometry : geometries) group.add(ordinary(geometry, data.gauge(), nativeFailed ? null : model, null, chunk));
+                        for (var geometry : geometries) group.add(ordinary(geometry, data.gauge(), nativeFailed ? null : model, null, chunk, false));
                         result.meshes.put(chunk, List.copyOf(group));
                     }
                     return result;
@@ -180,8 +197,11 @@ final class TrackPreparation {
             if (result.doubleSlip != null) {
                 entry.doubleSlipState = result.doubleSlip; entry.chunks.addAll(result.doubleSlip.fixed.keySet());
             }
+            boolean nativeLayout = entry.nativeState != null || entry.crossoverState != null || entry.diamondState != null
+                    || entry.doubleSlipState != null;
+            var domain = nativeLayout ? TrackStaticMesh.PageDomain.FIXED_TURNOUT : TrackStaticMesh.PageDomain.FIXED;
             for (var group : result.meshes.entrySet()) if (entry.chunks.contains(group.getKey())) {
-                var meshes = group.getValue().stream().map(Mesh::create).toList();
+                var meshes = group.getValue().stream().map(mesh -> mesh.create(domain)).toList();
                 entry.meshes.put(group.getKey(), meshes.stream().filter(mesh -> !(mesh instanceof TrackMorphMesh)).toList());
                 var moving = meshes.stream().filter(mesh -> mesh instanceof TrackMorphMesh).toList();
                 if (!moving.isEmpty()) entry.tongues.put(group.getKey(), moving);
@@ -195,15 +215,17 @@ final class TrackPreparation {
     }
 
     private static Mesh ordinary(TrackGeometry geometry, double gauge, ClientRailModelManager.Model model,
-                                 RailStaticSnapshot snapshot, long chunk) {
+                                 RailStaticSnapshot snapshot, long chunk, boolean reduced) {
         int x = ChunkPos.getX(chunk), z = ChunkPos.getZ(chunk);
-        if (snapshot != null) return new Mesh(null, null, snapshot.build(x, z));
+        var lod = reduced && model != null ? model.lod() : null;
+        if (snapshot != null) return new Mesh(null, null, snapshot.build(x, z, lod));
         if (model != null) {
             var sources = model.batches().stream().map(batch -> new RailTrackMeshBuilder.Source("", batch.texture(),
                     batch.doubleSided(), batch.mesh())).toList();
             try { return new Mesh(null, null, RailTrackMeshBuilder.build(geometry, sources, x, z,
-                    model.scaleForGauge(gauge), model.period(), RailTrackMeshBuilder.Filter.ALL)); }
+                    model.scaleForGauge(gauge), model.period(), RailTrackMeshBuilder.Filter.ALL, lod)); }
             catch (IllegalArgumentException exception) {
+                if (reduced) throw exception;
                 org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn("Cannot prepare rail model; using native geometry", exception);
             }
         }

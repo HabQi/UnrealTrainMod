@@ -271,7 +271,7 @@ public final class IrisModelRenderer {
         private IntBuffer multiRanges;
         private RangeDiagnostics rangeDiagnostics;
         private final SortBuffer sorted = new SortBuffer();
-        private boolean ready, poseReady, reducedSelection, reducedUploadFailed;
+        private boolean ready, poseReady, reducedUploadFailed;
         private Detail detail, lastDetail;
         private LoadedModel lastModel;
         private VehiclePose vehiclePose;
@@ -322,7 +322,7 @@ public final class IrisModelRenderer {
             prepared.clear();
             for (int i = 0; i < preparedCount; i++) preparedPool.get(i).clear();
             preparedCount = viewPoseCount = 0;
-            ready = poseReady = reducedSelection = reducedUploadFailed = false;
+            ready = poseReady = reducedUploadFailed = false;
             vehiclePose = null;
         }
 
@@ -414,14 +414,7 @@ public final class IrisModelRenderer {
                                              PoseStack.Pose pose, int light, boolean directionalLighting, SurfaceLighting lighting) {
             PoseStack.Pose local = null;
             var batches = selection.irisBatches();
-            for (int i = 0; i < batches.size(); i++) {
-                var batch = batches.get(i);
-                if (reducedSelection && batch.category() == RenderCategory.CUTOUT
-                        && batch != selection.batches().get(i)
-                        && !IrisGeometryCache.residentVehicleOpaque(batch.mesh(), batch.firstIndex(), batch.indexCount(),
-                        batch.mode() == MaterialRenderMode.OPAQUE)) {
-                    batch = selection.batches().get(i);
-                }
+            for (var batch : batches) {
                 if (!batch.lightLayer().enabled(lights)) continue;
                 if (local == null) local = pose.copy();
                 addCommand(batch, local, batch.lightLayer().emissive() ? LightTexture.FULL_BRIGHT : lighting.light(light),
@@ -504,45 +497,47 @@ public final class IrisModelRenderer {
             var reduction = model.requestReduction();
             if (reduction == Reduction.READY && submitRigid(snapshot, model, pose, train, local, light, Detail.REDUCED))
                 return true;
-            if (reduction != Reduction.UNAVAILABLE && !snapshot.reducedUploadFailed && snapshot.lastDetail == null) return false;
+            if (!model.hasRenderScripts() && reduction != Reduction.UNAVAILABLE
+                    && !snapshot.reducedUploadFailed && snapshot.lastDetail == null) return false;
             requested = Detail.RIGID;
         }
         if (requested == Detail.RIGID) {
-            if (submitRigid(snapshot, model, pose, train, local, light, Detail.RIGID)) return true;
-            return snapshot.lastDetail == Detail.REDUCED
-                    && submitRigid(snapshot, model, pose, train, local, light, Detail.REDUCED);
+            if (!model.hasRenderScripts()) {
+                if (submitRigid(snapshot, model, pose, train, local, light, Detail.RIGID)) return true;
+                return snapshot.lastDetail == Detail.REDUCED
+                        && submitRigid(snapshot, model, pose, train, local, light, Detail.REDUCED);
+            }
+            if (model.requestScriptRigid() && submitRigid(snapshot, model, pose, train, local, light, Detail.RIGID)) return true;
         }
         if (!VehicleScriptManager.ready(model)) return false;
         TrainModelRenderer.submit(snapshot, model, pose, train, partialTick, local, light);
         if (acceptDetail(snapshot, model, Detail.FULL)) return true;
-        return train != null && snapshot.lastDetail != null && snapshot.lastDetail != Detail.FULL
+        return requested == Detail.FULL && train != null && snapshot.lastDetail != null && snapshot.lastDetail != Detail.FULL
                 && !TrainModelRenderer.forceFullDetail(train)
                 && submitRigid(snapshot, model, pose, train, local, light, snapshot.lastDetail);
     }
 
     private static boolean submitRigid(Snapshot snapshot, LoadedModel model, VehiclePose pose, TrainEntity train,
                                        PoseStack local, int light, Detail detail) {
-        snapshot.reducedSelection = detail == Detail.REDUCED;
-        try {
-            TrainModelRenderer.submitRigid(snapshot, model, pose, train, local, light, detail);
-        } finally {
-            snapshot.reducedSelection = false;
-        }
+        TrainModelRenderer.submitRigid(snapshot, model, pose, train, local, light, detail);
         return acceptDetail(snapshot, model, detail);
     }
 
     private static boolean acceptDetail(Snapshot snapshot, LoadedModel model, Detail detail) {
         boolean ready = ready(snapshot);
-        if (detail == Detail.REDUCED && ready) {
+        if (ready && (detail == Detail.REDUCED || detail == Detail.RIGID && model.hasRenderScripts())) {
             for (var command : snapshot.commands) {
                 var batch = command.batch();
-                if (batch.category() == RenderCategory.CUTOUT && IrisGeometryCache.vehicleOpaqueFailed(batch.mesh(),
-                        batch.mode() == MaterialRenderMode.OPAQUE)) {
-                    snapshot.reducedUploadFailed = true;
+                boolean geometryFailed = batch.category() == RenderCategory.CUTOUT
+                        && IrisGeometryCache.vehicleOpaqueFailed(batch.mesh(), batch.mode() == MaterialRenderMode.OPAQUE);
+                boolean textureFailed = detail == Detail.REDUCED
+                        && com.unrealtrainmod.client.texture.MaterialTexture.failed(batch.texture());
+                if (geometryFailed || textureFailed) {
+                    ready = false;
+                    if (detail == Detail.REDUCED) snapshot.reducedUploadFailed = true;
                     break;
                 }
             }
-            ready = !snapshot.reducedUploadFailed;
         }
         if (!ready) {
             snapshot.clearCommands();

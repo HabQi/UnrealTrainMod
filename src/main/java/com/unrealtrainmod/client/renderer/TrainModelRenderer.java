@@ -42,20 +42,26 @@ public final class TrainModelRenderer {
                 return;
             }
             boolean uploadFailed = reduction == Reduction.READY
-                    && model.instances().stream().anyMatch(instance -> instance.lod().result().geometry().uploadFailed());
-            if (reduction != Reduction.UNAVAILABLE && !uploadFailed
+                    && model.instances().stream().anyMatch(instance -> instance.lod().result().uploadFailed());
+            if (!model.hasRenderScripts() && reduction != Reduction.UNAVAILABLE && !uploadFailed
                     && !model.instances().stream().allMatch(instance -> instance.model().resident())) return;
             detail = Detail.RIGID;
         }
         if (detail == Detail.RIGID) {
-            if (ready(model)) submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.RIGID);
-            else if (model.reduction() == Reduction.READY && reducedReady(model))
-                submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
-            return;
+            if (!model.hasRenderScripts()) {
+                if (ready(model)) submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.RIGID);
+                else if (model.reduction() == Reduction.READY && reducedReady(model))
+                    submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
+                return;
+            }
+            if (model.requestScriptRigid() && scriptRigidNativeReady(model)) {
+                submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.RIGID);
+                return;
+            }
         }
         if (ready(model)) submitReady(WORLD, model, vehiclePose, entity, partialTick, pose, light);
         else if (!forceFullDetail(entity) && model.reduction() == Reduction.READY
-                && model.instances().stream().allMatch(instance -> instance.lod().result().geometry().resident())
+                && model.instances().stream().allMatch(instance -> instance.lod().result().nativeResident())
                 && reducedReady(model)) {
             submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
         }
@@ -144,9 +150,16 @@ public final class TrainModelRenderer {
                     transformInstance(instance, vehiclePose, pose);
                     if (stats != null) stats.addPose(System.nanoTime() - poseStart);
                     var reduced = detail == Detail.REDUCED ? instance.lod().result() : null;
-                    var geometry = reduced == null ? instance.model() : reduced.geometry();
-                    queue.submitGeometry(geometry, reduced == null ? instance.rigidParts() : reduced.selection(), pose, light);
-                    submitRollsign(queue, instance, geometry, entity, pose, light);
+                    var geometry = instance.model();
+                    var scripted = instance.scriptLod();
+                    if (reduced != null) {
+                        reduced.submit(queue, pose, light);
+                        submitRollsign(queue, instance, reduced.originalGeometry(queue, geometry), entity, pose, light);
+                    } else {
+                        if (scripted == null) queue.submitGeometry(geometry, instance.rigidParts(), pose, light);
+                        else scripted.submit(queue, pose, light);
+                        submitRollsign(queue, instance, geometry, entity, pose, light);
+                    }
                 } finally {
                     pose.popPose();
                 }
@@ -173,9 +186,18 @@ public final class TrainModelRenderer {
     private static boolean reducedReady(LoadedModel model) {
         boolean ready = true;
         for (var instance : model.instances()) {
-            var geometry = instance.lod().result().geometry();
-            ready &= geometry.texturesReady();
-            ready &= geometry.nativeReady() && !geometry.uploadFailed();
+            ready &= instance.lod().result().nativeReady();
+        }
+        return ready;
+    }
+
+    private static boolean scriptRigidNativeReady(LoadedModel model) {
+        boolean ready = true;
+        for (var instance : model.instances()) {
+            ready &= instance.model().texturesReady();
+            ready &= instance.model().nativeReady();
+            var script = instance.scriptLod();
+            if (script != null) ready &= script.nativeReady();
         }
         return ready;
     }

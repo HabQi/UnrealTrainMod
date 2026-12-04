@@ -150,6 +150,9 @@ final class TrackDrawQueue implements AutoCloseable {
                 if (stats != null) {
                     stats.ranges(end - i, ranges, ranges > 1 ? ranges : 0);
                     stats.drawn(draw.source(), draw.structure(), 1, vertices, triangles, stored, 0);
+                    if (draw.structure() == TrackRenderStats.STRUCTURE_TRACK) {
+                        stats.drawnLod(draw.range().page().domain == TrackStaticMesh.PageDomain.REDUCED_TRACK, triangles);
+                    } else stats.nativeLodStatic(draw.range().page().domain, triangles);
                 }
                 i = end;
                 continue;

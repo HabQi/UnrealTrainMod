@@ -19,6 +19,6 @@ public record PreparedModel(List<ModelPart> parts, PartSelection visibleParts,
                             Map<VehicleAction, ActionSelection> actionSelections,
                             Map<String, PartSelection> partsByName, Map<IrVehicleDefinition, IrModelBinding> irBindings,
                             Map<RtmRollsign, List<RollsignFrame>> rollsigns, List<RenderBatch> batches,
-                            Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles, String packageDigest) {
+                            Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles, String packageDigest, boolean voxelLod) {
     public record RollsignFrame(PartSelection lit, PartSelection fullBright) {}
 }

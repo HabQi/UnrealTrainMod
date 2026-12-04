@@ -18,6 +18,7 @@ import com.unrealtrainmod.client.texture.PreparedTexture;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer;
 import com.unrealtrainmod.compat.rtm.script.ScriptDiagnostics;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
+import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Map;
@@ -79,9 +80,10 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
                     throw e;
                 }
             }
+            var scriptCapture = new VehicleScriptSnapshot.Capture();
             for (var entry : prepared.sources().entrySet()) {
                 var source = entry.getValue();
-                uploaded.put(entry.getKey(), new LoadedModel.Source(entry.getKey().model(), source));
+                uploaded.put(entry.getKey(), new LoadedModel.Source(entry.getKey(), source, scriptCapture));
             }
             var loaded = new HashMap<ResourceLocation, LoadedModel>();
             for (var vehicle : prepared.vehicles()) {
@@ -140,7 +142,10 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
     }
 
     private static void releaseSources(Map<ModelSource, LoadedModel.Source> sources) {
-        sources.values().forEach(LoadedModel.Source::close);
+        for (var source : sources.values()) {
+            source.cancelScriptLodPreparation();
+            source.close();
+        }
     }
 
     public static ResourceLocation id(String path) { return ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, path); }

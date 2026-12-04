@@ -27,10 +27,10 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 
 public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
-    private static final double RIGID_ENTER_SQUARED = 64 * 64;
-    private static final double RIGID_EXIT_SQUARED = 48 * 48;
-    private static final double REDUCED_ENTER_SQUARED = 128 * 128;
-    private static final double REDUCED_EXIT_SQUARED = 104 * 104;
+    private static final double RIGID_ENTER_SQUARED = 48 * 48;
+    private static final double RIGID_EXIT_SQUARED = 40 * 40;
+    private static final double REDUCED_ENTER_SQUARED = 96 * 96;
+    private static final double REDUCED_EXIT_SQUARED = 84 * 84;
     private record Requested(WeakReference<LoadedModel> model, Detail detail) {}
     private final Map<TrainEntity, Requested> distant = new WeakHashMap<>();
 

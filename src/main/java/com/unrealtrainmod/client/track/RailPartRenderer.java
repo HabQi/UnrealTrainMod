@@ -128,6 +128,7 @@ final class RailPartRenderer implements AutoCloseable {
     private final InstanceBuffer movingInstances = new InstanceBuffer();
     private List<InstanceStamp> uploadedFixed = List.of(), uploadedMoving = List.of();
     private final List<Draw> draws = new ArrayList<>(), fixedDraws = new ArrayList<>(), movingDraws = new ArrayList<>();
+    private boolean reduced;
     private final Map<Key, List<Draw>> grouped = new LinkedHashMap<>();
     private final List<List<Draw>> activeGroups = new ArrayList<>();
     private TrackPartSnapshot classifiedSnapshot;
@@ -155,6 +156,8 @@ final class RailPartRenderer implements AutoCloseable {
         this.meshOriginY = meshOriginY;
         lighting = new TrackLighting(anchor);
     }
+
+    void detail(boolean reduced) { this.reduced = reduced; }
 
     /** Warm shared native sources before replacing the complete parent appearance. */
     boolean ready(TrackPartSnapshot snapshot, boolean iris, TrackRenderStats stats) {
@@ -322,6 +325,7 @@ final class RailPartRenderer implements AutoCloseable {
                 if (stats != null) { stats.activeUpload(bytes); if (changed) stats.renderTypeSetup(); stats.irisShaderBind(); }
             }
             drawn++;
+            if (nativeStyle && stats != null) stats.nativeLodMoving(reduced, 1, 1, source.mesh().indices().length / 3);
             if (gpu == null) IrisRenderStats.submit(start);
             if (stats != null && gpu == null) {
                 stats.drawn(TrackRenderStats.RAIL_MODEL, TrackRenderStats.STRUCTURE_ASSEMBLY, 1,
@@ -426,10 +430,9 @@ final class RailPartRenderer implements AutoCloseable {
                         prepared.shared = ClientRailModelManager.INSTANCE.sharedPart(part.source().mesh());
                     prepared.bounds = prepared.shared.transformedBounds(preparedLocal, anchor.x(), anchor.y(), anchor.z());
                     prepared.version++;
-                    prepared.chunk = ChunkPos.asLong((int)Math.floor((anchor.x() + preparedLocal.m30()) / 16),
-                            (int)Math.floor((anchor.z() + preparedLocal.m32()) / 16));
                     prepared.supported = IrisGeometryCache.supportsPose(preparedLocal);
                 }
+                prepared.chunk = part.chunk(anchor.x(), anchor.z(), preparedLocal);
                 boolean moving = part.moving() || movingParts.get(i);
                 var key = prepared.key;
                 if (key == null || key.mesh != prepared.shared || key.chunk != prepared.chunk || key.moving != moving
@@ -518,6 +521,7 @@ final class RailPartRenderer implements AutoCloseable {
             stats.drawn(TrackRenderStats.RAIL_MODEL, TrackRenderStats.STRUCTURE_ASSEMBLY,
                 calls, count * group.size(), count / 3 * group.size(),
                 StaticModelShader.state() == null ? 0 : stats.sharedPartVertices(key.mesh), 0);
+            if (nativeStyle) stats.nativeLodMoving(reduced, calls, group.size(), count / 3 * group.size());
         }
     }
 

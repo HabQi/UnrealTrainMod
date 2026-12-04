@@ -54,6 +54,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         final TrackVector origin;
         final long chunk;
         final int source, structure, vertexBytes, indexBytes;
+        final TrackStaticMesh.PageDomain domain;
         long requested;
         Page(Group group, int vertexBytes, int indexBytes,
              TrackPageBuffer buffer, TrackLightBuffer light) {
@@ -64,6 +65,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             chunk = group.key.chunk();
             source = group.key.source();
             structure = group.key.structure();
+            domain = group.key.domain();
             this.vertexBytes = vertexBytes;
             this.indexBytes = indexBytes;
         }
@@ -469,6 +471,13 @@ final class TrackStaticBuffers implements AutoCloseable {
         // Keep a source pending until all of its material ranges are ready.
         for (var part : parts) if (part.ranges.isEmpty()) return false;
         return true;
+    }
+
+    boolean failed(TrackStaticMesh mesh) {
+        var parts = sources.get(mesh);
+        if (parts == null) return false;
+        for (var part : parts) if (part.group.failed && part.ranges.isEmpty()) return true;
+        return false;
     }
 
     boolean enqueueRanges(TrackStaticMesh mesh, TrackDrawQueue queue, Matrix4f modelView, TrackRenderStats stats) {
