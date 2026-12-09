@@ -11,18 +11,20 @@ import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.model.ModelLightLayer;
 import net.minecraft.resources.ResourceLocation;
 
-/** firstIndex/indexCount address mesh indices, not bytes. A null mode retains the legacy package policy. */
+/** Index counts are in mesh indices. The opaque-backed light range starts at firstIndex. */
 public record RenderBatch(IndexedMesh mesh, int firstIndex, int indexCount, ResourceLocation texture, RenderCategory category,
-                          MaterialRenderMode mode, boolean doubleSided, float[] centers, ModelLightLayer lightLayer) {
+                          MaterialRenderMode mode, boolean doubleSided, float[] centers, ModelLightLayer lightLayer,
+                          int opaqueLightCount) {
     public RenderBatch(IndexedMesh mesh, int firstIndex, int indexCount, ResourceLocation texture,
                        RenderCategory category, MaterialRenderMode mode, boolean doubleSided, float[] centers) {
-        this(mesh, firstIndex, indexCount, texture, category, mode, doubleSided, centers, ModelLightLayer.BASE);
+        this(mesh, firstIndex, indexCount, texture, category, mode, doubleSided, centers, ModelLightLayer.BASE, 0);
     }
 
-    public static RenderBatch light(IndexedMesh mesh, ResourceLocation texture, boolean doubleSided, ModelLightLayer layer) {
+    public static RenderBatch light(IndexedMesh mesh, ResourceLocation texture, boolean doubleSided,
+                                    ModelLightLayer layer, int opaqueLightCount) {
         return new RenderBatch(mesh, 0, mesh.indices().length, texture, RenderCategory.BLEND,
                 MaterialRenderMode.TRANSLUCENT, doubleSided,
-                triangleCenters(mesh, 0, mesh.indices().length, RenderCategory.BLEND), layer);
+                triangleCenters(mesh, 0, mesh.indices().length, RenderCategory.BLEND), layer, opaqueLightCount);
     }
 
     public boolean isLightLayer() { return lightLayer != ModelLightLayer.BASE; }

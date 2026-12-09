@@ -10,16 +10,23 @@ final class NativeCrossoverRenderState implements AutoCloseable {
     final NativeCrossoverLayout layout;
     NativeTurnoutLoading.Trace loading;
     final Map<String, NativeTurnoutRenderState> switches = new LinkedHashMap<>();
-    private final NativeCrossoverMeshes fixed;
+    private final NativeCrossoverMeshes fixed, far;
     NativeCrossoverRenderState(NativeCrossoverLayout layout, ClientRailModelManager.Model model, TrackStaticBuffers buffers) {
         this.layout = layout;
         loading = NativeTurnoutLoading.current();
-        fixed = new NativeCrossoverMeshes(layout, model);
+        var sources = NativeTurnoutModels.sources(model.parts());
+        fixed = new NativeCrossoverMeshes(layout, sources);
+        try {
+            far = model.nativeLod().isEmpty() ? fixed
+                    : new NativeCrossoverMeshes(layout, NativeTurnoutModels.lodSources(sources, model.nativeLod()));
+        } catch (RuntimeException | Error failure) { fixed.close(); throw failure; }
         try {
             fixed.prepareChunks();
+            if (far != fixed) far.prepareChunks();
             for (var entry : fixed.switches().entrySet()) {
                 try (var operation = NativeTurnoutLoading.open(loading, "geometry/control/"+entry.getKey())) {
-                    switches.put(entry.getKey(), new NativeTurnoutRenderState(entry.getValue(), fixed.sources(), buffers));
+                    switches.put(entry.getKey(), new NativeTurnoutRenderState(entry.getValue(), fixed.sources(),
+                            far == fixed ? Map.of() : far.sources(), buffers));
                 }
             }
         } catch (RuntimeException | Error failure) { close(); throw failure; }
@@ -35,12 +42,14 @@ final class NativeCrossoverRenderState implements AutoCloseable {
         }
     }
     NativeCrossoverMeshes meshes() { return fixed; }
+    NativeCrossoverMeshes farMeshes() { return far; }
     void removeChunk(long chunk) {
         switches.values().forEach(value -> value.removeChunk(chunk));
     }
     void invalidateGpu() { switches.values().forEach(NativeTurnoutRenderState::invalidateGpu); }
     @Override public void close() {
         switches.values().forEach(NativeTurnoutRenderState::close); switches.clear();
+        if (far != fixed) far.close();
         fixed.close();
     }
 }

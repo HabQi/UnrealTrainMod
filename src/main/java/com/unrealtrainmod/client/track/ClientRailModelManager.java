@@ -17,6 +17,7 @@ import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
 import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.client.model.TextureLoader;
+import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.client.texture.PbrDiscovery;
 import com.unrealtrainmod.client.texture.PreparedTexture;
@@ -110,23 +111,28 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 (asset.archive() + "!" + asset.entry()).getBytes(StandardCharsets.UTF_8)));
     }
 
-    private static PreparedTexture image(PackageAsset asset, Map<PackageAsset, PreparedTexture> images, PbrDiscovery discovery) throws IOException {
-        var image = images.get(asset);
-        if (image == null) {
-            var pixels = TextureLoader.readBase(asset);
-            try { image = new PreparedTexture(pixels, discovery.find(asset, pixels.getWidth(), pixels.getHeight())); }
-            catch (IOException | RuntimeException | Error exception) { pixels.close(); throw exception; }
-            images.put(asset, image);
+    private static final class RailTextures {
+        final Map<PackageAsset, PreparedTexture> images = new HashMap<>();
+        final PbrDiscovery discovery = new PbrDiscovery();
+        final int maximum = ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
+        long peak;
+
+        void prepare(PackageAsset asset) throws IOException {
+            if (images.containsKey(asset)) return;
+            try (var pixels = TextureLoader.readBase(asset, maximum)) {
+                peak = Math.max(peak, PreparedTexture.bytes(pixels));
+                int width = pixels.getWidth(), height = pixels.getHeight();
+                images.put(asset, new PreparedTexture(null, discovery.find(asset, width, height),
+                        TextureLoader.source(asset, maximum, width, height)));
+            }
         }
-        return image;
     }
 
     @Override
     protected Prepared prepare(ResourceManager resources, ProfilerFiller profiler) {
         var models = new HashMap<ResourceLocation, Model>();
         var scripts = new RtmScriptCache();
-        var images = new HashMap<PackageAsset, PreparedTexture>();
-        var discovery = new PbrDiscovery();
+        var railTextures = new RailTextures();
         var meshes = new HashMap<MeshKey, ModelMesh>();
         var sources = new HashMap<RailDefinition.Source, Model>();
         PreparedTexture nativeTexture = null;
@@ -169,7 +175,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                                     ? null : source.textures().get(material.name());
                             ResourceLocation texture = WHITE;
                             if (binding != null) {
-                                image(binding.asset(), images, discovery);
+                                railTextures.prepare(binding.asset());
                                 texture = textureId(binding.asset());
                             }
                             var materialKey = new MaterialKey(texture, material.doubleSided());
@@ -222,7 +228,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                             exception.getMessage(), exception);
                 }
             }
-            discovery.log("rails");
+            railTextures.discovery.log("rails");
             var nativeTrace = NativeTurnoutLoading.start("resource", "native-r11", "resourceReload");
             try (var trace = nativeTrace;
                  var operation = NativeTurnoutLoading.open(trace, "resource/nativeModels")) {
@@ -231,7 +237,13 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                     nativeModel = NativeTurnoutModels.load(resources);
                 }
                 try (var stage = NativeLayoutProfile.stage("resource/texture")) {
-                    nativeTexture = NativeTurnoutModels.texture(resources);
+                    nativeTexture = NativeTurnoutModels.texture(resources, railTextures.maximum);
+                    long size = PreparedTexture.bytes(nativeTexture.image());
+                    railTextures.peak = Math.max(railTextures.peak, size);
+                    if (size > (16L << 20)) {
+                        nativeTexture.close();
+                        nativeTexture = new PreparedTexture(null, nativeTexture.pbr(), nativeTexture.source());
+                    }
                 }
                 models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.R11, nativeModel);
                 try {
@@ -266,10 +278,12 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 NativeTurnoutLoading.failure(nativeTrace, exception);
                 LOGGER.error("Cannot prepare native r11 turnout: {}", exception.getMessage(), exception);
             }
-            return new Prepared(Map.copyOf(models), images, nativeTexture);
+            long startupBytes = nativeTexture == null || nativeTexture.image() == null ? 0 : PreparedTexture.bytes(nativeTexture.image());
+            LOGGER.info("Prepared rail textures: {} package textures; preparationPoolPeak={}B startupRetained={}B",
+                    railTextures.images.size(), railTextures.peak, startupBytes);
+            return new Prepared(Map.copyOf(models), railTextures.images, nativeTexture);
         } catch (RuntimeException | Error exception) {
             if (nativeTexture != null) nativeTexture.close();
-            images.values().forEach(PreparedTexture::close);
             models.values().forEach(Model::close);
             throw exception;
         }
@@ -317,7 +331,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 try (var trace = id.equals(NativeTurnoutModels.TEXTURE) ? NativeTurnoutLoading.start("resource", id, "textureApply") : null;
                      var operation = NativeTurnoutLoading.open(trace, "resource/textureRegisterAndUpload")) {
                     MaterialTexture texture;
-                    try { texture = new MaterialTexture(image); }
+                    try { texture = MaterialTexture.rail(image); }
                     catch (RuntimeException | Error exception) { if (operation != null) operation.failure(exception); image.close(); throw exception; }
                     try { manager.register(id, texture); }
                     catch (RuntimeException | Error exception) { if (operation != null) operation.failure(exception); texture.close(); throw exception; }

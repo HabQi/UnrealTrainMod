@@ -29,10 +29,12 @@ import org.slf4j.LoggerFactory;
 /** Owns a GPU texture independently of its decoded pixels. Alpha variants share auxiliary channels. */
 public final class MaterialTexture extends AbstractTexture {
     private static final Set<MaterialTexture> OWNED = Collections.newSetFromMap(new IdentityHashMap<>());
+    private record Decoded(NativeImage image, long nanos) {}
     private final PbrMaterial material;
     private final PreparedTexture.Source source;
+    private final TexturePixelCache pixelCache;
     private NativeImage pixels;
-    private ModelPreparation.Ticket<NativeImage> decode;
+    private ModelPreparation.Ticket<Decoded> decode;
     private long pixelsUsedFrame = Long.MIN_VALUE;
     private boolean uploaded;
     private boolean pending, uploadFailed, restoreFailed;
@@ -40,14 +42,23 @@ public final class MaterialTexture extends AbstractTexture {
     private int readers;
 
     public MaterialTexture(PreparedTexture prepared) {
-        this(prepared.image(), prepared.pbr() == null ? null : new PbrMaterial(prepared.pbr()), prepared.source());
+        this(prepared, TexturePixelCache.VEHICLE);
     }
 
-    public MaterialTexture(NativeImage pixels) { this(pixels, null, null); }
+    public static MaterialTexture rail(PreparedTexture prepared) {
+        return new MaterialTexture(prepared, TexturePixelCache.RAIL);
+    }
 
-    private MaterialTexture(NativeImage pixels, PbrMaterial material, PreparedTexture.Source source) {
+    private MaterialTexture(PreparedTexture prepared, TexturePixelCache pixelCache) {
+        this(prepared.image(), prepared.pbr() == null ? null : new PbrMaterial(prepared.pbr()), prepared.source(), pixelCache);
+    }
+
+    public MaterialTexture(NativeImage pixels) { this(pixels, null, null, TexturePixelCache.VEHICLE); }
+
+    private MaterialTexture(NativeImage pixels, PbrMaterial material, PreparedTexture.Source source, TexturePixelCache pixelCache) {
         this.material = material;
         this.source = source;
+        this.pixelCache = pixelCache;
         OWNED.add(this);
         if (material != null) material.retain();
         if (pixels != null) installPixels(pixels);
@@ -76,20 +87,20 @@ public final class MaterialTexture extends AbstractTexture {
 
     private void releasePixels() {
         if (pixels == null) return;
-        TexturePixelCache.released(this);
+        pixelCache.released(this);
         discardPixels();
     }
 
     private void installPixels(NativeImage image) {
         pixels = image;
-        if (source != null) TexturePixelCache.loaded(this, pixelBytes());
+        if (source != null) pixelCache.loaded(this, pixelBytes());
     }
 
     private void usePixels() {
         if (source == null) return;
         if (pixelsUsedFrame != ModelUploads.frame()) {
             pixelsUsedFrame = ModelUploads.frame();
-            TexturePixelCache.used(this);
+            pixelCache.used(this);
         }
     }
 
@@ -99,7 +110,8 @@ public final class MaterialTexture extends AbstractTexture {
             return true;
         }
         if (decode == null) {
-            decode = ModelPreparation.geometry(() -> readPixels(source), PreparedTexture::bytes, NativeImage::close);
+            decode = ModelPreparation.geometry(() -> decode(source),
+                    value -> PreparedTexture.bytes(value.image()), value -> value.image().close());
             if (decode != null) decode.whenReady(this::publishPixels);
         }
         return false;
@@ -110,16 +122,23 @@ public final class MaterialTexture extends AbstractTexture {
         catch (IOException exception) { throw new UncheckedIOException(exception); }
     }
 
-    private void restorePixels(Supplier<NativeImage> read) {
+    private static Decoded decode(PreparedTexture.Source source) {
+        long start = System.nanoTime();
+        var image = readPixels(source);
+        return new Decoded(image, System.nanoTime() - start);
+    }
+
+    private void restorePixels(Supplier<Decoded> read) {
         NativeImage image;
         try {
-            image = read.get();
+            var result = read.get();
+            image = result.image();
             restoreFailed = false;
-            TexturePixelCache.restored(PreparedTexture.bytes(image));
+            pixelCache.restored(PreparedTexture.bytes(image), result.nanos());
         } catch (RuntimeException exception) {
             restoreFailed = true;
-            TexturePixelCache.failed();
-            LoggerFactory.getLogger(MaterialTexture.class).warn("Cannot restore decoded vehicle texture; using missing texture", exception);
+            pixelCache.failed();
+            LoggerFactory.getLogger(MaterialTexture.class).warn("Cannot restore decoded {} texture; using missing texture", pixelCache.label(), exception);
             image = readPixels(TextureLoader::readMissing);
         }
         installPixels(image);
@@ -199,7 +218,7 @@ public final class MaterialTexture extends AbstractTexture {
     @Override public int getId() {
         if (!uploaded && !pending && pixels == null) {
             cancelDecode();
-            restorePixels(() -> readPixels(source));
+            restorePixels(() -> decode(source));
         }
         int texture = super.getId();
         if (!uploaded && !pending) {
@@ -248,7 +267,7 @@ public final class MaterialTexture extends AbstractTexture {
         PreparedTexture.Source recipe = base == null ? null : () -> {
             try (var image = base.read()) { return transform.apply(image); }
         };
-        return new MaterialTexture(pixels, material, recipe);
+        return new MaterialTexture(pixels, material, recipe, pixelCache);
     }
 
     public AbstractTexture auxiliary(PbrSource.Channel channel, int defaultPixel) {

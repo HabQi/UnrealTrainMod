@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.compat.rtm.script;
 
+import com.unrealtrainmod.compat.rtm.E353Pantograph;
 import com.unrealtrainmod.resource.PackageAsset;
 import java.util.HashMap;
 import java.util.Map;
@@ -15,7 +16,7 @@ public final class RtmVehicleView {
 
     public final RenderWorld field_70170_p = CLIENT_WORLD;
     public final int seatRotation = 0;
-    public final int pantograph_B = 40;
+    public int pantograph_B = E353Pantograph.STEPS;
 
     private final PackageAsset script;
     private final ResourceState resourceState = new ResourceState();
@@ -45,6 +46,8 @@ public final class RtmVehicleView {
     float wheelRotation() { return wheelRotation; }
     float doorLeft() { return doorLeft; }
     float doorRight() { return doorRight; }
+
+    void setPantographStep(int step) { pantograph_B = E353Pantograph.STEPS - step; }
 
     /** Signed blocks/tick relative to the owning vehicle's front; multiply by 72 for km/h. */
     public float getSpeed() { return speed; }

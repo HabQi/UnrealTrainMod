@@ -16,13 +16,26 @@ final class NativeTurnoutRenderState implements AutoCloseable {
     final NativeTurnoutLayout layout;
     final RailPartRenderer parts;
     NativeTurnoutLoading.Trace loading;
-    private final Map<NativeTurnoutLayout.Part, List<Source>> sources;
-    private final List<NativeTurnoutMeshes.PreparedPart> movingParts;
-    private final Map<Long, List<NativeTurnoutMeshes.PreparedPart>> fixedParts;
+    private final Tier full, far;
     private final TrackStaticBuffers buffers;
     private final Endpoint[] endpoints = new Endpoint[4];
     private final TrackPartSnapshot[] poses = new TrackPartSnapshot[2];
-    private NativeMovingRailLod lod;
+    private record Tier(Map<NativeTurnoutLayout.Part, List<Source>> sources, List<NativeTurnoutMeshes.PreparedPart> moving,
+                        Map<Long, List<NativeTurnoutMeshes.PreparedPart>> fixed) {
+        static Tier prepare(NativeTurnoutLayout layout, Map<String, List<Source>> originals) {
+            var sources = NativeTurnoutMeshes.prepare(layout, originals);
+            try {
+                var moving = new ArrayList<NativeTurnoutMeshes.PreparedPart>();
+                for (var part : layout.parts()) if (part.moving())
+                    moving.add(new NativeTurnoutMeshes.PreparedPart(part, sources.get(part)));
+                return new Tier(sources, List.copyOf(moving), NativeTurnoutMeshes.fixedParts(layout, sources));
+            } catch (RuntimeException | Error failure) {
+                NativeTurnoutMeshes.release(sources);
+                throw failure;
+            }
+        }
+        void release() { NativeTurnoutMeshes.release(sources); }
+    }
     record EndpointMesh(TrackStaticMesh mesh, long bytes) {}
     private static final class Endpoint {
         final TrackPartSnapshot snapshot;
@@ -39,7 +52,7 @@ final class NativeTurnoutRenderState implements AutoCloseable {
             }
         }
     }
-    TrackPartSnapshot snapshot;
+    private TrackPartSnapshot snapshot;
     private float movement = Float.NaN;
     private long representationFrame = -1;
     private boolean reduced, merged, closed;
@@ -48,16 +61,16 @@ final class NativeTurnoutRenderState implements AutoCloseable {
         this(layout, model, TrackStaticBuffers.WORLD);
     }
     NativeTurnoutRenderState(NativeTurnoutLayout layout, ClientRailModelManager.Model model, TrackStaticBuffers buffers) {
-        this(layout, NativeTurnoutModels.sources(model.parts()), buffers);
+        this(layout, NativeTurnoutModels.sources(model.parts()), model.nativeLod(), buffers);
     }
-    NativeTurnoutRenderState(NativeTurnoutLayout layout, Map<String, List<Source>> originals, TrackStaticBuffers buffers) {
+    NativeTurnoutRenderState(NativeTurnoutLayout layout, Map<String, List<Source>> originals,
+                             Map<String, List<Source>> alternatives, TrackStaticBuffers buffers) {
         this.layout = layout; this.buffers = buffers;
         loading = NativeTurnoutLoading.current();
-        sources = NativeTurnoutMeshes.prepare(layout, originals);
+        full = Tier.prepare(layout, originals);
         try {
-            movingParts = NativeTurnoutMeshes.movingParts(layout, sources);
-            fixedParts = NativeTurnoutMeshes.fixedParts(layout, sources);
-        } catch (RuntimeException | Error failure) { NativeTurnoutMeshes.release(sources); throw failure; }
+            far = alternatives.isEmpty() ? full : Tier.prepare(layout, NativeTurnoutModels.lodSources(originals, alternatives));
+        } catch (RuntimeException | Error failure) { full.release(); throw failure; }
         parts = new RailPartRenderer(layout.origin(), Math.floor(layout.origin().y()/16)*16, true);
         parts.loading(loading);
     }
@@ -73,11 +86,7 @@ final class NativeTurnoutRenderState implements AutoCloseable {
         return movement == 0 ? offset : movement == 1 ? offset + 1 : -1;
     }
 
-    NativeMovingRailLod prepareLod() { return NativeMovingRailLod.prepare(layout, movingParts); }
-
-    void installLod(NativeMovingRailLod lod) { this.lod = lod; }
-
-    boolean lodReady(boolean iris, TrackRenderStats stats) { return lod != null && parts.ready(pose(true), iris, stats); }
+    boolean lodReady(boolean iris, TrackRenderStats stats) { return parts.ready(pose(true), iris, stats); }
 
     boolean fullReady(boolean iris, TrackRenderStats stats) { return parts.ready(pose(false), iris, stats); }
 
@@ -104,11 +113,19 @@ final class NativeTurnoutRenderState implements AutoCloseable {
         int endpoint = endpointIndex(reduced);
         if (endpoint >= 0 && endpoints[endpoint] != null) cached = endpoints[endpoint].snapshot;
         else {
-            cached = reduced ? lod.snapshot(movement) : NativeTurnoutMeshes.moving(layout, movingParts, movement);
+            var moving = (reduced ? far : full).moving();
+            var positioned = new ArrayList<TrackPartSnapshot.Part>(moving.size());
+            for (var part : moving) part.appendPose(layout, movement, positioned);
+            cached = new TrackPartSnapshot(positioned);
             if (endpoint >= 0) endpoints[endpoint] = new Endpoint(cached, layout);
         }
         return poses[tier] = cached;
     }
+
+    TrackPartSnapshot drawSnapshot() {
+        return merged || snapshot.parts().isEmpty() ? null : snapshot;
+    }
+
     TrackStaticMesh build(long chunk) {
         try (var operation = NativeTurnoutLoading.open(loading, "geometry/fixedChunk")) {
             if (operation != null) { operation.value("chunkX", ChunkPos.getX(chunk)); operation.value("chunkZ", ChunkPos.getZ(chunk)); }
@@ -119,25 +136,20 @@ final class NativeTurnoutRenderState implements AutoCloseable {
         }
     }
     com.unrealtrainmod.track.mesh.RailTrackMeshData buildData(long chunk) {
-        return NativeTurnoutMeshes.build(layout, fixedParts.getOrDefault(chunk, List.of()), chunk, 0);
+        return NativeTurnoutMeshes.build(layout, full.fixed().getOrDefault(chunk, List.of()), chunk, 0);
     }
 
-    com.unrealtrainmod.track.mesh.RailTrackMeshData buildLodData(long chunk, Map<String, List<Source>> alternatives) {
-        var selected = fixedParts.getOrDefault(chunk, List.of()).stream().map(part -> {
-            var sources = alternatives.get(part.part().name());
-            return sources == null ? part : new NativeTurnoutMeshes.PreparedPart(part.part(), sources);
-        }).toList();
-        return NativeTurnoutMeshes.build(layout, selected, chunk, 0);
+    com.unrealtrainmod.track.mesh.RailTrackMeshData buildLodData(long chunk) {
+        return NativeTurnoutMeshes.build(layout, far.fixed().getOrDefault(chunk, List.of()), chunk, 0);
     }
     private static boolean loaded(long chunk, Set<Long> chunks, ClientLevel level) {
         return chunks.contains(chunk) && level.hasChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk));
     }
     /** Freeze the representation before uploads: all views in this frame use the same choice. */
-    boolean prepareEndpoint(long frame, Set<Long> chunks, ClientLevel level, TrackWorldRenderer.BuildBudget budget,
-                            boolean shadow, TrackRenderStats stats) {
+    boolean prepareEndpoint(long frame, Set<Long> chunks, ClientLevel level, boolean shadow, TrackRenderStats stats) {
         int index = endpointIndex();
         if (representationFrame != frame) {
-            representationFrame = frame; merged = index >= 0;
+            representationFrame = frame; merged = index >= 0 && !endpoints[index].groups.isEmpty();
             if (merged) {
                 var endpoint = endpoints[index];
                 for (long chunk : endpoint.groups.keySet()) if (loaded(chunk, chunks, level)) {
@@ -154,7 +166,6 @@ final class NativeTurnoutRenderState implements AutoCloseable {
                 boolean buildEndpoint = cached == null && !shadow && !endpoint.failed.contains(chunk);
                 if (cached == null && !shadow && !buildEndpoint) NativeTurnoutLoading.budgetWait(loading);
                 if (buildEndpoint) {
-                    long start = System.nanoTime();
                     try (var operation = NativeTurnoutLoading.open(loading, "geometry/endpointCache")) {
                         if (operation != null) {
                             operation.value("endpoint", index & 1); operation.value("lod", index / 2);
@@ -211,13 +222,14 @@ final class NativeTurnoutRenderState implements AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true; parts.close(); snapshot = null;
+        java.util.Arrays.fill(poses, null);
         for (int i = 0; i < endpoints.length; i++) {
             var endpoint = endpoints[i]; if (endpoint == null) continue;
             endpoint.pending.values().forEach(com.unrealtrainmod.client.ModelPreparation.Ticket::close);
             for (var cached : endpoint.meshes.values()) buffers.remove(cached.mesh());
             endpoints[i] = null;
         }
-        NativeTurnoutMeshes.release(sources);
-        if (lod != null) { lod.close(); lod = null; }
+        if (far != full) far.release();
+        full.release();
     }
 }

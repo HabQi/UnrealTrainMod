@@ -44,11 +44,15 @@ public final class ModelCache implements AutoCloseable {
     private final String phase;
     private final long started = System.nanoTime();
     private int hits, misses, invalid, failures;
+    private long readBytes, readNanos;
 
     public ModelCache(String phase) { this.phase = phase; }
 
     @FunctionalInterface
     public interface Loader<T> { T load() throws IOException; }
+
+    @FunctionalInterface
+    public interface CacheHit<T> { void restore(T value) throws IOException; }
 
     public interface Codec<T> {
         T read(Reader input, PackageAsset asset) throws IOException;
@@ -85,12 +89,18 @@ public final class ModelCache implements AutoCloseable {
     /** The explicit digest identifies retained source data; never rehash it as if it were freshly parsed. */
     public <T> T load(PackageAsset asset, String digest, String kind, String options,
                       Codec<T> codec, Loader<T> loader) throws IOException {
+        return load(asset, digest, kind, options, codec, loader, ignored -> {});
+    }
+
+    /** Restore dependencies after validation and rebuild the entry if they cannot be read. */
+    public <T> T load(PackageAsset asset, String digest, String kind, String options,
+                      Codec<T> codec, Loader<T> loader, CacheHit<T> onHit) throws IOException {
         Path file = digest == null ? null : root
                 .resolve(ResourceIds.hash(asset.archive().toAbsolutePath().normalize().toString()))
                 .resolve(digest).resolve(kind).resolve(ResourceIds.hash(asset.entry() + "\0" + options) + ".bin");
         if (file != null) {
             try {
-                T value = read(file, asset, codec);
+                T value = read(file, asset, codec, onHit);
                 hits++;
                 return value;
             } catch (NoSuchFileException exception) {
@@ -108,20 +118,27 @@ public final class ModelCache implements AutoCloseable {
         return value;
     }
 
-    private static <T> T read(Path file, PackageAsset asset, Codec<T> codec) throws IOException {
-        long payloadSize = Files.size(file) - 16; // magic + version + CRC32C trailer
+    private <T> T read(Path file, PackageAsset asset, Codec<T> codec, CacheHit<T> onHit) throws IOException {
+        long readStarted = System.nanoTime();
+        long fileSize = Files.size(file);
+        long payloadSize = fileSize - 16; // magic + version + CRC32C trailer
         if (payloadSize < 0) throw new IOException("Truncated cache header");
+        T value;
         try (var raw = new DataInputStream(new BufferedInputStream(Files.newInputStream(file)))) {
             if (raw.readInt() != MAGIC || raw.readInt() != VERSION) throw new IOException("Unsupported cache format");
             var limit = new PayloadInput(raw, payloadSize);
             var checksum = new CRC32C();
             var input = new Reader(limit, checksum);
-            T value = codec.read(input, asset);
+            value = codec.read(input, asset);
             if (limit.remaining != 0 || raw.readLong() != checksum.getValue() || raw.read() != -1) {
                 throw new IOException("Invalid cache length or checksum");
             }
-            return value;
         }
+        long elapsed = System.nanoTime() - readStarted;
+        onHit.restore(value);
+        readBytes += fileSize;
+        readNanos += elapsed;
+        return value;
     }
 
     private <T> void write(Path file, Codec<T> codec, T value) {
@@ -161,8 +178,9 @@ public final class ModelCache implements AutoCloseable {
 
     @Override
     public void close() {
-        LOGGER.info("UTM cache [{}]: hits={}, misses={}, invalid={}, failures={}, phase={}ms, directory={}",
+        LOGGER.info("UTM cache [{}]: hits={}, misses={}, invalid={}, failures={}, phase={}ms, readBytes={}B, readMs={}, directory={}",
                 phase, hits, misses, invalid, failures, (System.nanoTime() - started) / 1_000_000,
+                readBytes, readNanos / 1_000_000.0,
                 root.getParent().toAbsolutePath().normalize());
     }
 

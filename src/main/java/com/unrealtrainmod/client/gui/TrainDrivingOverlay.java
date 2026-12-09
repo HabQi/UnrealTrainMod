@@ -389,8 +389,16 @@ public final class TrainDrivingOverlay {
                 !state.emergency() || state.speed() == 0, RED, mouseX, mouseY);
         lightButton(graphics, font, layout.headLight(), true, TrainDrivingClient.headLightOn(), mouseX, mouseY);
         lightButton(graphics, font, layout.tailLight(), false, TrainDrivingClient.tailLightOn(), mouseX, mouseY);
-        button(graphics, font, layout.controlPanel(), TrainIrControlPanel.text("title"), TrainIrControlPanel.available(),
-                TrainIrControlPanel.expanded() ? CYAN : MUTED, mouseX, mouseY);
+        var vehicle = TrainDrivingClient.riddenVehicle();
+        if (vehicle.hasPantographControl()) {
+            boolean raised = vehicle.pantographTargetRaised();
+            var control = layout.controlPanel();
+            button(graphics, font, control, text("pantograph"), true, raised ? CYAN : MUTED, mouseX, mouseY);
+            if (raised) renderOutline(graphics, control.x, control.y, control.width, control.height, CYAN);
+        } else {
+            button(graphics, font, layout.controlPanel(), TrainIrControlPanel.text("title"), TrainIrControlPanel.available(),
+                    TrainIrControlPanel.expanded() ? CYAN : MUTED, mouseX, mouseY);
+        }
         if (state.emergency()) renderOutline(graphics, layout.emergency().x, layout.emergency().y,
                 layout.emergency().width, layout.emergency().height, RED);
     }
@@ -492,7 +500,9 @@ public final class TrainDrivingOverlay {
         } else if (layout.tailLight().contains(mouseX, mouseY)) {
             tip = text("light_hint", text("tail_light"), text(TrainDrivingClient.riddenVehicle().isTailLightOn() ? "light_on" : "light_off"));
         } else if (layout.controlPanel().contains(mouseX, mouseY)) {
-            tip = TrainIrControlPanel.text(TrainIrControlPanel.available() ? "hint" : "unavailable");
+            var vehicle = TrainDrivingClient.riddenVehicle();
+            tip = vehicle.hasPantographControl() ? text(vehicle.pantographTargetRaised() ? "pantograph_lower" : "pantograph_raise")
+                    : TrainIrControlPanel.text(TrainIrControlPanel.available() ? "hint" : "unavailable");
         } else if (layout.leftDoor().contains(mouseX, mouseY)) {
             tip = doorHint(VehicleDoor.LEFT, partialTick);
         } else if (layout.rightDoor().contains(mouseX, mouseY)) {
@@ -523,8 +533,13 @@ public final class TrainDrivingOverlay {
         if (!layout.expanded() || TrainIrControlPanel.click(mouseX, mouseY)) return;
         if (layout.controlPanel().contains(mouseX, mouseY)) {
             release();
-            TrainIrControlPanel.toggle();
-            TrainCursorClient.update();
+            var vehicle = TrainDrivingClient.riddenVehicle();
+            if (vehicle.hasPantographControl()) {
+                TrainDrivingClient.send(vehicle.pantographTargetRaised() ? Action.PANTOGRAPH_LOWER : Action.PANTOGRAPH_RAISE);
+            } else {
+                TrainIrControlPanel.toggle();
+                TrainCursorClient.update();
+            }
             return;
         }
         if (layout.monitor.contains(mouseX, mouseY)) {

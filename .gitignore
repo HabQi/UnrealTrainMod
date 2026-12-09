@@ -34,6 +34,7 @@ bin/
 
 ### Minecraft Modding ###
 /logs/
+/startup.jfr
 run/
 !**/src/**/run/
 **/src/generated/**/.cache/

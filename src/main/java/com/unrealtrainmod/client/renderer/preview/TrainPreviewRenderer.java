@@ -17,11 +17,13 @@ public final class TrainPreviewRenderer implements AutoCloseable {
     private final ModelRenderQueue queue = new ModelRenderQueue("preview", true);
     private final PreviewRenderer renderer = new PreviewRenderer();
 
-    public void render(GuiGraphics graphics, int x, int y, int width, int height,
-                       LoadedModel model, PreviewCamera camera) {
+    public boolean render(GuiGraphics graphics, int x, int y, int width, int height,
+                          LoadedModel model, PreviewCamera camera) {
+        if (!TrainModelRenderer.ready(model)) return false;
         queue.clear();
         try {
             renderer.render(graphics, x, y, width, height, model.bounds(), camera, pose -> draw(model, pose));
+            return true;
         } finally {
             queue.clear();
         }

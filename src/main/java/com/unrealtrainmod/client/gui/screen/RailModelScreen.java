@@ -98,6 +98,8 @@ public final class RailModelScreen extends BaseTrainScreen {
         updateWidgets();
     }
 
+    public boolean previewPreparing() { return preview != null && preview.preparing(); }
+
     private void selectModel(RailSelection model) {
         selected = model;
         preview.setModel(model.id());

@@ -25,6 +25,7 @@ import com.unrealtrainmod.compat.ir.IrVehicleSnapshot;
 import com.unrealtrainmod.compat.ir.IrVehicleState;
 import com.unrealtrainmod.compat.ir.IrReadout;
 import com.unrealtrainmod.compat.ir.IrControlSound;
+import com.unrealtrainmod.compat.rtm.E353Pantograph;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.UUID;
 import java.util.Locale;
@@ -77,6 +78,8 @@ public final class TrainEntity extends Entity {
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.INT);
     private static final EntityDataAccessor<CompoundTag> RTM_ANNOUNCEMENT =
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
+    private static final EntityDataAccessor<CompoundTag> PANTOGRAPH =
+            SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
     /** Legacy RTM advances a door by one unit per tick for {@code MAX_DOOR_MOVE = 60} ticks. */
     private static final int DOOR_MOVE_TICKS = 60;
     private TrainAnchor railAnchor;
@@ -91,7 +94,8 @@ public final class TrainEntity extends Entity {
     private long motionStartTick = Long.MIN_VALUE, poseRevision;
     private VehiclePosePlayback playback;
     /** Server-side transition bookkeeping shared by the synced state and late observers. */
-    private final DoorState leftDoor = new DoorState(), rightDoor = new DoorState();
+    private final TimedMovement leftDoor = new TimedMovement(DOOR_MOVE_TICKS), rightDoor = new TimedMovement(DOOR_MOVE_TICKS);
+    private final TimedMovement pantograph = new TimedMovement(E353Pantograph.STEPS);
     private boolean doorStateLoaded;
     private long doorOpenSounds, doorCloseSounds;
     private VehicleRuntimeState runtimeState = VehicleRuntimeState.IDLE;
@@ -114,6 +118,7 @@ public final class TrainEntity extends Entity {
         builder.define(IR_STATE, new CompoundTag());
         builder.define(ROLLSIGN, 0);
         builder.define(RTM_ANNOUNCEMENT, new CompoundTag());
+        builder.define(PANTOGRAPH, new CompoundTag());
     }
 
     public ResourceLocation getModelId() {
@@ -122,7 +127,12 @@ public final class TrainEntity extends Entity {
     }
 
     public void setModelId(ResourceLocation id) {
-        if (!id.equals(getModelId())) entityData.set(ROLLSIGN, 0);
+        if (!id.equals(getModelId())) {
+            entityData.set(ROLLSIGN, 0);
+            var folded = new CompoundTag();
+            pantograph.load(folded, "", level().getGameTime());
+            entityData.set(PANTOGRAPH, folded);
+        }
         entityData.set(MODEL_ID, id.toString());
     }
 
@@ -227,6 +237,25 @@ public final class TrainEntity extends Entity {
         entityData.set(LIGHTS, (byte) (enabled ? lights() | bit : lights() & ~bit));
     }
 
+    public boolean hasPantographControl() {
+        return E353Pantograph.equipped(VehicleCatalog.find(getModelId()));
+    }
+
+    public boolean pantographTargetRaised() { return pantograph.target; }
+
+    public int pantographStep(float partialTick) {
+        double time = level().getGameTime() - 1.0 + partialTick;
+        return Math.round(pantograph.progressAt(time) * E353Pantograph.STEPS);
+    }
+
+    public void setPantographRaised(boolean raised) {
+        if (level().isClientSide || pantograph.target == raised || !hasPantographControl()) return;
+        pantograph.changeTarget(raised, level().getGameTime());
+        var tag = new CompoundTag();
+        pantograph.save(tag, "");
+        entityData.set(PANTOGRAPH, tag);
+    }
+
     /** Server publication and lifecycle reset; equal values do not dirty tracking data. Never persisted in NBT. */
     public void setRuntimeState(VehicleRuntimeState state) {
         if (runtimeState.equals(state)) return;
@@ -250,18 +279,15 @@ public final class TrainEntity extends Entity {
     public boolean isDoorOpen(VehicleDoor side) {
         // A client that has not received an update yet must read the default synced state, not a stale local flag.
         if (level().isClientSide) ensureDoorState();
-        return door(side).open;
+        return door(side).target;
     }
 
     /** Server-only transition. Returns false when the requested target is already current. */
     public boolean setDoorOpen(VehicleDoor side, boolean open) {
         if (level().isClientSide) return false;
         var state = door(side);
-        if (state.open == open) return false;
-        long now = level().getGameTime();
-        state.changeProgress = state.progressAt(now);
-        state.open = open;
-        state.changeTick = now;
+        if (state.target == open) return false;
+        state.changeTarget(open, level().getGameTime());
         var model = VehicleCatalog.find(getModelId());
         if (model != null && model.rtmSounds() != null) {
             if (open && model.rtmSounds().doorOpen() != null) doorOpenSounds++;
@@ -279,7 +305,7 @@ public final class TrainEntity extends Entity {
         return door(side).progressAt(level().getGameTime() - 1.0 + partialTick);
     }
 
-    private DoorState door(VehicleDoor side) { return side == VehicleDoor.LEFT ? leftDoor : rightDoor; }
+    private TimedMovement door(VehicleDoor side) { return side == VehicleDoor.LEFT ? leftDoor : rightDoor; }
 
     /** Client-side lazy read of the default state before the first synced update arrives. */
     private void ensureDoorState() {
@@ -473,6 +499,7 @@ public final class TrainEntity extends Entity {
             }
         }
         if (DOOR_STATE.equals(key) && level().isClientSide) applyDoorState(entityData.get(DOOR_STATE));
+        if (PANTOGRAPH.equals(key) && level().isClientSide) pantograph.load(entityData.get(PANTOGRAPH), "", level().getGameTime());
         if (RUNTIME_STATE.equals(key) && level().isClientSide) {
             runtimeState = VehicleRuntimeState.load(entityData.get(RUNTIME_STATE));
         }
@@ -499,6 +526,9 @@ public final class TrainEntity extends Entity {
         var id = ResourceLocation.tryParse(tag.getString("ModelId"));
         entityData.set(MODEL_ID, id == null ? "" : id.toString());
         entityData.set(LIGHTS, (byte) (tag.getByte("Lights") & 3));
+        var pantographTag = tag.getCompound("E353Pantograph");
+        pantograph.load(pantographTag, "", level().getGameTime());
+        entityData.set(PANTOGRAPH, pantographTag);
         int rollsign = tag.getInt("Rollsign");
         entityData.set(ROLLSIGN, rollsign >= 0 && rollsign <= 127 ? rollsign : 0);
         try { irState.loadValues(tag.getCompound("IrControls")); }
@@ -567,6 +597,8 @@ public final class TrainEntity extends Entity {
     protected void addAdditionalSaveData(CompoundTag tag) {
         tag.putString("ModelId", entityData.get(MODEL_ID));
         tag.putByte("Lights", entityData.get(LIGHTS));
+        var pantographTag = entityData.get(PANTOGRAPH);
+        if (!pantographTag.isEmpty()) tag.put("E353Pantograph", pantographTag.copy());
         if (rollsignIndex() != 0) tag.putInt("Rollsign", rollsignIndex());
         tag.put("IrControls", irState.saveValues());
         tag.putBoolean("FrontCouplingEnabled", frontCouplingEnabled);
@@ -792,29 +824,38 @@ public final class TrainEntity extends Entity {
      * Target plus the progress and tick when that target was last committed. Progress is a pure function of
      * game time, so the server does not need to tick every vehicle just to answer observers.
      */
-    private static final class DoorState {
-        private boolean open;
+    private static final class TimedMovement {
+        private final int moveTicks;
+        private boolean target;
         private long changeTick;
         private float changeProgress;
 
+        private TimedMovement(int moveTicks) { this.moveTicks = moveTicks; }
+
         private float progressAt(double now) {
-            double elapsed = Math.max(0.0, now - changeTick) / DOOR_MOVE_TICKS;
-            double value = changeProgress + (open ? elapsed : -elapsed);
+            double elapsed = Math.max(0.0, now - changeTick) / moveTicks;
+            double value = changeProgress + (target ? elapsed : -elapsed);
             return Mth.clamp((float)value, 0.0f, 1.0f);
         }
 
+        private void changeTarget(boolean target, long now) {
+            changeProgress = progressAt(now);
+            this.target = target;
+            changeTick = now;
+        }
+
         private void save(CompoundTag tag, String prefix) {
-            tag.putBoolean(prefix + "Open", open);
+            tag.putBoolean(prefix + "Open", target);
             tag.putLong(prefix + "Tick", changeTick);
             tag.putFloat(prefix + "Progress", changeProgress);
         }
 
         private void load(CompoundTag tag, String prefix, long now) {
-            open = tag.getBoolean(prefix + "Open");
+            target = tag.getBoolean(prefix + "Open");
             changeTick = tag.contains(prefix + "Tick", Tag.TAG_LONG) ? tag.getLong(prefix + "Tick") : now;
             changeProgress = tag.contains(prefix + "Progress", Tag.TAG_FLOAT)
-                    ? tag.getFloat(prefix + "Progress") : (open ? 1.0f : 0.0f);
-            if (!Float.isFinite(changeProgress)) changeProgress = open ? 1.0f : 0.0f;
+                    ? tag.getFloat(prefix + "Progress") : (target ? 1.0f : 0.0f);
+            if (!Float.isFinite(changeProgress)) changeProgress = target ? 1.0f : 0.0f;
             changeProgress = Mth.clamp(changeProgress, 0.0f, 1.0f);
         }
     }

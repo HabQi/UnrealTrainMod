@@ -3,10 +3,15 @@ package com.unrealtrainmod.client.model;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.ModelPreparation;
+import com.unrealtrainmod.client.ModelUploads;
 import com.unrealtrainmod.client.RenderCategory;
+import com.unrealtrainmod.client.renderer.IrModelRenderer;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
 import com.unrealtrainmod.client.renderer.ModelRenderQueue;
 import com.unrealtrainmod.client.renderer.RenderBatch;
+import com.unrealtrainmod.client.renderer.SurfaceLighting;
+import com.unrealtrainmod.client.texture.MaterialTexture;
+import com.unrealtrainmod.compat.ir.IrLightingDefinition;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.resource.PackageAsset;
@@ -22,7 +27,6 @@ import java.security.DigestOutputStream;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -30,19 +34,20 @@ import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Stream;
 import net.minecraft.resources.ResourceLocation;
 import org.slf4j.LoggerFactory;
 
 /** LOD2 uses the selections and draw state of one prepared LOD1 rigid part. */
 public final class VehicleLod {
     record Group(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose localPose,
-                 int light, boolean directionalLighting) {
-        static Group rigid(LoadedModel.Source source, PartSelection selection) {
-            return new Group(source, selection, null, VehicleScriptSnapshot.AMBIENT_LIGHT, true);
+                 int light, boolean directionalLighting, IrLightingDefinition.Rule lighting) {
+        static Group rigid(LoadedModel.Source source, PartSelection selection, IrLightingDefinition.Rule lighting) {
+            return new Group(source, selection, null, VehicleScriptSnapshot.AMBIENT_LIGHT, true, lighting);
         }
     }
 
-    private record Draw(Group group, PartSelection original, PartSelection cold, PartSelection replacement) {}
+    private record Draw(Group group, PartSelection selection, boolean replaced) {}
     private record Piece(ResourceLocation texture, IndexedMesh mesh) {}
     private record Replacement(int[] indices, List<Piece> pieces, int planarRemoved, int partialEdgeRemoved,
                                int partialEdgeVerticesRemoved, float error) {
@@ -53,64 +58,205 @@ public final class VehicleLod {
         }
     }
     record Candidate(Replacement[] replacements, long originalTriangles, long triangles, long bytes) {}
-    private record Compact(IndexedMesh mesh, int[] sourceVertices) {}
     private static final String CACHE_RECIPE = VehicleMeshOptimizer.RECIPE + "-planar-regions-1";
     private static final org.slf4j.Logger LOGGER = LoggerFactory.getLogger(VehicleLod.class);
+
+    private record NativeCopy(LoadedModel.Geometry geometry, Map<PartSelection, PartSelection> selections, int batches, long bytes) {}
+
+    /** Source ranges are shared until the native renderer needs a stand-alone upload. */
+    static final class NativeFallback {
+        private final List<PartSelection> selections;
+        private final List<RenderBatch> signs;
+        private final List<ResourceLocation> textures;
+        private ModelPreparation.Ticket<NativeCopy> pending;
+        private NativeCopy copy;
+        private boolean failed;
+        private long texturesFrame = -1;
+        private boolean texturesReady, texturesFailed;
+
+        NativeFallback(List<PartSelection> selections, List<RenderBatch> signs) {
+            this.selections = List.copyOf(selections);
+            this.signs = List.copyOf(signs);
+            textures = Stream.concat(selections.stream().flatMap(selection -> selection.batches().stream()), signs.stream())
+                    .map(RenderBatch::texture).distinct().toList();
+        }
+
+        boolean ready(LoadedModel.Geometry source, PackageAsset asset, String slot, String detail) {
+            boolean ready = texturesReady();
+            if (source.resident()) {
+                cancelPending();
+                return ready;
+            }
+            if (copy != null) return copy.geometry.nativeReady() && !copy.geometry.uploadFailed() && ready;
+            if (!failed && pending == null) {
+                var job = ModelPreparation.geometry(this::prepare, NativeCopy::bytes, ignored -> {});
+                if (job != null) {
+                    pending = job;
+                    job.whenReady(() -> {
+                        try {
+                            if (!source.resident()) {
+                                copy = job.take();
+                                LOGGER.info("Vehicle {} native copy {} {} copiedBatches={} nativeCopyBytes={}",
+                                        detail, asset.entry(), slot, copy.batches, copy.bytes);
+                            }
+                        } catch (RuntimeException exception) {
+                            failed = true;
+                            LOGGER.warn("Cannot prepare native vehicle {} copy for {} {}", detail, asset, slot, exception);
+                        } finally {
+                            job.close();
+                            pending = null;
+                        }
+                    });
+                }
+            }
+            return false;
+        }
+
+        private boolean texturesReady() {
+            if (texturesFrame != ModelUploads.frame()) {
+                texturesFrame = ModelUploads.frame();
+                texturesReady = true;
+                texturesFailed = false;
+                for (var texture : textures) {
+                    texturesReady &= MaterialTexture.ready(texture);
+                    texturesFailed |= MaterialTexture.failed(texture);
+                }
+            }
+            return texturesReady && !texturesFailed;
+        }
+
+        private NativeCopy prepare() {
+            var copies = new IdentityHashMap<PartSelection, PartSelection>();
+            var batches = new IdentityHashMap<RenderBatch, RenderBatch>();
+            var packed = new ArrayList<RenderBatch>();
+            var sourceVertices = new IntArrayList();
+            long bytes = 0;
+            for (var selection : selections) {
+                if (copies.containsKey(selection)) continue;
+                var ranges = new ArrayList<RenderBatch>(selection.batches().size());
+                for (var batch : selection.batches()) {
+                    var replacement = batches.get(batch);
+                    if (replacement == null) {
+                        var mesh = compact(batch.mesh(), batch.mesh().indices(), batch.firstIndex(), batch.indexCount(), sourceVertices);
+                        replacement = withMesh(batch, mesh, batch.texture());
+                        batches.put(batch, replacement);
+                        packed.add(replacement);
+                        bytes += bytes(mesh);
+                    }
+                    ranges.add(replacement);
+                }
+                copies.put(selection, new PartSelection(List.of(), ranges));
+            }
+            packed.addAll(signs);
+            return new NativeCopy(new LoadedModel.Geometry(packed), copies, batches.size(), bytes);
+        }
+
+        boolean uploadFailed(LoadedModel.Geometry source) {
+            return texturesFailed || !source.resident() && (failed || copy != null && copy.geometry.uploadFailed());
+        }
+
+        private NativeCopy available(ModelDrawSink queue, LoadedModel.Geometry source) {
+            return queue instanceof ModelRenderQueue && !source.resident() ? copy : null;
+        }
+
+        LoadedModel.Geometry geometry(ModelDrawSink queue, LoadedModel.Geometry source) {
+            var current = available(queue, source);
+            return current == null ? source : current.geometry;
+        }
+
+        void submit(ModelDrawSink queue, LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
+                    int light, boolean directionalLighting, SurfaceLighting lighting) {
+            if (selection.batches().isEmpty()) return;
+            var current = available(queue, source);
+            if (current == null) queue.submitGeometry(source, selection, pose, light, directionalLighting, lighting);
+            else queue.submitGeometry(current.geometry, current.selections.get(selection), pose, light, directionalLighting, lighting);
+        }
+
+        private void cancelPending() {
+            if (pending != null) { pending.close(); pending = null; }
+        }
+
+        void release() {
+            cancelPending();
+            if (copy != null) { copy.geometry.close(); copy = null; }
+            failed = false;
+            texturesFrame = -1;
+        }
+    }
 
     public static final class Result {
         private final List<Draw> draws;
         private final LoadedModel.Geometry changed;
-        private final Map<LoadedModel.Geometry, LoadedModel.Geometry> cold;
+        private final Map<LoadedModel.Geometry, NativeFallback> nativeFallbacks;
+        private final PackageAsset asset;
+        private final String slot;
         private final long bytes;
 
         private Result(List<Draw> draws, LoadedModel.Geometry changed,
-                       Map<LoadedModel.Geometry, LoadedModel.Geometry> cold, long bytes) {
+                       Map<LoadedModel.Geometry, NativeFallback> nativeFallbacks, PackageAsset asset, String slot, long bytes) {
             this.draws = List.copyOf(draws);
             this.changed = changed;
-            this.cold = Map.copyOf(cold);
+            this.nativeFallbacks = Map.copyOf(nativeFallbacks);
+            this.asset = asset;
+            this.slot = slot;
             this.bytes = bytes;
         }
 
         public boolean nativeReady() {
             boolean ready = changed.texturesReady() && !changed.texturesFailed();
             ready &= changed.nativeReady() && !changed.uploadFailed();
-            for (var entry : cold.entrySet()) {
-                var copy = entry.getValue();
-                ready &= copy.texturesReady() && !copy.texturesFailed();
-                if (!entry.getKey().resident()) ready &= copy.nativeReady() && !copy.uploadFailed();
+            for (var entry : nativeFallbacks.entrySet()) {
+                ready &= entry.getValue().ready(entry.getKey(), asset, slot, "LOD2");
             }
             return ready;
         }
 
         public boolean nativeResident() {
             if (!changed.resident()) return false;
-            for (var entry : cold.entrySet()) {
-                if (!entry.getKey().resident() && !entry.getValue().resident()) return false;
+            for (var entry : nativeFallbacks.entrySet()) {
+                var copy = entry.getValue().copy;
+                if (!entry.getKey().resident() && (copy == null || !copy.geometry.resident())) return false;
             }
             return true;
         }
 
         public boolean uploadFailed() {
             if (changed.uploadFailed() || changed.texturesFailed()) return true;
-            for (var entry : cold.entrySet()) {
-                if (entry.getValue().texturesFailed() || !entry.getKey().resident() && entry.getValue().uploadFailed()) return true;
+            for (var entry : nativeFallbacks.entrySet()) {
+                if (entry.getValue().uploadFailed(entry.getKey())) return true;
             }
             return false;
         }
 
         public LoadedModel.Geometry originalGeometry(ModelDrawSink queue, LoadedModel.Geometry source) {
-            if (queue instanceof ModelRenderQueue && !source.resident()) return cold.getOrDefault(source, source);
-            return source;
+            var copy = nativeCopy(queue, source);
+            return copy == null ? source : copy.geometry;
         }
 
-        public void submit(ModelDrawSink queue, PoseStack pose, int ambientLight) {
+        public void submitOriginal(ModelDrawSink queue, LoadedModel.Geometry source, PartSelection selection,
+                                   PoseStack.Pose pose, int light, SurfaceLighting lighting) {
+            var fallback = nativeFallbacks.get(source);
+            if (fallback == null) queue.submitGeometry(source, selection, pose, light, true, lighting);
+            else fallback.submit(queue, source, selection, pose, light, true, lighting);
+        }
+
+        private NativeCopy nativeCopy(ModelDrawSink queue, LoadedModel.Geometry source) {
+            if (!(queue instanceof ModelRenderQueue) || source.resident()) return null;
+            var fallback = nativeFallbacks.get(source);
+            return fallback == null ? null : fallback.copy;
+        }
+
+        public void submit(ModelDrawSink queue, PoseStack pose, int ambientLight, IrModelRenderer.Frame irFrame) {
             Group active = null;
+            NativeCopy copy = null;
             PoseStack.Pose current = null;
             int light = ambientLight;
+            var lighting = SurfaceLighting.NONE;
             for (var draw : draws) {
                 var group = draw.group;
                 if (active != group) {
                     active = group;
+                    copy = nativeCopy(queue, group.source);
                     current = pose.last();
                     if (group.localPose != null) {
                         current = current.copy();
@@ -118,20 +264,22 @@ public final class VehicleLod {
                         current.normal().mul(group.localPose.normal());
                     }
                     light = group.light == VehicleScriptSnapshot.AMBIENT_LIGHT ? ambientLight : group.light;
+                    lighting = group.lighting == null ? SurfaceLighting.NONE : irFrame.rigidLighting(group.lighting);
                 }
-                if (draw.replacement != null) {
-                    queue.submitGeometry(changed, draw.replacement, current, light, group.directionalLighting);
+                if (draw.replaced) {
+                    queue.submitGeometry(changed, draw.selection, current, light, group.directionalLighting, lighting);
+                } else if (copy != null) {
+                    queue.submitGeometry(copy.geometry, copy.selections.get(draw.selection),
+                            current, light, group.directionalLighting, lighting);
                 } else {
-                    var geometry = originalGeometry(queue, group.source);
-                    queue.submitGeometry(geometry, geometry == group.source ? draw.original : draw.cold,
-                            current, light, group.directionalLighting);
+                    queue.submitGeometry(group.source, draw.selection, current, light, group.directionalLighting, lighting);
                 }
             }
         }
 
         private void releaseGpu() {
             changed.close();
-            cold.values().forEach(LoadedModel.Geometry::close);
+            nativeFallbacks.values().forEach(NativeFallback::release);
         }
     }
 
@@ -142,6 +290,7 @@ public final class VehicleLod {
     private final List<RenderBatch> batches;
     private final Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles;
     private final Collection<List<PreparedModel.RollsignFrame>> rollsigns;
+    private final List<PartSelection> distantParts;
     private final boolean voxel;
     private ModelPreparation.Ticket<Candidate> pending;
     private ModelPreparation.Ticket<Result> packing;
@@ -151,7 +300,7 @@ public final class VehicleLod {
 
     VehicleLod(LoadedModel.Source source, PackageAsset asset, String packageDigest, String slot, List<Group> groups,
                Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles,
-               Collection<List<PreparedModel.RollsignFrame>> rollsigns, boolean voxel) {
+               Collection<List<PreparedModel.RollsignFrame>> rollsigns, List<PartSelection> distantParts, boolean voxel) {
         this.source = source;
         this.asset = asset;
         this.packageDigest = packageDigest;
@@ -160,6 +309,7 @@ public final class VehicleLod {
         this.batches = groups.stream().flatMap(group -> group.selection.batches().stream()).toList();
         this.tiles = tiles;
         this.rollsigns = rollsigns;
+        this.distantParts = distantParts;
         this.voxel = voxel;
     }
 
@@ -271,28 +421,22 @@ public final class VehicleLod {
     private Result compactGeometry(Replacement[] reduced) {
         var draws = new ArrayList<Draw>();
         var changed = new ArrayList<RenderBatch>();
-        var coldBatches = new IdentityHashMap<LoadedModel.Geometry, List<RenderBatch>>();
-        var reusedCopies = new IdentityHashMap<RenderBatch, RenderBatch>();
+        var originalSelections = new IdentityHashMap<LoadedModel.Geometry, List<PartSelection>>();
+        var sourceVertices = new IntArrayList();
         long bytes = 0;
         int i = 0;
         for (var group : groups) {
             for (var batch : group.selection.batches()) {
                 var replacement = reduced[i++];
                 if (replacement == null) {
-                    var copy = reusedCopies.get(batch);
-                    if (copy == null) {
-                        var mesh = compact(batch.mesh(), indices(batch)).mesh;
-                        copy = withMesh(batch, mesh, batch.texture());
-                        bytes += bytes(mesh);
-                        reusedCopies.put(batch, copy);
-                    }
-                    coldBatches.computeIfAbsent(group.source, ignored -> new ArrayList<>()).add(copy);
-                    draws.add(new Draw(group, selection(batch), selection(copy), null));
+                    var selection = selection(batch);
+                    originalSelections.computeIfAbsent(group.source, ignored -> new ArrayList<>()).add(selection);
+                    draws.add(new Draw(group, selection, false));
                 } else {
                     var byTexture = new LinkedHashMap<ResourceLocation, MeshParts>();
                     if (replacement.indices.length != 0) {
                         byTexture.computeIfAbsent(batch.texture(), ignored -> new MeshParts())
-                                .add(compact(batch.mesh(), replacement.indices).mesh);
+                                .add(compact(batch.mesh(), replacement.indices, 0, replacement.indices.length, sourceVertices));
                     }
                     for (var piece : replacement.pieces) {
                         byTexture.computeIfAbsent(piece.texture, ignored -> new MeshParts()).add(piece.mesh);
@@ -305,27 +449,35 @@ public final class VehicleLod {
                         changed.add(render);
                         bytes += bytes(mesh);
                     }
-                    draws.add(new Draw(group, null, null, new PartSelection(List.of(), output)));
+                    draws.add(new Draw(group, new PartSelection(List.of(), output), true));
                 }
             }
         }
-        for (var frames : rollsigns) for (var frame : frames) {
-            var signBatches = coldBatches.computeIfAbsent(source, ignored -> new ArrayList<>());
-            signBatches.addAll(frame.lit().batches());
-            signBatches.addAll(frame.fullBright().batches());
-        }
-        var cold = new IdentityHashMap<LoadedModel.Geometry, LoadedModel.Geometry>();
-        coldBatches.forEach((geometry, values) -> cold.put(geometry, new LoadedModel.Geometry(values.stream().distinct().toList())));
+        var signBatches = rollsignBatches(rollsigns);
+        if (!distantParts.isEmpty()) originalSelections.computeIfAbsent(source, ignored -> new ArrayList<>()).addAll(distantParts);
+        if (!signBatches.isEmpty()) originalSelections.computeIfAbsent(source, ignored -> List.of());
+        var nativeFallbacks = new IdentityHashMap<LoadedModel.Geometry, NativeFallback>();
+        originalSelections.forEach((geometry, values) -> nativeFallbacks.put(geometry,
+                new NativeFallback(values, geometry == source ? signBatches : List.of())));
         LOGGER.info("Vehicle LOD2 geometry {} {} replacementBatches={} preparedBytes={}",
                 asset.entry(), slot, changed.size(), bytes);
-        return new Result(draws, new LoadedModel.Geometry(changed), cold, bytes);
+        return new Result(draws, new LoadedModel.Geometry(changed), nativeFallbacks, asset, slot, bytes);
+    }
+
+    static List<RenderBatch> rollsignBatches(Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
+        var signs = new ArrayList<RenderBatch>();
+        for (var frames : rollsigns) for (var frame : frames) {
+            signs.addAll(frame.lit().batches());
+            signs.addAll(frame.fullBright().batches());
+        }
+        return signs.stream().distinct().toList();
     }
 
     private static PartSelection selection(RenderBatch batch) { return new PartSelection(List.of(), List.of(batch)); }
 
     private static RenderBatch withMesh(RenderBatch batch, IndexedMesh mesh, ResourceLocation texture) {
         return new RenderBatch(mesh, 0, mesh.indices().length, texture, batch.category(), batch.mode(),
-                batch.doubleSided(), batch.centers(), batch.lightLayer());
+                batch.doubleSided(), batch.centers(), batch.lightLayer(), batch.opaqueLightCount());
     }
 
     private static boolean reducible(RenderBatch batch) { return batch.category() == RenderCategory.CUTOUT && !batch.isLightLayer(); }
@@ -356,6 +508,7 @@ public final class VehicleLod {
         int planarRemoved = 0, partialEdgeRemoved = 0, partialEdgeVerticesRemoved = 0;
         float maxError = 0;
         float[] error = new float[1];
+        var sourceVertices = new IntArrayList();
         for (var entry : byTile.entrySet()) {
             var tile = entry.getKey();
             var indices = entry.getValue().toIntArray();
@@ -377,12 +530,11 @@ public final class VehicleLod {
                 reduced.addElements(reduced.size(), remaining);
                 continue;
             }
-            var input = compact(mesh, remaining);
-            var compact = input.mesh;
+            var compact = compact(mesh, remaining, 0, remaining.length, sourceVertices);
             var output = VehicleMeshOptimizer.simplify(compact.vertices(), compact.colors(), compact.indices(),
                     tile.scaleU(), tile.scaleV(), error);
             maxError = Math.max(maxError, error[0]);
-            for (int index : output) reduced.add(input.sourceVertices[index]);
+            for (int index : output) reduced.add(sourceVertices.getInt(index));
         }
         var result = new Replacement(reduced.toIntArray(), List.copyOf(pieces), planarRemoved, partialEdgeRemoved,
                 partialEdgeVerticesRemoved, maxError);
@@ -390,21 +542,17 @@ public final class VehicleLod {
         return count > 0 && count < batch.indexCount() ? result : null;
     }
 
-    private static int[] indices(RenderBatch batch) {
-        return Arrays.copyOfRange(batch.mesh().indices(), batch.firstIndex(), batch.firstIndex() + batch.indexCount());
-    }
-
     private static long bytes(IndexedMesh mesh) {
         return ((long)mesh.vertices().length + mesh.colors().length + mesh.indices().length) * Integer.BYTES;
     }
 
-    private static Compact compact(IndexedMesh mesh, int[] indices) {
+    private static IndexedMesh compact(IndexedMesh mesh, int[] indices, int first, int count, IntArrayList source) {
         var remap = new Int2IntOpenHashMap();
         remap.defaultReturnValue(-1);
-        var source = new IntArrayList();
-        int[] remapped = new int[indices.length];
-        for (int i = 0; i < indices.length; i++) {
-            int index = indices[i], mapped = remap.get(index);
+        source.clear();
+        int[] remapped = new int[count];
+        for (int i = 0; i < count; i++) {
+            int index = indices[first + i], mapped = remap.get(index);
             if (mapped < 0) {
                 mapped = source.size();
                 remap.put(index, mapped);
@@ -419,7 +567,7 @@ public final class VehicleLod {
             System.arraycopy(mesh.vertices(), index * 8, vertices, i * 8, 8);
             colors[i] = mesh.colors()[index];
         }
-        return new Compact(new IndexedMesh(vertices, colors, remapped), source.toIntArray());
+        return new IndexedMesh(vertices, colors, remapped);
     }
 
     private static final class MeshParts {
@@ -446,6 +594,7 @@ public final class VehicleLod {
         catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
         var meshIds = new IdentityHashMap<IndexedMesh, Integer>();
         try (var out = new DataOutputStream(new BufferedOutputStream(new DigestOutputStream(OutputStream.nullOutputStream(), digest)))) {
+            // The grouped batch layout defines the geometry boundaries. Live lighting is resolved at submission.
             for (var group : groups) {
                 out.writeInt(group.light);
                 out.writeBoolean(group.directionalLighting);

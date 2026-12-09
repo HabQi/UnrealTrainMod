@@ -7,13 +7,16 @@ package com.unrealtrainmod.client.renderer;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.IrModelPart;
+import com.unrealtrainmod.client.model.VehicleLod;
 import com.unrealtrainmod.compat.ir.IrAnimationDefinition;
+import com.unrealtrainmod.compat.ir.IrLightingDefinition;
 import com.unrealtrainmod.compat.ir.IrModelComponent;
 import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
 import com.unrealtrainmod.compat.ir.IrVehicleSnapshot;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehiclePose;
 import com.unrealtrainmod.vehicle.VehicleRuntimeState;
+import java.util.List;
 import java.util.Map;
 import java.util.WeakHashMap;
 import org.joml.Quaternionf;
@@ -25,12 +28,25 @@ public final class IrModelRenderer {
     private static final Map<TrainEntity, RenderState> STATES = new WeakHashMap<>();
     private static long generation;
     public record Frame(double distance, IrVehicleDefinition definition, IrVehicleSnapshot controls,
-                        VehicleRuntimeState runtime, float[] percentages, double time) {}
+                        VehicleRuntimeState runtime, float[] percentages, double time) {
+        private float lightStrength(IrLightingDefinition.Rule rule) {
+            return rule.strength(definition, controls.values(), runtime, controls.frontCoupled(), controls.rearCoupled());
+        }
+
+        private SurfaceLighting surfaceLighting(IrLightingDefinition.Rule rule, float strength) {
+            return new SurfaceLighting(rule.emissive() ? strength : 0,
+                    strength * (rule.interior() ? definition.lighting().interiorLevel() : 1));
+        }
+
+        public SurfaceLighting rigidLighting(IrLightingDefinition.Rule rule) {
+            return rule == null ? SurfaceLighting.NONE : surfaceLighting(rule, lightStrength(rule));
+        }
+    }
     private static final class RenderState {
         final Travel travel = new Travel();
         long generation = -1;
         LoadedModel model;
-        Frame frame;
+        Frame frame, distantFrame;
     }
 
     private IrModelRenderer() {}
@@ -41,68 +57,107 @@ public final class IrModelRenderer {
     }
 
     public static Frame sample(LoadedModel model, TrainEntity entity, VehiclePose vehiclePose, float partialTick) {
+        return sample(model, entity, vehiclePose, partialTick, false);
+    }
+
+    static Frame sampleDistant(LoadedModel model, TrainEntity entity, VehiclePose vehiclePose, float partialTick) {
+        return sample(model, entity, vehiclePose, partialTick, true);
+    }
+
+    private static Frame sample(LoadedModel model, TrainEntity entity, VehiclePose vehiclePose, float partialTick, boolean distant) {
         RenderState cached = entity == null ? null : STATES.computeIfAbsent(entity, ignored -> new RenderState());
         if (cached != null && cached.model != null && cached.model != model) {
             cached = new RenderState();
             STATES.put(entity, cached);
         }
-        if (cached != null && cached.model == model && cached.generation == generation) return cached.frame;
+        if (cached != null) {
+            if (cached.generation != generation) {
+                cached.generation = generation;
+                cached.frame = cached.distantFrame = null;
+            }
+            var frame = distant ? cached.distantFrame : cached.frame;
+            if (frame != null) return frame;
+        }
         var definition = model.ir();
         var controls = entity == null ? IrVehicleSnapshot.EMPTY : entity.irSnapshot();
         var runtime = entity == null ? null : entity.runtimeState();
         double time = entity == null ? 0 : entity.level().getGameTime() - 1d
                 + (entity.level().tickRateManager().runsNormally() ? partialTick : 1);
         double distance = 0;
-        if (cached != null) {
+        if (cached != null && !distant) {
             var railPose = vehiclePose != null ? vehiclePose : entity.renderPose(partialTick);
             if (railPose != null) distance = cached.travel.sample(entity, railPose, partialTick);
         }
         float[] percentages = new float[definition.animations().size()];
         var binding = model.instances().getFirst().irBinding();
-        for (int i = 0; i < percentages.length; i++) {
+        var animations = distant ? binding.distantAnimations() : binding.animations();
+        for (var entry : animations.entrySet()) {
+            int i = entry.getKey();
             var animation = definition.animations().get(i);
             float value = animation.value(definition, controls.values(), runtime, controls.frontCoupled(), controls.rearCoupled());
-            var frames = binding.animations().get(i);
-            if (frames == null) continue;
             var clock = i < controls.clocks().size() ? controls.clocks().get(i) : null;
-            percentages[i] = animation.percentage(value, clock, frames.frameCount(), time, entity != null);
+            percentages[i] = animation.percentage(value, clock, entry.getValue().frameCount(), time, entity != null);
         }
         var frame = new Frame(distance, definition, controls, runtime, percentages, time);
         if (cached != null) {
-            cached.model = model; cached.generation = generation; cached.frame = frame;
+            cached.model = model;
+            if (distant) cached.distantFrame = frame; else cached.frame = frame;
         }
         return frame;
     }
 
     /** The caller already applied the body/bogie instance transform. */
     public static void submit(ModelDrawSink sink, LoadedModel.Instance instance, Frame frame, PoseStack pose, int light) {
+        submit(sink, instance, instance.irBinding().parts().get(instance.definition().role()), frame, pose, light, null);
+    }
+
+    static void submitDistant(ModelDrawSink sink, LoadedModel.Instance instance, Frame frame, PoseStack pose, int light,
+                              VehicleLod.Result reduced) {
+        submit(sink, instance, instance.distantIrParts(), frame, pose, light, reduced);
+    }
+
+    static void submitLod1(ModelDrawSink sink, LoadedModel.Instance instance, List<IrModelPart> parts,
+                           Frame frame, PoseStack.Pose pose, int light) {
         var stats = sink.statistics();
-        for (var part : instance.irBinding().parts().get(instance.definition().role())) {
+        for (var part : parts) {
+            if (stats != null) stats.irSelection(part.selection(), false, sink.lights());
+            sink.submitGeometry(instance.model(), part.selection(), pose, light, true, frame.rigidLighting(part.lighting()));
+        }
+    }
+
+    private static void submit(ModelDrawSink sink, LoadedModel.Instance instance, List<IrModelPart> parts,
+                               Frame frame, PoseStack pose, int light, VehicleLod.Result reduced) {
+        var stats = sink.statistics();
+        for (var part : parts) {
             pose.pushPose();
             try {
                 if (!transform(part, frame, pose)) continue;
                 if (stats != null) stats.irSelection(part.selection(), true, sink.lights());
-                var rule = part.lighting();
-                var lighting = SurfaceLighting.NONE;
-                if (rule != null) {
-                    float amount = rule.strength(frame.definition(), frame.controls().values(), frame.runtime(),
-                            frame.controls().frontCoupled(), frame.controls().rearCoupled());
-                    var flare = rule.flare();
-                    boolean on = flare == null || flare.on(frame.time());
-                    float surface = !on && flare.blinkFullBright() ? 0 : amount;
-                    lighting = new SurfaceLighting(rule.emissive() ? surface : 0,
-                            surface * (rule.interior() ? frame.definition().lighting().interiorLevel() : 1));
-                    if (sink.worldView() && flare != null && part.flareTexture() != null && on && amount > 0) {
-                        int color = flare.reverseColor() != null && frame.runtime() != null && frame.runtime().reverser() < 0
-                                ? flare.reverseColor() : flare.color();
-                        sink.submitFlare(flare, part.flareTexture(), pose.last(), color, amount);
-                    }
-                }
-                sink.submitGeometry(instance.model(), part.selection(), pose.last(), light, true, lighting);
+                submitPart(sink, instance, part, frame, pose.last(), light, reduced);
             } finally {
                 pose.popPose();
             }
         }
+    }
+
+    private static void submitPart(ModelDrawSink sink, LoadedModel.Instance instance, IrModelPart part,
+                                   Frame frame, PoseStack.Pose pose, int light, VehicleLod.Result reduced) {
+        var rule = part.lighting();
+        var lighting = SurfaceLighting.NONE;
+        if (rule != null) {
+            float amount = frame.lightStrength(rule);
+            var flare = rule.flare();
+            boolean on = flare == null || flare.on(frame.time());
+            float surface = !on && flare.blinkFullBright() ? 0 : amount;
+            lighting = frame.surfaceLighting(rule, surface);
+            if (sink.worldView() && flare != null && part.flareTexture() != null && on && amount > 0) {
+                int color = flare.reverseColor() != null && frame.runtime() != null && frame.runtime().reverser() < 0
+                        ? flare.reverseColor() : flare.color();
+                sink.submitFlare(flare, part.flareTexture(), pose, color, amount);
+            }
+        }
+        if (reduced == null) sink.submitGeometry(instance.model(), part.selection(), pose, light, true, lighting);
+        else reduced.submitOriginal(sink, instance.model(), part.selection(), pose, light, lighting);
     }
 
     /** Rendering and picking share the complete ordered transform and visibility rule. */

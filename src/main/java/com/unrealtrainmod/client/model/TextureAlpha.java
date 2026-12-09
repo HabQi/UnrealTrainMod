@@ -10,22 +10,25 @@ import com.unrealtrainmod.model.MaterialRenderMode;
 
 /** Conservative alpha queries for nearest-filtered, repeating textures. Exists only during preparation. */
 final class TextureAlpha {
-    private static final int PARTIAL = 1, OPAQUE = 2;
+    private static final int PARTIAL = 1;
+    static final int OPAQUE = 2;
     static final TextureAlpha FULLY_OPAQUE = new TextureAlpha(OPAQUE);
     private final int width, height, stride;
     private final int constantMask;
     private final int[] partial, opaque;
 
-    boolean isFullyOpaque() { return constantMask == OPAQUE; }
-
-    private TextureAlpha(int mask) {
+    TextureAlpha(int mask) {
         width = height = stride = 0;
         constantMask = mask;
         partial = opaque = null;
     }
 
+    static long tableBytes(int width, int height, boolean hasBacking) {
+        return (width + 1L) * (height + 1L) * (hasBacking ? 1 : 2) * Integer.BYTES;
+    }
+
     /** A nonnegative mask means every texel has that alpha class; -1 requests spatial queries. */
-    TextureAlpha(NativeImage image, int constantMask) {
+    TextureAlpha(NativeImage image, int constantMask, NativeImage backing) {
         width = image.getWidth();
         height = image.getHeight();
         stride = Math.addExact(width, 1);
@@ -37,16 +40,20 @@ final class TextureAlpha {
         }
         int size = Math.multiplyExact(stride, Math.addExact(height, 1));
         partial = new int[size];
-        opaque = new int[size];
+        opaque = backing == null ? new int[size] : null;
         for (int y = 0; y < height; y++) {
             int partialRow = 0, opaqueRow = 0;
             for (int x = 0; x < width; x++) {
                 int alpha = image.getPixelRGBA(x, y) >>> 24;
-                if (alpha >= 26 && alpha < 255) partialRow++;
-                if (alpha == 255) opaqueRow++;
+                if (backing == null) {
+                    if (alpha >= 26 && alpha < 255) partialRow++;
+                    if (alpha == 255) opaqueRow++;
+                } else if (alpha >= 26 && (backing.getPixelRGBA(x, y) >>> 24) != 255) {
+                    partialRow++;
+                }
                 int i = (y + 1) * stride + x + 1;
                 partial[i] = partial[i - stride] + partialRow;
-                opaque[i] = opaque[i - stride] + opaqueRow;
+                if (opaque != null) opaque[i] = opaque[i - stride] + opaqueRow;
             }
         }
     }
@@ -64,14 +71,7 @@ final class TextureAlpha {
         int maxAlpha = Math.max(colors[a] >>> 24, Math.max(colors[b] >>> 24, colors[c] >>> 24));
         if (maxAlpha == 0) return null;
         if (mode == null && !alphaBlend && minAlpha == 255) return RenderCategory.CUTOUT;
-        int mask = constantMask;
-        if (mask < 0) {
-            float minU = Math.min(vertices[a * 8 + 3], Math.min(vertices[b * 8 + 3], vertices[c * 8 + 3]));
-            float maxU = Math.max(vertices[a * 8 + 3], Math.max(vertices[b * 8 + 3], vertices[c * 8 + 3]));
-            float minV = Math.min(vertices[a * 8 + 4], Math.min(vertices[b * 8 + 4], vertices[c * 8 + 4]));
-            float maxV = Math.max(vertices[a * 8 + 4], Math.max(vertices[b * 8 + 4], vertices[c * 8 + 4]));
-            mask = mask(minU, minV, maxU, maxV);
-        }
+        int mask = triangleMask(vertices, a, b, c);
         if (mask == 0) return null;
         // CUTOUT remains conservative: the shader evaluates the interpolated final alpha.
         if (mode == MaterialRenderMode.CUTOUT) return RenderCategory.CUTOUT;
@@ -79,6 +79,20 @@ final class TextureAlpha {
         boolean blend = (mask & PARTIAL) != 0 || minAlpha < 255;
         boolean solid = (mask & OPAQUE) != 0 && maxAlpha == 255;
         return blend ? (solid ? RenderCategory.MIXED : RenderCategory.BLEND) : RenderCategory.CUTOUT;
+    }
+
+    /** A paired table marks light texels where the corresponding base texel cannot write opaque depth. */
+    boolean lightHasOpaqueBacking(float[] vertices, int a, int b, int c) {
+        return triangleMask(vertices, a, b, c) == 0;
+    }
+
+    private int triangleMask(float[] vertices, int a, int b, int c) {
+        if (constantMask >= 0) return constantMask;
+        float minU = Math.min(vertices[a * 8 + 3], Math.min(vertices[b * 8 + 3], vertices[c * 8 + 3]));
+        float maxU = Math.max(vertices[a * 8 + 3], Math.max(vertices[b * 8 + 3], vertices[c * 8 + 3]));
+        float minV = Math.min(vertices[a * 8 + 4], Math.min(vertices[b * 8 + 4], vertices[c * 8 + 4]));
+        float maxV = Math.max(vertices[a * 8 + 4], Math.max(vertices[b * 8 + 4], vertices[c * 8 + 4]));
+        return mask(minU, minV, maxU, maxV);
     }
 
     private int mask(float minU, float minV, float maxU, float maxV) {
@@ -111,6 +125,6 @@ final class TextureAlpha {
         int a = y0 * stride + x0, b = y0 * stride + x1;
         int c = y1 * stride + x0, d = y1 * stride + x1;
         return (partial[d] - partial[b] - partial[c] + partial[a] > 0 ? PARTIAL : 0)
-                | (opaque[d] - opaque[b] - opaque[c] + opaque[a] > 0 ? OPAQUE : 0);
+                | (opaque != null && opaque[d] - opaque[b] - opaque[c] + opaque[a] > 0 ? OPAQUE : 0);
     }
 }

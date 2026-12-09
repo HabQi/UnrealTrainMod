@@ -23,11 +23,13 @@ import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.model.ModelLightLayer;
 import com.unrealtrainmod.model.importer.ModelImporter;
+import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.cache.ModelCache;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.EnumMap;
@@ -38,6 +40,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
 import net.minecraft.resources.ResourceLocation;
 
 /** Prepares vehicle geometry and pixels without registering textures or uploading GPU resources. */
@@ -48,6 +51,9 @@ public final class ModelPreparer {
                                  List<VehicleDefinition> vehicles, Map<ResourceLocation, PreparedTexture> images) {}
 
     private record ClassifiedSource(List<ModelPart> parts, List<IrModelComponent> irComponents, boolean voxelLod) {}
+    private record PendingSource(VehicleGeometryStaging.Entry geometry, List<IrModelComponent> irComponents,
+                                 boolean voxelLod) {}
+    private record GeometryOptions(boolean eliminateContacts, int maxTextureSize) {}
 
     private ModelPreparer() {}
 
@@ -66,7 +72,7 @@ public final class ModelPreparer {
     }
 
     public static PreparedReload prepare(List<VehicleDefinition> definitions) {
-        var classified = new LinkedHashMap<ModelSource, ClassifiedSource>();
+        var pending = new LinkedHashMap<ModelSource, PendingSource>();
         var failed = new HashSet<ModelSource>();
         var actions = collectActions(definitions);
         var irDefinitions = new HashMap<ModelSource, Set<IrVehicleDefinition>>();
@@ -79,43 +85,102 @@ public final class ModelPreparer {
                 rollsigns.computeIfAbsent(instance.source(), ignored -> new LinkedHashSet<>()).add(definition.rollsign());
             }
         }
-        try (var cache = new ModelCache("vehicles"); var textures = new TexturePool()) {
+        var options = new GeometryOptions(ClientConfig.ELIMINATE_CONTACT_FACES.get(), ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get());
+        try (var cache = new ModelCache("vehicles"); var atlasCache = new ModelCache("vehicle atlas");
+             var textures = new TexturePool(options.maxTextureSize());
+             var staging = new VehicleGeometryStaging()) {
             var irPreparer = new IrModelPreparer(cache, textures);
+            var atlas = new TextureAtlas();
+            int atlasHits = 0;
             for (var definition : definitions) {
                 for (var instance : definition.parts()) {
+                    checkCancelled();
                     var source = instance.source();
-                    if (!classified.containsKey(source) && !failed.contains(source)) {
+                    if (!pending.containsKey(source) && !failed.contains(source)) {
                         try {
-                            classified.put(source, classifySource(source, textures, cache));
+                            var staged = planAtlasSource(source, options, atlas, textures, cache, atlasCache, staging);
+                            pending.put(source, staged);
+                            if (staged == null) atlasHits++;
+                        } catch (CancellationException exception) {
+                            throw exception;
                         } catch (IOException | RuntimeException e) {
+                            checkCancelled();
                             failed.add(source);
                             LOGGER.error("Unable to load vehicle model {}", source.model(), e);
                         }
                     }
                 }
             }
-            var regions = TextureAtlas.build(classified.values().stream().map(ClassifiedSource::parts).toList(), textures);
+            checkCancelled();
+            var regions = atlas.build(textures, options.maxTextureSize());
+            LOGGER.info("Vehicle atlas inputs: reusedSources={} rebuiltSources={}", atlasHits, pending.size() - atlasHits);
             var prepared = new HashMap<ModelSource, PreparedModel>();
-            var iterator = classified.entrySet().iterator();
+            var iterator = pending.entrySet().iterator();
             while (iterator.hasNext()) {
+                checkCancelled();
                 var entry = iterator.next();
-                try {
-                    prepared.put(entry.getKey(), prepareSource(entry.getKey(), entry.getValue().parts(),
-                            entry.getValue().irComponents(), entry.getValue().voxelLod(), regions,
-                            actions.getOrDefault(entry.getKey(), List.of()),
-                            irDefinitions.getOrDefault(entry.getKey(), Set.of()), irPreparer,
-                            rollsigns.getOrDefault(entry.getKey(), Set.of()), textures,
-                            cache.digest(entry.getKey().model().archive())));
-                } catch (RuntimeException e) {
-                    LOGGER.error("Unable to prepare vehicle model {}", entry.getKey().model(), e);
-                }
-                // Release each source's unmerged CUTOUT arrays as soon as its packed geometry is ready.
+                var source = entry.getKey();
+                var staged = entry.getValue();
                 iterator.remove();
+                try {
+                    var classified = restoreSource(source, staged, staging, textures, cache, options);
+                    prepared.put(source, prepareSource(source, classified.parts(), classified.irComponents(),
+                            classified.voxelLod(), regions, actions.getOrDefault(source, List.of()),
+                            irDefinitions.getOrDefault(source, Set.of()), irPreparer,
+                            rollsigns.getOrDefault(source, Set.of()), textures, cache.digest(source.model().archive())));
+                } catch (CancellationException exception) {
+                    throw exception;
+                } catch (IOException | RuntimeException e) {
+                    checkCancelled();
+                    LOGGER.error("Unable to prepare vehicle model {}", source.model(), e);
+                }
             }
+            checkCancelled();
             var vehicles = definitions.stream().filter(definition -> definition.parts().stream()
                     .allMatch(instance -> prepared.containsKey(instance.source()))).toList();
             return new PreparedReload(Map.copyOf(prepared), vehicles, textures.takeImages(prepared.values(), regions.keySet()));
         }
+    }
+
+    private static void checkCancelled() {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException("Vehicle preparation interrupted");
+    }
+
+    /** A null pending source has already contributed its cached atlas inputs. */
+    private static PendingSource planAtlasSource(ModelSource source, GeometryOptions options, TextureAtlas atlas,
+                                                 TexturePool textures, ModelCache cache, ModelCache atlasCache,
+                                                 VehicleGeometryStaging staging) throws IOException {
+        var staged = new PendingSource[1];
+        var model = source.model();
+        var key = VehicleAtlasInputs.options(source, options.eliminateContacts(), options.maxTextureSize());
+        atlasCache.load(model, cache.digest(model.archive()), VehicleAtlasInputs.KIND, key, VehicleAtlasInputs.CODEC, () -> {
+            checkCancelled();
+            var recorder = new VehicleAtlasInputs.Recorder();
+            var classified = classifySource(source, textures, cache, options, recorder);
+            var summary = recorder.finish(classified.parts(), textures);
+            summary.apply(model, textures, atlas);
+            staged[0] = stage(classified, staging);
+            return summary;
+        }, inputs -> inputs.apply(model, textures, atlas));
+        return staged[0];
+    }
+
+    private static PendingSource stage(ClassifiedSource classified, VehicleGeometryStaging staging) {
+        return new PendingSource(staging.store(classified.parts()), classified.irComponents(), classified.voxelLod());
+    }
+
+    private static ClassifiedSource restoreSource(ModelSource source, PendingSource pending, VehicleGeometryStaging staging,
+                                                   TexturePool textures, ModelCache cache, GeometryOptions options) throws IOException {
+        if (pending == null) return classifySource(source, textures, cache, options, null);
+        try {
+            var parts = staging.take(pending.geometry());
+            if (parts != null) return new ClassifiedSource(parts, pending.irComponents(), pending.voxelLod());
+        } catch (IOException exception) {
+            checkCancelled();
+            LOGGER.warn("Cannot read staged vehicle geometry for {}; reading its source again", source.model(), exception);
+        }
+        staging.countReread();
+        return classifySource(source, textures, cache, options, null);
     }
 
     /** Keep every instance's action objects, including equal definitions with distinct identities. */
@@ -130,9 +195,17 @@ public final class ModelPreparer {
         return result;
     }
 
-    private static ClassifiedSource classifySource(ModelSource source, TexturePool textures, ModelCache cache) throws IOException {
-        var imported = ModelImporter.load(source, cache, ClientConfig.ELIMINATE_CONTACT_FACES.get(),
-                ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get(), textures::isFullyOpaque);
+    private static TexturePool.Entry loadTexture(PackageAsset asset, TexturePool textures, VehicleAtlasInputs.Recorder recorder)
+            throws IOException {
+        var texture = textures.load(asset);
+        if (recorder != null) recorder.loaded(asset, texture);
+        return texture;
+    }
+
+    private static ClassifiedSource classifySource(ModelSource source, TexturePool textures, ModelCache cache,
+                                                     GeometryOptions options, VehicleAtlasInputs.Recorder recorder) throws IOException {
+        var imported = ModelImporter.load(source, cache, options.eliminateContacts(), options.maxTextureSize(),
+                asset -> loadTexture(asset, textures, recorder).alphaMask() == TextureAlpha.OPAQUE);
         var mesh = imported.mesh();
         var parts = new ArrayList<ModelPart>();
         var summaries = new LinkedHashMap<String, MaterialSummary>();
@@ -154,14 +227,13 @@ public final class ModelPreparer {
                                 : mode != null ? "materialRenderModes default" : "legacy RTM alpha rules"));
                 var binding = imported.textures().get(material);
                 ResourceLocation texture = TextureLoader.WHITE;
-                TextureAlpha alpha = TextureAlpha.FULLY_OPAQUE;
+                TexturePool.Entry baseTexture = null;
                 if (binding != null) {
                     if (binding.asset() == null) {
                         texture = textures.missingBase();
                     } else {
-                        var shared = textures.load(binding.asset());
-                        texture = shared.id();
-                        alpha = shared.alpha();
+                        baseTexture = loadTexture(binding.asset(), textures, recorder);
+                        texture = baseTexture.id();
                     }
                 }
                 boolean alphaBlend = material.alpha() < 1 || (binding != null && binding.alphaBlend());
@@ -174,10 +246,15 @@ public final class ModelPreparer {
                         break;
                     }
                 }
+                boolean needsAlpha = mode != MaterialRenderMode.OPAQUE && (mode != null || alphaBlend || summary.reducedAlpha);
+                var alpha = baseTexture != null && needsAlpha ? textures.alpha(baseTexture) : TextureAlpha.FULLY_OPAQUE;
                 IntArrayList[] classified = {new IntArrayList(), new IntArrayList(), new IntArrayList()};
                 float[] vertices = original.vertices();
                 int[] vertexColors = original.colors();
                 int[] indices = original.indices();
+                boolean hasLights = binding != null && binding.lights() != null;
+                var opaqueBacking = hasLights ? new BitSet(indices.length / 3) : null;
+                var mixedBacking = hasLights && baseTexture != null ? new BitSet() : null;
                 for (int i = 0; i < indices.length; i += 3) {
                     int a = indices[i], b = indices[i + 1], c = indices[i + 2];
                     if (measureAlignment) alignment.include(vertices, a, b, c);
@@ -185,6 +262,11 @@ public final class ModelPreparer {
                     if (category == null) {
                         summary.skipped++;
                         continue;
+                    }
+                    if (opaqueBacking != null && category == RenderCategory.CUTOUT) opaqueBacking.set(i / 3);
+                    if (mixedBacking != null && category == RenderCategory.MIXED
+                            && ((vertexColors[a] & vertexColors[b] & vertexColors[c]) >>> 24) == 255) {
+                        mixedBacking.set(i / 3);
                     }
                     summary.counts[category.ordinal()]++;
                     var target = classified[category.ordinal()];
@@ -198,11 +280,11 @@ public final class ModelPreparer {
                     var selectedMesh = new IndexedMesh(original.vertices(), original.colors(), selected.toIntArray());
                     batches.add(new RenderBatch(selectedMesh, texture, category, mode, doubleSided));
                 }
-                if (binding != null && binding.lights() != null) {
+                if (hasLights) {
                     var lightTextures = new EnumMap<ModelLightLayer, TexturePool.Entry>(ModelLightLayer.class);
                     for (var layer : List.of(ModelLightLayer.OFF, ModelLightLayer.HEAD, ModelLightLayer.TAIL)) {
                         var asset = binding.lights().texture(layer);
-                        if (asset != null) lightTextures.put(layer, textures.load(asset));
+                        if (asset != null) lightTextures.put(layer, loadTexture(asset, textures, recorder));
                     }
                     var combined = textures.mergeLights(lightTextures.get(ModelLightLayer.HEAD), lightTextures.get(ModelLightLayer.TAIL));
                     if (combined != null) lightTextures.put(ModelLightLayer.BOTH, combined);
@@ -211,16 +293,25 @@ public final class ModelPreparer {
                     for (var lightEntry : lightTextures.entrySet()) {
                         var layer = lightEntry.getKey();
                         var lightTexture = lightEntry.getValue();
-                        var selected = new IntArrayList();
+                        boolean emissive = layer.emissive();
+                        var lightAlpha = textures.alpha(lightTexture);
+                        var lightBacking = emissive && mixedBacking != null && !mixedBacking.isEmpty()
+                                ? textures.lightBacking(baseTexture, lightTexture) : null;
+                        var opaqueLights = new IntArrayList();
+                        var otherLights = new IntArrayList();
                         for (int i = 0; i < indices.length; i += 3) {
-                            if (lightTexture.alpha().classify(original.vertices(), original.colors(),
+                            if (lightAlpha.classify(original.vertices(), original.colors(),
                                     indices[i], indices[i + 1], indices[i + 2], true, MaterialRenderMode.TRANSLUCENT) != null) {
+                                boolean onOpaque = emissive && (opaqueBacking.get(i / 3)
+                                        || lightBacking != null && mixedBacking.get(i / 3)
+                                        && lightBacking.lightHasOpaqueBacking(vertices, indices[i], indices[i + 1], indices[i + 2]));
+                                var selected = onOpaque ? opaqueLights : otherLights;
                                 selected.add(indices[i]); selected.add(indices[i + 1]); selected.add(indices[i + 2]);
                             }
                         }
-                        if (selected.isEmpty()) continue;
+                        if (opaqueLights.isEmpty() && otherLights.isEmpty()) continue;
                         int[] colors = original.colors();
-                        if (layer.emissive()) {
+                        if (emissive) {
                             if (emissiveColors == null) {
                                 emissiveColors = colors.clone();
                                 for (int i = 0; i < emissiveColors.length; i++) {
@@ -230,7 +321,9 @@ public final class ModelPreparer {
                             }
                             colors = emissiveColors;
                         }
-                        int[] lightIndices = selected.toIntArray();
+                        int opaqueLightCount = opaqueLights.size();
+                        opaqueLights.addAll(otherLights);
+                        int[] lightIndices = opaqueLights.toIntArray();
                         IndexedMesh lightMesh = null;
                         // Single/dual-light textures can differ while their static geometry and alpha are identical.
                         for (var candidate : lightMeshes) {
@@ -243,7 +336,7 @@ public final class ModelPreparer {
                             lightMesh = new IndexedMesh(original.vertices(), colors, lightIndices);
                             lightMeshes.add(lightMesh);
                         }
-                        batches.add(RenderBatch.light(lightMesh, lightTexture.id(), doubleSided, layer));
+                        batches.add(RenderBatch.light(lightMesh, lightTexture.id(), doubleSided, layer, opaqueLightCount));
                     }
                 }
             }

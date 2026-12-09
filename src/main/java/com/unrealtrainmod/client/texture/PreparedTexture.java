@@ -16,7 +16,7 @@ public record PreparedTexture(NativeImage image, PbrSource pbr, Source source) i
 
     public PreparedTexture(NativeImage image, PbrSource pbr) { this(image, pbr, null); }
 
-    static long bytes(NativeImage image) { return (long)image.getWidth() * image.getHeight() * Integer.BYTES; }
+    public static long bytes(NativeImage image) { return (long)image.getWidth() * image.getHeight() * Integer.BYTES; }
 
     @Override public void close() { if (image != null) image.close(); }
 }

@@ -8,6 +8,7 @@ import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.ModelUploads;
@@ -69,6 +70,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             this.vertexBytes = vertexBytes;
             this.indexBytes = indexBytes;
         }
+        long byteSize() { return (long)vertexBytes + indexBytes + light.byteSize(); }
         @Override public void close() {
             try { light.close(); }
             finally { buffer.close(); }
@@ -141,7 +143,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         List<Page> pages = List.of();
         Build pending;
         boolean dirty = true, failed;
-        long requested;
+        long requested, lastRequestedFrame, lastRequestedNanos;
         Group(Key key) {
             this.key = key;
             origin = new TrackVector((double)ChunkPos.getX(key.chunk()) * 16, 0,
@@ -151,11 +153,14 @@ final class TrackStaticBuffers implements AutoCloseable {
             dirty = true; failed = false;
             if (pending != null) { pending.close(); pending = null; }
         }
-        @Override public void close() {
-            changed();
+        void releasePages() {
             pages.forEach(Page::close);
             pages = List.of();
             for (var part : parts) part.ranges = List.of();
+        }
+        @Override public void close() {
+            changed();
+            releasePages();
             parts.clear();
         }
     }
@@ -363,11 +368,19 @@ final class TrackStaticBuffers implements AutoCloseable {
     private boolean iris;
     private boolean requestedBuilds;
     private long view;
+    private long frame, frameNanos;
+    private long lastIdleCheck = System.nanoTime(), lastIdleLog = lastIdleCheck;
+    private final long[] evictedPages = new long[2], evictedBytes = new long[2];
     private final IdentityHashMap<TrackStaticMesh, List<Part>> sources = new IdentityHashMap<>();
     private final LinkedHashMap<Key, Group> groups = new LinkedHashMap<>();
     private final List<Group> requestedGroups = new ArrayList<>();
 
     TrackStaticBuffers(boolean fullBright) { this.fullBright = fullBright; }
+
+    void beginFrame(long frame) {
+        this.frame = frame;
+        frameNanos = System.nanoTime();
+    }
 
     void beginView() {
         boolean backend = !fullBright && IrisCompat.active();
@@ -387,11 +400,14 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
         for (var part : sources.get(mesh)) {
             part.requested = view;
-            if (part.group.requested != view) {
-                part.group.requested = view;
-                requestedGroups.add(part.group);
+            var group = part.group;
+            if (group.requested != view) {
+                group.requested = view;
+                group.lastRequestedFrame = frame;
+                group.lastRequestedNanos = frameNanos;
+                requestedGroups.add(group);
             }
-            requestedBuilds |= part.group.dirty;
+            requestedBuilds |= group.dirty;
             for (var range : part.ranges) range.page().requested = view;
         }
     }
@@ -510,16 +526,46 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
     }
 
+    /** Main and shadow views share this clock; queued ranges are finished before the trim. */
+    void endFrame() {
+        if (frameNanos - lastIdleCheck < 1_000_000_000L) return;
+        lastIdleCheck = frameNanos;
+        double retention = ClientConfig.GPU_CACHE_RETENTION_SECONDS.get();
+        long idleBefore = frameNanos - (long)(retention * 1_000_000_000L);
+        boolean log = ClientConfig.LOG_TRACK_RENDER_STATS.getAsBoolean();
+        for (var group : groups.values()) {
+            var key = group.key;
+            if (key.structure() != TrackRenderStats.STRUCTURE_TRACK || key.source() != TrackRenderStats.RAIL_MODEL
+                    || group.pages.isEmpty() || group.pending != null || group.failed
+                    || group.lastRequestedFrame >= frame - 1 || group.lastRequestedNanos > idleBefore) continue;
+            int lod = key.domain() == TrackStaticMesh.PageDomain.REDUCED_TRACK ? 1 : 0;
+            if (log) {
+                evictedPages[lod] += group.pages.size();
+                for (var page : group.pages) evictedBytes[lod] += page.byteSize();
+            }
+            group.releasePages();
+            group.dirty = true;
+        }
+        if (frameNanos - lastIdleLog < 5_000_000_000L) return;
+        if (log && evictedPages[0] + evictedPages[1] != 0) {
+            org.slf4j.LoggerFactory.getLogger("UnrealTrainMod/Track").info(
+                    "Track idle pages: lod0EvictedPages={} lod0EvictedBytes={}B lod1EvictedPages={} lod1EvictedBytes={}B idleRetention={}s",
+                    evictedPages[0], evictedBytes[0], evictedPages[1], evictedBytes[1], retention);
+        }
+        lastIdleLog = frameNanos;
+        evictedPages[0] = evictedPages[1] = evictedBytes[0] = evictedBytes[1] = 0;
+    }
+
     void collectStats(TrackRenderStats stats) {
         if (stats == null) return;
         int count = 0;
         long bytes = 0;
         for (var group : groups.values()) {
             for (var page : group.pages) {
-                count++; bytes += page.vertexBytes + page.indexBytes + page.light.byteSize();
+                count++; bytes += page.byteSize();
             }
             if (group.pending != null) for (var page : group.pending.pages) {
-                count++; bytes += page.vertexBytes + page.indexBytes + page.light.byteSize();
+                count++; bytes += page.byteSize();
             }
         }
         stats.sharedPages(count, bytes);
@@ -531,5 +577,6 @@ final class TrackStaticBuffers implements AutoCloseable {
         sources.clear();
         requestedGroups.clear();
         requestedBuilds = false;
+        evictedPages[0] = evictedPages[1] = evictedBytes[0] = evictedBytes[1] = 0;
     }
 }

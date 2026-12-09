@@ -35,6 +35,9 @@ public final class IrisPrewarmer {
                 for (var selection : binding.rigidParts().values()) {
                     batches.addAll(selection.irisBatches());
                 }
+                for (var parts : binding.rigidLightingParts().values()) for (var part : parts) {
+                    batches.addAll(part.selection().irisBatches());
+                }
                 for (var parts : binding.parts().values()) for (var part : parts) {
                     batches.addAll(part.selection().irisBatches());
                 }

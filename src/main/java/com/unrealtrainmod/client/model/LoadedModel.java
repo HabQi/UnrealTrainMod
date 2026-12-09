@@ -34,6 +34,7 @@ public final class LoadedModel {
     private final IrVehicleDefinition ir;
     private final boolean rigidAvailable;
     private final boolean hasRenderScripts;
+    private final boolean e353Pantograph;
     private Reduction reduction;
     private boolean reductionAccepted;
 
@@ -43,14 +44,20 @@ public final class LoadedModel {
         this.ir = ir;
         hasRenderScripts = this.instances.stream().anyMatch(Instance::hasRenderScript);
         rigidAvailable = this.instances.stream().allMatch(instance -> !instance.hasRenderScript() || instance.scriptLod() != null);
+        e353Pantograph = this.instances.stream().anyMatch(instance -> {
+            var script = instance.scriptLod();
+            return script != null && script.hasPantograph();
+        });
         reduction = rigidAvailable ? Reduction.PENDING : Reduction.UNAVAILABLE;
     }
 
     public List<Instance> instances() { return instances; }
     public ModelBounds bounds() { return bounds; }
     public IrVehicleDefinition ir() { return ir; }
+    public boolean isIr() { return ir != IrVehicleDefinition.NONE; }
     public boolean rigidAvailable() { return rigidAvailable; }
     public boolean hasRenderScripts() { return hasRenderScripts; }
+    public boolean hasE353Pantograph() { return e353Pantograph; }
     public Reduction reduction() { return reduction; }
 
     public boolean requestScriptRigid() {
@@ -63,14 +70,19 @@ public final class LoadedModel {
         return ready;
     }
 
+    public boolean scriptRigidUnavailable() {
+        for (var instance : instances) {
+            var script = instance.scriptLod();
+            if (script != null && script.unavailable()) return true;
+        }
+        return false;
+    }
+
     public Reduction requestReduction() {
         if (reduction != Reduction.PENDING) return reduction;
         if (hasRenderScripts && !requestScriptRigid()) {
-            for (var instance : instances) {
-                var script = instance.scriptLod();
-                if (script != null && script.unavailable()) return reduction = Reduction.UNAVAILABLE;
-            }
-            return Reduction.PENDING;
+            if (scriptRigidUnavailable()) reduction = Reduction.UNAVAILABLE;
+            return reduction;
         }
         if (!reductionAccepted) {
             long original = 0, reduced = 0;
@@ -199,7 +211,8 @@ public final class LoadedModel {
             this.asset = asset.model();
             this.prepared = prepared;
             var profile = VehicleScriptSnapshot.Profile.forSource(asset);
-            scriptLod = profile == null ? null : new VehicleScriptLod(asset, this, profile, capture);
+            scriptLod = profile == null ? null : new VehicleScriptLod(asset, this, profile, capture,
+                    profile.appliesTo(VehiclePartRole.BODY) ? prepared.rollsigns().values() : List.of());
         }
         public List<ModelPart> parts() { return prepared.parts(); }
         public PartSelection visibleParts() { return prepared.visibleParts(); }
@@ -214,14 +227,20 @@ public final class LoadedModel {
         }
 
         VehicleLod lod(Instance instance) {
+            var script = instance.scriptLod();
+            if (script != null) return script.reduction(prepared.packageDigest());
             var role = instance.definition.role();
             var rollsigns = role == VehiclePartRole.BODY ? prepared.rollsigns().values() : List.<List<PreparedModel.RollsignFrame>>of();
-            var script = instance.scriptLod();
-            if (script != null) return script.reduction(prepared.packageDigest(), rollsigns);
             var selection = instance.rigidParts();
-            return lods.computeIfAbsent(new RigidKey(role, selection),
-                    ignored -> new VehicleLod(this, asset, prepared.packageDigest(), role.name(),
-                            List.of(VehicleLod.Group.rigid(this, selection)), tiles(), rollsigns, prepared.voxelLod()));
+            return lods.computeIfAbsent(new RigidKey(role, selection), ignored -> {
+                var lit = instance.rigidIrParts();
+                var groups = lit.isEmpty() ? List.of(VehicleLod.Group.rigid(this, selection, null))
+                        : lit.stream().map(part -> VehicleLod.Group.rigid(this, part.selection(), part.lighting())).toList();
+                var distant = instance.distantIrParts().stream().map(IrModelPart::selection)
+                        .filter(part -> !part.batches().isEmpty()).toList();
+                return new VehicleLod(this, asset, prepared.packageDigest(), role.name(), groups, tiles(), rollsigns,
+                        distant, prepared.voxelLod());
+            });
         }
 
         public void releaseLodGpu() {
@@ -249,6 +268,12 @@ public final class LoadedModel {
         }
         public PartSelection rigidParts() {
             return irBinding == null ? model.visibleParts() : irBinding.rigidParts().get(definition.role());
+        }
+        public List<IrModelPart> rigidIrParts() {
+            return irBinding == null ? List.of() : irBinding.rigidLightingParts().getOrDefault(definition.role(), List.of());
+        }
+        public List<IrModelPart> distantIrParts() {
+            return irBinding == null ? List.of() : irBinding.distantParts().getOrDefault(definition.role(), List.of());
         }
         public VehicleLod lod() { return model.lod(this); }
     }

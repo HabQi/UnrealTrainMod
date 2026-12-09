@@ -42,6 +42,7 @@ final class TrackPreparation {
 
     static final class Result implements AutoCloseable {
         final Map<Long, List<Mesh>> meshes = new LinkedHashMap<>();
+        final Map<Long, RailTrackMeshData> far = new LinkedHashMap<>();
         NativeTurnoutRenderState turnout;
         NativeCrossoverRenderState crossover;
         NativeDiamondRenderState diamond;
@@ -49,7 +50,12 @@ final class TrackPreparation {
         long bytes() {
             long bytes = 0;
             for (var group : meshes.values()) for (var mesh : group) bytes += mesh.bytes();
+            for (var data : far.values()) bytes += size(data);
             return bytes;
+        }
+        void nativeMeshes(long chunk, RailTrackMeshData full, RailTrackMeshData reduced) {
+            meshes.put(chunk, List.of(new Mesh(null, null, full)));
+            far.put(chunk, reduced);
         }
         @Override public void close() {
             if (turnout != null) turnout.close();
@@ -132,6 +138,7 @@ final class TrackPreparation {
             var turnout = entry.nativeState;
             var crossover = entry.crossoverState;
             var crossoverData = crossover == null ? Map.<Long, RailTrackMeshData>of() : crossover.meshes().chunkData();
+            var crossoverFar = crossover == null ? Map.<Long, RailTrackMeshData>of() : crossover.farMeshes().chunkData();
             var diamond = entry.diamondState;
             var doubleSlip = entry.doubleSlipState;
             boolean nativeFailed = entry.nativeFailed;
@@ -146,29 +153,40 @@ final class TrackPreparation {
                             if (doubleSlip == null) result.doubleSlip = new NativeDoubleSlipRenderState(
                                     NativeDoubleSlipLayout.build(data.geometry(), data.gauge()), model);
                             var state = doubleSlip == null ? result.doubleSlip : doubleSlip;
-                            if (doubleSlip == null) missing.addAll(state.fixed.keySet());
-                            for (long chunk : missing) result.meshes.put(chunk, List.of(new Mesh(null, null, state.fixedData(chunk))));
+                            if (doubleSlip == null) {
+                                missing.addAll(state.fixed.keySet());
+                                missing.addAll(state.fixedLod.keySet());
+                            }
+                            for (long chunk : missing) result.nativeMeshes(chunk, state.fixedData(chunk), state.buildLodData(chunk));
                         } else if (NativeTurnoutCatalog.isCrossover(data.modelId())) {
                             if (crossover == null) result.crossover = new NativeCrossoverRenderState(
                                     NativeCrossoverLayout.build(data.geometry(), data.gauge()), model, TrackStaticBuffers.WORLD);
                             var state = crossover == null ? result.crossover : crossover;
-                            missing.addAll(state.layout.chunks());
+                            var full = crossover == null ? state.meshes().chunkData() : crossoverData;
+                            var far = crossover == null ? state.farMeshes().chunkData() : crossoverFar;
+                            if (crossover == null) {
+                                missing.addAll(state.layout.chunks());
+                                missing.addAll(full.keySet());
+                                missing.addAll(far.keySet());
+                            }
                             for (long chunk : missing) {
-                                var dataMesh = crossover == null ? state.meshes().build(chunk) : crossoverData.get(chunk);
-                                if (dataMesh == null) dataMesh = new RailTrackMeshData(new com.unrealtrainmod.track.geometry.TrackVector(
+                                var empty = new RailTrackMeshData(new com.unrealtrainmod.track.geometry.TrackVector(
                                         ChunkPos.getX(chunk) * 16.0, Math.floor(state.layout.origin().y() / 16) * 16, ChunkPos.getZ(chunk) * 16.0),
                                         new TrackMeshData.Bounds(0, 0, 0, 0, 0, 0), List.of());
-                                result.meshes.put(chunk, List.of(new Mesh(null, null, dataMesh)));
+                                result.nativeMeshes(chunk, full.getOrDefault(chunk, empty), far.getOrDefault(chunk, empty));
                             }
                         } else if (NativeTurnoutCatalog.isDiamond(data.modelId())) {
                             if (diamond == null) result.diamond = new NativeDiamondRenderState(NativeDiamondLayout.build(data.geometry(), data.gauge()), model);
                             var state = diamond == null ? result.diamond : diamond;
-                            missing.addAll(state.layout.chunks());
-                            for (long chunk : missing) result.meshes.put(chunk, List.of(new Mesh(null, null, state.buildData(chunk))));
+                            if (diamond == null) {
+                                missing.addAll(state.layout.chunks());
+                                missing.addAll(state.railChunks());
+                            }
+                            for (long chunk : missing) result.nativeMeshes(chunk, state.buildData(chunk), state.buildLodData(chunk));
                         } else {
                             if (turnout == null) result.turnout = new NativeTurnoutRenderState(NativeTurnoutLayout.build(data.geometry(), data.gauge()), model);
                             var state = turnout == null ? result.turnout : turnout;
-                            for (long chunk : missing) result.meshes.put(chunk, List.of(new Mesh(null, null, state.buildData(chunk))));
+                            for (long chunk : missing) result.nativeMeshes(chunk, state.buildData(chunk), state.buildLodData(chunk));
                         }
                     } else if (data.definition().type() == com.unrealtrainmod.track.assembly.TrackAssemblyType.SIMPLE_TURNOUT) {
                         for (long chunk : missing) {
@@ -192,11 +210,10 @@ final class TrackPreparation {
         try {
             var result = entry.preparation.take();
             if (result.turnout != null) entry.nativeState = result.turnout;
-            if (result.crossover != null) { entry.crossoverState = result.crossover; entry.chunks.addAll(result.crossover.layout.chunks()); }
-            if (result.diamond != null) { entry.diamondState = result.diamond; entry.chunks.addAll(result.diamond.layout.chunks()); }
-            if (result.doubleSlip != null) {
-                entry.doubleSlipState = result.doubleSlip; entry.chunks.addAll(result.doubleSlip.fixed.keySet());
-            }
+            if (result.crossover != null) entry.crossoverState = result.crossover;
+            if (result.diamond != null) entry.diamondState = result.diamond;
+            if (result.doubleSlip != null) entry.doubleSlipState = result.doubleSlip;
+            if (result.crossover != null || result.diamond != null || result.doubleSlip != null) entry.chunks.addAll(result.far.keySet());
             boolean nativeLayout = entry.nativeState != null || entry.crossoverState != null || entry.diamondState != null
                     || entry.doubleSlipState != null;
             var domain = nativeLayout ? TrackStaticMesh.PageDomain.FIXED_TURNOUT : TrackStaticMesh.PageDomain.FIXED;
@@ -205,6 +222,13 @@ final class TrackPreparation {
                 entry.meshes.put(group.getKey(), meshes.stream().filter(mesh -> !(mesh instanceof TrackMorphMesh)).toList());
                 var moving = meshes.stream().filter(mesh -> mesh instanceof TrackMorphMesh).toList();
                 if (!moving.isEmpty()) entry.tongues.put(group.getKey(), moving);
+                var far = result.far.get(group.getKey());
+                if (far != null) {
+                    var mesh = new RailTrackGpuMesh(far, TrackStaticMesh.PageDomain.REDUCED_TURNOUT);
+                    entry.nativeLod.removeChunk(group.getKey());
+                    entry.nativeLod.fixed.put(group.getKey(), mesh);
+                    NativeTurnoutLoading.associate(mesh, entry.loading);
+                }
             }
         } catch (RuntimeException exception) {
             org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn("Cannot prepare assembly {}", entry.data.id(), exception);

@@ -19,21 +19,15 @@ public record TrackPartSnapshot(List<Part> parts) {
         private final Source source;
         private final boolean moving;
         private final Matrix4f transform;
-        private final Long owner;
         private record Interpolation(Vector3f position, Vector3f scale, Quaternionf rotation) {}
         private Interpolation interpolation;
 
         public Part(Source source, Matrix4f matrix) { this(source, matrix, false); }
 
         public Part(Source source, Matrix4f matrix, boolean moving) {
-            this(source, matrix, moving, null);
-        }
-
-        Part(Source source, Matrix4f matrix, boolean moving, Long owner) {
             this.moving = moving;
             if (!matrix.isFinite()) throw new IllegalArgumentException("Non-finite track part transform");
             this.source = source;
-            this.owner = owner;
             transform = new Matrix4f(matrix);
         }
 
@@ -54,7 +48,7 @@ public record TrackPartSnapshot(List<Part> parts) {
         public boolean moving() { return moving; }
         public Matrix4f transform() { return transform; }
         long chunk(double anchorX, double anchorZ, Matrix4f pose) {
-            return owner != null ? owner : ChunkPos.asLong((int)Math.floor((anchorX + pose.m30()) / 16),
+            return ChunkPos.asLong((int)Math.floor((anchorX + pose.m30()) / 16),
                     (int)Math.floor((anchorZ + pose.m32()) / 16));
         }
     }

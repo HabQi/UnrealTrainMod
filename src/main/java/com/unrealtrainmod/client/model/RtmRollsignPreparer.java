@@ -26,19 +26,20 @@ final class RtmRollsignPreparer {
 
     static List<PreparedModel.RollsignFrame> prepare(RtmRollsign sign, TexturePool textures) throws IOException {
         var texture = textures.load(sign.texture());
+        var alpha = textures.alpha(texture);
         var lit = new ArrayList<RtmRollsign.Quad>();
         var emissive = new ArrayList<RtmRollsign.Quad>();
         for (var quad : sign.quads()) (quad.fullBright() ? emissive : lit).add(quad);
         int rows = sign.names().size();
         var frames = new ArrayList<PreparedModel.RollsignFrame>(rows);
         for (int index = 0; index < rows; index++) {
-            frames.add(new PreparedModel.RollsignFrame(bake(lit, texture, index, rows),
-                    bake(emissive, texture, index, rows)));
+            frames.add(new PreparedModel.RollsignFrame(bake(lit, texture, alpha, index, rows),
+                    bake(emissive, texture, alpha, index, rows)));
         }
         return List.copyOf(frames);
     }
 
-    private static PartSelection bake(List<RtmRollsign.Quad> quads, TexturePool.Entry texture,
+    private static PartSelection bake(List<RtmRollsign.Quad> quads, TexturePool.Entry texture, TextureAlpha alpha,
                                       int frame, int rows) throws IOException {
         if (quads.isEmpty()) return EMPTY;
         var vertices = new float[quads.size() * 4 * 8];
@@ -70,7 +71,7 @@ final class RtmRollsignPreparer {
             }
             for (int triangle = 0; triangle < TRIANGLES.length; triangle += 3) {
                 int a = first + TRIANGLES[triangle], b = first + TRIANGLES[triangle + 1], c = first + TRIANGLES[triangle + 2];
-                var category = texture.alpha().classify(vertices, colors, a, b, c, true, null);
+                var category = alpha.classify(vertices, colors, a, b, c, true, null);
                 if (category == null) continue;
                 var indices = groups.computeIfAbsent(category, ignored -> new IntArrayList());
                 indices.add(a);

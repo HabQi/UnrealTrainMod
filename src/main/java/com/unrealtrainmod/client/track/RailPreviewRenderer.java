@@ -11,6 +11,7 @@ import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
 import com.unrealtrainmod.client.renderer.preview.PreviewRenderer;
+import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.track.geometry.LinearGrade;
 import com.unrealtrainmod.track.geometry.StraightTrackGeometry;
@@ -35,11 +36,16 @@ public final class RailPreviewRenderer implements AutoCloseable {
     private boolean staticMesh;
     private ModelBounds bounds;
 
-    public void render(GuiGraphics graphics, int x, int y, int width, int height,
-                       ClientRailModelManager.Model selected, PreviewCamera camera) {
-        if (!prepare(selected)) return;
+    public static void requestTextures(ClientRailModelManager.Model selected) {
+        for (var batch : selected.batches()) MaterialTexture.ready(batch.texture());
+    }
+
+    public boolean render(GuiGraphics graphics, int x, int y, int width, int height,
+                          ClientRailModelManager.Model selected, PreviewCamera camera) {
+        if (!prepare(selected)) return false;
         try (var shaders = IrisCompat.previewShaders()) {
             renderer.render(graphics, x, y, width, height, bounds, camera, this::draw);
+            return true;
         }
     }
 

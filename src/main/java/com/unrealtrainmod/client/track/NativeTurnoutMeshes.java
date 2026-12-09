@@ -24,7 +24,12 @@ import org.joml.Vector3f;
 /** Rigid source expansion occurs once for static pages, never by sampling a path per vertex. */
 final class NativeTurnoutMeshes {
     private NativeTurnoutMeshes() {}
-    record PreparedPart(NativeTurnoutLayout.Part part, List<Source> sources) {}
+    record PreparedPart(NativeTurnoutLayout.Part part, List<Source> sources) {
+        void appendPose(NativeTurnoutLayout layout, float movement, List<TrackPartSnapshot.Part> output) {
+            var transform = part.transform(layout.origin(), layout.scale(), movement);
+            for (var source : sources) output.add(new TrackPartSnapshot.Part(source, transform, true));
+        }
+    }
 
     static Map<NativeTurnoutLayout.Part, List<Source>> prepare(NativeTurnoutLayout layout, Map<String, List<Source>> originals) {
         var result = new LinkedHashMap<NativeTurnoutLayout.Part, List<Source>>();
@@ -108,21 +113,6 @@ final class NativeTurnoutMeshes {
             values.add(position.x); values.add(position.y); values.add(position.z);
             values.add(data[v+3]); values.add(data[v+4]); values.add(normal.x); values.add(normal.y); values.add(normal.z);
         });
-    }
-
-    static List<PreparedPart> movingParts(NativeTurnoutLayout layout, Map<NativeTurnoutLayout.Part, List<Source>> sources) {
-        var result = new ArrayList<PreparedPart>();
-        for (var part : layout.parts()) if (part.moving()) result.add(new PreparedPart(part, sources.get(part)));
-        return List.copyOf(result);
-    }
-
-    static TrackPartSnapshot moving(NativeTurnoutLayout layout, List<PreparedPart> parts, float movement) {
-        var result = new ArrayList<TrackPartSnapshot.Part>();
-        for (var part : parts) {
-            var matrix = part.part().transform(layout.origin(), layout.scale(), movement);
-            for (var source : part.sources()) result.add(new TrackPartSnapshot.Part(source, matrix, true));
-        }
-        return new TrackPartSnapshot(result);
     }
 
     static long chunk(TrackVector position) {

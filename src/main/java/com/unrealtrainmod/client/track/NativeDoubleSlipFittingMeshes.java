@@ -65,10 +65,7 @@ final class NativeDoubleSlipFittingMeshes {
         var result = new ArrayList<Source>();
         for (var fitting : layout.fittings().parts()) {
             if (!fitting.guard()) continue;
-            var part = fitting.part();
-            var transform = fitting.transform(layout.origin(),layout.scale());
-            for (var source : sources(originals,part.name()))
-                append(result,source,trim(transform(NativeDiamondRenderState.mesh(part,source),transform),fixed));
+            appendGuard(result, layout, fitting, sources(originals, fitting.part().name()), fixed);
         }
         var controls = NativeDoubleSlipGuardClearance.resolve(layout,originals,result);
         for (var fitting : layout.fittings().parts()) {
@@ -82,11 +79,22 @@ final class NativeDoubleSlipFittingMeshes {
     static List<Source> lod(NativeDoubleSlipLayout layout, List<Source> full, Map<String,List<Source>> alternatives) {
         var reduced = new ArrayList<Source>();
         for (var source : full) if (!alternatives.containsKey(source.part())) reduced.add(source);
+        var fixed = NativeDoubleSlipFittings.railheads(layout.fixed(), layout.scale()).stream()
+                .map(clearance -> Cut.of(clearance, layout.origin())).toList();
         for (var fitting : layout.fittings().parts()) {
             var sources = alternatives.get(fitting.part().name());
-            if (!fitting.guard() && sources != null) appendFitting(reduced, layout, fitting, sources);
+            if (sources == null) continue;
+            if (fitting.guard()) appendGuard(reduced, layout, fitting, sources, fixed);
+            else appendFitting(reduced, layout, fitting, sources);
         }
         return List.copyOf(reduced);
+    }
+
+    private static void appendGuard(List<Source> output, NativeDoubleSlipLayout layout,
+                                    NativeDoubleSlipFittings.Placement fitting, List<Source> sources, List<Cut> fixed) {
+        var pose = fitting.transform(layout.origin(), layout.scale());
+        for (var source : sources)
+            append(output, source, trim(transform(NativeDiamondRenderState.mesh(fitting.part(), source), pose), fixed));
     }
 
     private static void appendFitting(List<Source> output, NativeDoubleSlipLayout layout,

@@ -254,6 +254,10 @@ public final class TrainDriverManager {
                         || action == TrainControlInputPayload.Action.TAIL_LIGHT_ON;
                 ((TrainEntity) session.player.getVehicle()).setLight(head, enabled);
             }
+            case PANTOGRAPH_RAISE, PANTOGRAPH_LOWER -> {
+                controlChange = false;
+                ((TrainEntity) session.player.getVehicle()).setPantographRaised(action == TrainControlInputPayload.Action.PANTOGRAPH_RAISE);
+            }
             case POWER_HANDLE_BEGIN, BRAKE_HANDLE_BEGIN -> {
                 controlChange = false;
                 var driver = action == TrainControlInputPayload.Action.POWER_HANDLE_BEGIN ? IrReadout.THROTTLE : IrReadout.TRAIN_BRAKE;

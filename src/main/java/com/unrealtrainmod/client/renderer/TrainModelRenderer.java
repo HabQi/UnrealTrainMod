@@ -38,24 +38,30 @@ public final class TrainModelRenderer {
         if (detail == Detail.REDUCED) {
             var reduction = model.requestReduction();
             if (reduction == Reduction.READY && reducedReady(model)) {
-                submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
+                submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
                 return;
             }
             boolean uploadFailed = reduction == Reduction.READY
-                    && model.instances().stream().anyMatch(instance -> instance.lod().result().uploadFailed());
-            if (!model.hasRenderScripts() && reduction != Reduction.UNAVAILABLE && !uploadFailed
-                    && !model.instances().stream().allMatch(instance -> instance.model().resident())) return;
+                    && model.instances().stream().anyMatch(instance -> instance.lod().result().uploadFailed()
+                    || instance.scriptLod() != null && instance.scriptLod().pantographNativeFailed());
+            if ((!model.hasRenderScripts() || model.hasE353Pantograph()) && reduction != Reduction.UNAVAILABLE && !uploadFailed
+                    && !sourceResident(model)) return;
             detail = Detail.RIGID;
         }
         if (detail == Detail.RIGID) {
             if (!model.hasRenderScripts()) {
-                if (ready(model)) submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.RIGID);
+                if (ready(model)) submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.RIGID);
                 else if (model.reduction() == Reduction.READY && reducedReady(model))
-                    submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
+                    submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
                 return;
             }
             if (model.requestScriptRigid() && scriptRigidNativeReady(model)) {
-                submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.RIGID);
+                submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.RIGID);
+                return;
+            }
+            if (model.hasE353Pantograph() && !sourceResident(model) && !scriptRigidNativeFailed(model)) {
+                if (model.reduction() == Reduction.READY && reducedReady(model))
+                    submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
                 return;
             }
         }
@@ -63,7 +69,7 @@ public final class TrainModelRenderer {
         else if (!forceFullDetail(entity) && model.reduction() == Reduction.READY
                 && model.instances().stream().allMatch(instance -> instance.lod().result().nativeResident())
                 && reducedReady(model)) {
-            submitRigid(WORLD, model, vehiclePose, entity, pose, light, Detail.REDUCED);
+            submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
         }
     }
 
@@ -78,9 +84,9 @@ public final class TrainModelRenderer {
         submit(WORLD, model, null, null, 0.0f, pose, light);
     }
 
-    /** GUI preview and thumbnail scene; uses its own queue so it never pollutes the world. */
+    /** Submits a ready model to the preview or thumbnail scene. */
     public static void submitPreview(ModelRenderQueue queue, LoadedModel model, PoseStack pose, int light) {
-        submit(queue, model, null, null, 0.0f, pose, light);
+        submitReady(queue, model, null, null, 0.0f, pose, light);
     }
 
     public static void submit(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
@@ -137,12 +143,13 @@ public final class TrainModelRenderer {
     }
 
     public static void submitRigid(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
-                                   TrainEntity entity, PoseStack pose, int light, Detail detail) {
+                                   TrainEntity entity, float partialTick, PoseStack pose, int light, Detail detail) {
         var stats = queue.statistics();
         long start = stats == null ? 0L : System.nanoTime();
         int previousLights = queue.lights();
         queue.lights(entity.lights());
         try {
+            IrModelRenderer.Frame irFrame = null;
             for (var instance : model.instances()) {
                 long poseStart = stats == null ? 0L : System.nanoTime();
                 pose.pushPose();
@@ -152,13 +159,25 @@ public final class TrainModelRenderer {
                     var reduced = detail == Detail.REDUCED ? instance.lod().result() : null;
                     var geometry = instance.model();
                     var scripted = instance.scriptLod();
+                    var rigidIrParts = instance.rigidIrParts();
+                    boolean hasDistantIrParts = !instance.distantIrParts().isEmpty();
+                    if (irFrame == null && (!rigidIrParts.isEmpty() || hasDistantIrParts)) {
+                        irFrame = IrModelRenderer.sampleDistant(model, entity, vehiclePose, partialTick);
+                    }
                     if (reduced != null) {
-                        reduced.submit(queue, pose, light);
+                        reduced.submit(queue, pose, light, irFrame);
                         submitRollsign(queue, instance, reduced.originalGeometry(queue, geometry), entity, pose, light);
                     } else {
-                        if (scripted == null) queue.submitGeometry(geometry, instance.rigidParts(), pose, light);
-                        else scripted.submit(queue, pose, light);
-                        submitRollsign(queue, instance, geometry, entity, pose, light);
+                        if (scripted != null) scripted.submit(queue, pose, light);
+                        else if (rigidIrParts.isEmpty()) queue.submitGeometry(geometry, instance.rigidParts(), pose, light);
+                        else IrModelRenderer.submitLod1(queue, instance, rigidIrParts, irFrame, pose.last(), light);
+                        submitRollsign(queue, instance, scripted == null ? geometry : scripted.rollsignGeometry(queue), entity, pose, light);
+                    }
+                    if (hasDistantIrParts) {
+                        IrModelRenderer.submitDistant(queue, instance, irFrame, pose, light, reduced);
+                    }
+                    if (scripted != null && scripted.hasPantograph()) {
+                        scripted.submitPantograph(queue, pose, light, entity.pantographStep(partialTick));
                     }
                 } finally {
                     pose.popPose();
@@ -187,6 +206,8 @@ public final class TrainModelRenderer {
         boolean ready = true;
         for (var instance : model.instances()) {
             ready &= instance.lod().result().nativeReady();
+            var script = instance.scriptLod();
+            if (script != null) ready &= script.pantographNativeReady();
         }
         return ready;
     }
@@ -194,12 +215,26 @@ public final class TrainModelRenderer {
     private static boolean scriptRigidNativeReady(LoadedModel model) {
         boolean ready = true;
         for (var instance : model.instances()) {
-            ready &= instance.model().texturesReady();
-            ready &= instance.model().nativeReady();
             var script = instance.scriptLod();
+            if (script == null || !script.usesE353Ranges()) {
+                ready &= instance.model().texturesReady();
+                ready &= instance.model().nativeReady();
+            }
             if (script != null) ready &= script.nativeReady();
         }
         return ready;
+    }
+
+    private static boolean sourceResident(LoadedModel model) {
+        return model.instances().stream().allMatch(instance -> instance.model().resident());
+    }
+
+    private static boolean scriptRigidNativeFailed(LoadedModel model) {
+        for (var instance : model.instances()) {
+            var script = instance.scriptLod();
+            if (script != null && script.nativeFailed()) return true;
+        }
+        return false;
     }
 
     public static boolean ready(LoadedModel model) {

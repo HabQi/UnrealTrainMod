@@ -93,12 +93,12 @@ final class NativeCrossoverMeshes implements AutoCloseable {
     private final Key key;
     private final Shared shared;
     private final Map<String,List<Source>> sources = new LinkedHashMap<>();
-    private final Map<String,List<Source>> originals;
     private final Map<Long,RailTrackMeshData> chunks = new LinkedHashMap<>();
-    private Map<Long,RailTrackMeshData> lodChunks;
     private boolean closed;
     NativeCrossoverMeshes(NativeCrossoverLayout layout, ClientRailModelManager.Model model) {
-        originals = NativeTurnoutModels.sources(model.parts());
+        this(layout, NativeTurnoutModels.sources(model.parts()));
+    }
+    NativeCrossoverMeshes(NativeCrossoverLayout layout, Map<String,List<Source>> originals) {
         var names = new HashSet<String>();
         layout.sleepers().forEach(part -> names.add(part.name())); layout.fixedParts().forEach(part -> names.add(part.name()));
         names.addAll(List.of("railL","railR","L1","R1"));
@@ -177,38 +177,6 @@ final class NativeCrossoverMeshes implements AutoCloseable {
     /** World models need chunk ownership; whole-model icons do not. */
     void prepareChunks() {
         chunks.putAll(partition(shared.geometry.fixed(), "ChunkClipping"));
-    }
-
-    RailTrackMeshData buildLodData(long chunk, Map<String,List<Source>> alternatives) {
-        if (lodChunks == null) {
-            var groups = new LinkedHashMap<>(shared.geometry.fixed());
-            var position = new Vector3f(); var normal = new Vector3f();
-            var sleepers = new RailMeshAccumulator(layout.origin());
-            for (var sleeper : shared.sleepers) {
-                var center = sleeper.center(); double scale = layout.scale();
-                var transform = new Matrix4f().translation((float)center.x(),(float)center.y(),(float)center.z())
-                        .rotateY((float)sleeper.yaw()).translate(0,0,(float)(-.25*scale)).scale((float)scale);
-                for (var source : alternatives.getOrDefault(sleeper.name(), originals.get(sleeper.name()))) {
-                    NativeTurnoutMeshes.append(sleepers, source, source.mesh(), transform, position, normal);
-                }
-            }
-            groups.put("sleepers", NativeTurnoutMeshes.concatenate(sleepers.finish().batches().stream().map(RailTrackMeshData.Batch::mesh).toList()));
-            var replacements = new LinkedHashMap<String,RailMeshAccumulator>();
-            var zero = new TrackVector(0,0,0);
-            for (var part : layout.fixedParts()) {
-                var sources = alternatives.get(part.name());
-                if (sources == null) continue;
-                var output = replacements.computeIfAbsent(part.name(), ignored -> new RailMeshAccumulator(layout.origin()));
-                var transform = part.transform(zero,layout.scale());
-                for (var source : sources) {
-                    NativeTurnoutMeshes.append(output, source, NativeDiamondRenderState.mesh(part,source), transform, position, normal);
-                }
-            }
-            replacements.forEach((name, output) -> groups.put(name, NativeTurnoutMeshes.concatenate(
-                    output.finish().batches().stream().map(RailTrackMeshData.Batch::mesh).toList())));
-            lodChunks = partition(groups, "LodChunkClipping");
-        }
-        return lodChunks.getOrDefault(chunk, new RailTrackMeshData(chunkOrigin(chunk), new TrackMeshData.Bounds(0,0,0,0,0,0), List.of()));
     }
 
     private Map<Long,RailTrackMeshData> partition(Map<String,IndexedMesh> groups, String label) {

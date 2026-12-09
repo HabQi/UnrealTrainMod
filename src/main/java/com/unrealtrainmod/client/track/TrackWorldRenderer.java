@@ -96,13 +96,16 @@ public final class TrackWorldRenderer {
 
     public static void beginFrame() {
         frame++;
+        TrackStaticBuffers.WORLD.beginFrame(frame);
         NativeTurnoutLoading.beginFrame(frame);
         frameBudget = new BuildBudget(null);
         frameUploads = UPLOADS_PER_FRAME;
         frameTime = Double.NaN;
     }
 
-    private record NativeDynamic(NativeTurnoutRenderState state, Set<Long> chunks) {}
+    public static void endFrame() { TrackStaticBuffers.WORLD.endFrame(); }
+
+    private record NativeDynamic(NativeTurnoutRenderState state, TrackPartSnapshot snapshot, Set<Long> chunks) {}
     private TrackWorldRenderer() {}
 
     public static void render(RenderLevelStageEvent event) {
@@ -213,10 +216,9 @@ public final class TrackWorldRenderer {
                 boolean nativeLayout = entry.nativeState != null || entry.crossoverState != null || entry.diamondState != null
                         || entry.doubleSlipState != null;
                 boolean preferLod = nativeLayout && lod.requestDetail(entry.broadBounds().distanceToSqr(lodCamera));
-                if (preferLod && model != null && !shadow) lod.request(entry, model, chunks, natives);
                 boolean lodReady = false;
                 if (nativeLayout && (preferLod || lod.active)) {
-                    lodReady = stage(lod.fixed, chunks, level, stats) && lod.covers(chunks);
+                    lodReady = stage(lod.fixed, chunks, level, stats);
                     for (var nativeState : natives) lodReady &= nativeState.lodReady(iris, stats);
                 }
                 boolean keepFull = entry.visibilityFrame == frame ? !lod.active : !preferLod || !lodReady;
@@ -248,8 +250,9 @@ public final class TrackWorldRenderer {
                 }
                 for (var nativeState : natives) {
                     nativeState.detail(lod.active);
-                    if (!prepareNativeEndpoint(nativeState, entry.chunks, event, level, queue, budget, shadow, stats))
-                        nativeDynamic.add(new NativeDynamic(nativeState, entry.chunks));
+                    prepareNativeEndpoint(nativeState, entry.chunks, event, level, queue, shadow, stats);
+                    var snapshot = nativeState.drawSnapshot();
+                    if (snapshot != null) nativeDynamic.add(new NativeDynamic(nativeState, snapshot, entry.chunks));
                 }
                 for (long chunk : chunks) {
                     if (stats != null) stats.chunk();
@@ -270,7 +273,7 @@ public final class TrackWorldRenderer {
                 if (entry.nativeFailed && stats != null) stats.nativeFallback("layout_or_resource");
             }
             if (iris) {
-                for (var entry : nativeDynamic) uploads = entry.state.parts.drawIris(entry.state.snapshot, null, 1,
+                for (var entry : nativeDynamic) uploads = entry.state.parts.drawIris(entry.snapshot, null, 1,
                         entry.chunks, event, level, queue, uploads, stats, budget, shadow);
                 for (var entry : dynamic) uploads = entry.parts.drawIris(entry.currentSnapshot, entry.previousSnapshot,
                         entry.snapshotFraction(time), entry.chunks, event, level, queue, uploads, stats, budget, shadow);
@@ -281,7 +284,7 @@ public final class TrackWorldRenderer {
             if (iris) irisScope.beginTrackBatch();
             queue.draw(state, event.getProjectionMatrix(), stats);
             if (!iris) {
-                for (var entry : nativeDynamic) uploads = entry.state.parts.draw(state, entry.state.snapshot, null, 1,
+                for (var entry : nativeDynamic) uploads = entry.state.parts.draw(state, entry.snapshot, null, 1,
                         entry.chunks, event, level, uploads, stats);
                 for (var entry : dynamic) uploads = entry.parts.draw(state, entry.currentSnapshot, entry.previousSnapshot,
                         entry.snapshotFraction(time), entry.chunks, event, level, uploads, stats);
@@ -386,10 +389,10 @@ public final class TrackWorldRenderer {
         return turnout.meshes.keySet().containsAll(chunks);
     }
 
-    private static boolean prepareNativeEndpoint(NativeTurnoutRenderState nativeState, Set<Long> chunks,
-                                                  RenderLevelStageEvent event, ClientLevel level, TrackDrawQueue queue,
-                                                  BuildBudget budget, boolean shadow, TrackRenderStats stats) {
-        if (!nativeState.prepareEndpoint(frame, chunks, level, budget, shadow, stats)) return false;
+    private static void prepareNativeEndpoint(NativeTurnoutRenderState nativeState, Set<Long> chunks,
+                                              RenderLevelStageEvent event, ClientLevel level, TrackDrawQueue queue,
+                                              boolean shadow, TrackRenderStats stats) {
+        if (!nativeState.prepareEndpoint(frame, chunks, level, shadow, stats)) return;
         var camera = event.getCamera().getPosition();
         for (var entry : nativeState.endpointMeshes().entrySet()) {
             long chunk = entry.getKey();
@@ -403,7 +406,6 @@ public final class TrackWorldRenderer {
             queue.addStatic(mesh, view, TrackRenderStats.STRUCTURE_ASSEMBLY);
             if (stats != null) stats.visible();
         }
-        return true;
     }
 
     private static int drawOrdinary(ClientTrackCache.Entry entry, RenderLevelStageEvent event, ClientLevel level,

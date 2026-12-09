@@ -9,21 +9,20 @@ import org.slf4j.LoggerFactory;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.unrealtrainmod.client.RenderCategory;
-import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.renderer.RenderBatch;
 import com.unrealtrainmod.client.texture.PbrSource;
 import com.unrealtrainmod.client.texture.PreparedTexture;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
 
-/** Reload-wide, unscaled small textures. Alpha classification always happens before atlas planning. */
+/** Reload-wide atlas assembled from classified texture usages. */
 final class TextureAtlas {
     private static final Logger LOGGER = LoggerFactory.getLogger(TextureAtlas.class);
     private static final int MAX_IMAGE_SIZE = 512, MAX_PAGE_SIZE = 2048;
@@ -43,14 +42,18 @@ final class TextureAtlas {
         float sourceV(float v) { return (float)((v * pageHeight - y) / height / uvScale + offsetV); }
     }
 
-    private record Tile(ResourceLocation texture, NativeImage image, UvBounds uniformUvs) {}
+    private record Tile(ResourceLocation texture, int width, int height, UvBounds uniformUvs) {}
     private record Placement(Tile tile, int x, int y) {}
     private record SourceTile(PreparedTexture.Source source, int x, int y) {}
+    record Usage(boolean eligible, UvBounds uniformUvs) {
+        static final Usage EXCLUDED = new Usage(false, null);
+        static final Usage UNIT = new Usage(true, null);
+    }
 
     /** One affine UV transform per shared image preserves triangle UV directions across every source. */
-    private static final class UvBounds {
-        private double minU = Double.POSITIVE_INFINITY, minV = Double.POSITIVE_INFINITY;
-        private double maxU = Double.NEGATIVE_INFINITY, maxV = Double.NEGATIVE_INFINITY;
+    static final class UvBounds {
+        double minU = Double.POSITIVE_INFINITY, minV = Double.POSITIVE_INFINITY;
+        double maxU = Double.NEGATIVE_INFINITY, maxV = Double.NEGATIVE_INFINITY;
 
         void include(RenderBatch batch) {
             int[] indices = batch.mesh().indices();
@@ -63,42 +66,58 @@ final class TextureAtlas {
             }
         }
 
+        void include(UvBounds other) {
+            minU = Math.min(minU, other.minU); maxU = Math.max(maxU, other.maxU);
+            minV = Math.min(minV, other.minV); maxV = Math.max(maxV, other.maxV);
+        }
+
         boolean unit() { return minU >= 0 && maxU <= 1 && minV >= 0 && maxV <= 1; }
         double scale() { return 1 / Math.max(1, Math.max(maxU - minU, maxV - minV)); }
     }
 
-    private TextureAtlas() {}
+    private final Map<ResourceLocation, TexturePool.Entry> candidates = new HashMap<>();
+    private final Map<ResourceLocation, UvBounds> uniformUvs = new HashMap<>();
+    private final HashSet<ResourceLocation> excluded = new HashSet<>();
 
-    static Map<ResourceLocation, Region> build(Collection<List<ModelPart>> sources, TexturePool textures) {
-        var candidates = new HashMap<ResourceLocation, NativeImage>();
-        var uniformUvs = new HashMap<ResourceLocation, UvBounds>();
-        var excluded = new HashSet<ResourceLocation>();
-        for (var parts : sources) for (var part : parts) for (var batch : part.batches()) {
+    static Map<ResourceLocation, Usage> summarize(List<ModelPart> parts, TexturePool textures) {
+        var usages = new LinkedHashMap<ResourceLocation, Usage>();
+        for (var part : parts) for (var batch : part.batches()) {
             var id = batch.texture();
-            if (id.equals(TextureLoader.WHITE) || excluded.contains(id)) continue;
-            var image = textures.image(id);
-            boolean eligible = batch.category() == RenderCategory.CUTOUT && image.getWidth() <= MAX_IMAGE_SIZE
-                    && image.getHeight() <= MAX_IMAGE_SIZE;
-            if (eligible) {
-                if (textures.canNormalizeUvs(id)) {
-                    uniformUvs.computeIfAbsent(id, ignored -> new UvBounds()).include(batch);
-                } else eligible = unitUvs(batch);
-            }
-            if (!eligible) {
-                candidates.remove(id);
-                uniformUvs.remove(id);
-                excluded.add(id);
+            if (id.equals(TextureLoader.WHITE) || usages.get(id) == Usage.EXCLUDED) continue;
+            var entry = textures.entry(id);
+            if (batch.category() != RenderCategory.CUTOUT || entry.width() > MAX_IMAGE_SIZE || entry.height() > MAX_IMAGE_SIZE) {
+                usages.put(id, Usage.EXCLUDED);
+            } else if (entry.uniform()) {
+                usages.computeIfAbsent(id, ignored -> new Usage(true, new UvBounds())).uniformUvs.include(batch);
             } else {
-                candidates.putIfAbsent(id, image);
+                usages.put(id, unitUvs(batch) ? Usage.UNIT : Usage.EXCLUDED);
             }
         }
+        return usages;
+    }
+
+    void include(TexturePool.Entry entry, Usage usage) {
+        var id = entry.id();
+        if (excluded.contains(id)) return;
+        if (!usage.eligible) {
+            candidates.remove(id);
+            uniformUvs.remove(id);
+            excluded.add(id);
+        } else {
+            candidates.putIfAbsent(id, entry);
+            if (usage.uniformUvs != null) {
+                uniformUvs.computeIfAbsent(id, ignored -> new UvBounds()).include(usage.uniformUvs);
+            }
+        }
+    }
+
+    Map<ResourceLocation, Region> build(TexturePool textures, int maxTextureSize) {
         var tiles = new ArrayList<Tile>();
-        candidates.forEach((id, image) -> tiles.add(new Tile(id, image, uniformUvs.get(id))));
-        tiles.sort(Comparator.<Tile>comparingInt(tile -> -tile.image().getHeight())
-                .thenComparingInt(tile -> -tile.image().getWidth()).thenComparing(tile -> tile.texture().toString()));
+        candidates.forEach((id, entry) -> tiles.add(new Tile(id, entry.width(), entry.height(), uniformUvs.get(id))));
+        tiles.sort(Comparator.<Tile>comparingInt(tile -> -tile.height())
+                .thenComparingInt(tile -> -tile.width()).thenComparing(tile -> tile.texture().toString()));
         var regions = new HashMap<ResourceLocation, Region>();
-        int configured = ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
-        int maximum = configured == 0 ? MAX_PAGE_SIZE : Math.min(MAX_PAGE_SIZE, configured);
+        int maximum = maxTextureSize == 0 ? MAX_PAGE_SIZE : Math.min(MAX_PAGE_SIZE, maxTextureSize);
         var page = new Page(maximum);
         int pages = 0;
         for (var tile : tiles) {
@@ -166,7 +185,7 @@ final class TextureAtlas {
         Page(int maximum) { this.maximum = maximum; }
 
         private boolean add(Tile tile) {
-            int tileWidth = tile.image().getWidth() + 2, tileHeight = tile.image().getHeight() + 2;
+            int tileWidth = tile.width() + 2, tileHeight = tile.height() + 2;
             if (tileWidth > maximum || tileHeight > maximum) return false;
             if (x + tileWidth > maximum) {
                 x = 0;
@@ -184,19 +203,28 @@ final class TextureAtlas {
 
         private boolean emit(TexturePool textures, Map<ResourceLocation, Region> regions) {
             if (placements.size() < 2) return false;
-            var atlas = new NativeImage(width, height, true);
+            var atlas = textures.warmAtlas(width, height);
             boolean transferred = false;
             try {
                 var sourceTiles = new ArrayList<SourceTile>(placements.size());
                 var auxiliary = new ArrayList<PbrSource.Tile>();
                 for (var placement : placements) {
                     var tile = placement.tile();
-                    copyTile(atlas, tile.image(), placement.x(), placement.y());
                     sourceTiles.add(new SourceTile(textures.source(tile.texture()), placement.x(), placement.y()));
                     var source = textures.pbr(tile.texture());
                     if (source != null) auxiliary.add(new PbrSource.Tile(source, placement.x() + 1, placement.y() + 1));
                 }
-                // Capture page dimensions and recipes only, so the original tile pixels can be freed.
+                if (atlas != null) {
+                    try {
+                        for (var placement : placements) try (var pixels = textures.pixels(placement.tile().texture())) {
+                            copyTile(atlas, pixels.image(), placement.x(), placement.y());
+                        }
+                    } catch (IOException exception) {
+                        LOGGER.warn("Cannot warm vehicle texture atlas; it will be loaded on demand", exception);
+                        textures.discardAtlas(atlas);
+                        atlas = null;
+                    }
+                }
                 int pageWidth = width, pageHeight = height;
                 var tiles = List.copyOf(sourceTiles);
                 var id = textures.addAtlas(atlas, auxiliary.isEmpty() ? null : new PbrSource.Atlas(width, height, auxiliary),
@@ -207,14 +235,14 @@ final class TextureAtlas {
                     var uvs = tile.uniformUvs();
                     boolean normalize = uvs != null && !uvs.unit();
                     regions.put(tile.texture(), new Region(id, placement.x() + 1, placement.y() + 1,
-                            tile.image().getWidth(), tile.image().getHeight(), width, height,
+                            tile.width(), tile.height(), width, height,
                             normalize ? uvs.minU : 0, normalize ? uvs.minV : 0, normalize ? uvs.scale() : 1));
                 }
                 LOGGER.info("Vehicle texture atlas {}: {}x{}, {} source images, {} RGBA bytes",
                         id, width, height, placements.size(), (long)width * height * Integer.BYTES);
                 return true;
             } finally {
-                if (!transferred) atlas.close();
+                if (!transferred && atlas != null) textures.discardAtlas(atlas);
             }
         }
     }

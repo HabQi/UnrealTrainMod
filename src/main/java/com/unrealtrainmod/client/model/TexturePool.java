@@ -27,31 +27,42 @@ import java.util.Map;
 import java.util.Set;
 import net.minecraft.resources.ResourceLocation;
 
-/** Reload-local pixel sharing. Only canonical images are owned and transferred for upload. */
+/** Metadata survives the reload; decoded pixels and alpha tables have bounded working caches. */
 final class TexturePool implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(TexturePool.class);
-    record Entry(ResourceLocation id, NativeImage image, TextureAlpha alpha, PbrSource pbr) {}
+    private static final long WORKING_BYTES = 64L << 20;
+    record Entry(ResourceLocation id, int width, int height, int alphaMask, int opaqueColor,
+                 boolean uniform, PbrSource pbr) {}
     private record PixelKey(int width, int height, long hash) {}
+    private record PixelInfo(long hash, int alphaMask, int opaqueColor, boolean uniform) {}
     private record LightPair(ResourceLocation head, ResourceLocation tail) {}
-    private record MergedLightPixels(NativeImage image, int constantMask) {}
+    private record AlphaKey(Entry texture, Entry backing) {
+        long tableBytes() { return TextureAlpha.tableBytes(texture.width(), texture.height(), backing != null); }
+    }
 
     private final Map<PackageAsset, Entry> assets = new HashMap<>();
-    private final Map<PixelKey, List<Entry>> pixels = new HashMap<>();
+    private final Map<PixelKey, List<Entry>> fingerprints = new HashMap<>();
     private final Map<LightPair, Entry> lightPairs = new HashMap<>();
+    private final Map<ResourceLocation, Entry> entries = new HashMap<>();
     private final Map<ResourceLocation, PreparedTexture> images = new LinkedHashMap<>();
-    private final Set<ResourceLocation> uniformTextures = new HashSet<>();
-    private final Map<ResourceLocation, Integer> lodColors = new HashMap<>();
+    private final Map<ResourceLocation, NativeImage> rgba = new LinkedHashMap<>();
+    private final LinkedHashMap<AlphaKey, TextureAlpha> alphas = new LinkedHashMap<>(16, .75f, true);
     private final PbrDiscovery pbr = new PbrDiscovery();
-    private final int maximumTextureSize = ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
+    private final int maximumTextureSize;
+    private final long warmLimit = (long)Math.min(32, ClientConfig.VEHICLE_TEXTURE_PIXELS_MIB.get()) << 20;
+    private long cachedRgbaBytes, liveRgbaBytes, peakRgbaBytes, alphaBytes, peakAlphaBytes, warmBytes;
     private int atlasPages;
     private final Set<ResourceLocation> flareTextures = new HashSet<>();
     private ResourceLocation defaultFlare;
 
-    boolean isFullyOpaque(PackageAsset asset) throws IOException { return load(asset).alpha().isFullyOpaque(); }
+    TexturePool(int maximumTextureSize) { this.maximumTextureSize = maximumTextureSize; }
 
     ResourceLocation missingBase() throws IOException {
         if (!images.containsKey(TextureLoader.MISSING)) {
-            images.put(TextureLoader.MISSING, new PreparedTexture(TextureLoader.readMissing(), null, TextureLoader::readMissing));
+            var image = acquire(TextureLoader.readMissing());
+            try {
+                register(TextureLoader.MISSING, image, null, TextureLoader::readMissing, scan(image, false), false);
+            } finally { recycle(TextureLoader.MISSING, image); }
         }
         return TextureLoader.MISSING;
     }
@@ -59,52 +70,148 @@ final class TexturePool implements AutoCloseable {
     Entry load(PackageAsset asset) throws IOException {
         var cached = assets.get(asset);
         if (cached != null) return cached;
-        int maximum = maximumTextureSize;
-        var image = TextureLoader.readBase(asset, maximum);
-        boolean retained = false;
+        var image = acquire(TextureLoader.readBase(asset, maximumTextureSize));
+        ResourceLocation owner = null;
         try {
-            var auxiliary = pbr.find(asset, image.getWidth(), image.getHeight());
-            long hash = 0xcbf29ce484222325L;
-            int firstPixel = image.getPixelRGBA(0, 0);
-            int constantMask = TextureAlpha.pixelMask(firstPixel >>> 24);
-            boolean uniform = true;
-            for (int y = 0; y < image.getHeight(); y++) {
-                for (int x = 0; x < image.getWidth(); x++) {
-                    int pixel = image.getPixelRGBA(x, y);
-                    hash = (hash ^ Integer.toUnsignedLong(pixel)) * 0x100000001b3L;
-                    uniform &= pixel == firstPixel;
-                    if (constantMask >= 0 && TextureAlpha.pixelMask(pixel >>> 24) != constantMask) constantMask = -1;
-                }
-            }
-            var key = new PixelKey(image.getWidth(), image.getHeight(), hash);
-            var candidates = pixels.computeIfAbsent(key, ignored -> new ArrayList<>());
+            int width = image.getWidth(), height = image.getHeight();
+            var auxiliary = pbr.find(asset, width, height);
+            var info = scan(image, auxiliary == null);
+            var key = new PixelKey(width, height, info.hash());
+            var candidates = fingerprints.computeIfAbsent(key, ignored -> new ArrayList<>());
             for (var candidate : candidates) {
-                // PbrDiscovery interns file sources by their complete FileKey within this reload.
-                if (auxiliary == candidate.pbr() && samePixels(image, candidate.image())) {
-                    assets.put(asset, candidate);
-                    return candidate;
+                if (auxiliary != candidate.pbr()) continue;
+                try (var comparison = pixels(candidate.id())) {
+                    if (samePixels(image, comparison.image())) {
+                        assets.put(asset, candidate);
+                        return candidate;
+                    }
                 }
             }
-            var entry = new Entry(TextureLoader.textureId(asset), image, new TextureAlpha(image, constantMask), auxiliary);
-            images.put(entry.id(), new PreparedTexture(image, auxiliary,
-                    packageSource(asset, maximum, key.width(), key.height())));
-            retained = true;
-            if (uniform && auxiliary == null) uniformTextures.add(entry.id());
+            var id = TextureLoader.textureId(asset);
+            var entry = register(id, image, auxiliary,
+                    TextureLoader.source(asset, maximumTextureSize, width, height), info, auxiliary == null);
+            owner = id;
             candidates.add(entry);
             assets.put(asset, entry);
             return entry;
         } finally {
-            if (!retained) image.close();
+            if (owner == null) release(image);
+            else recycle(owner, image);
         }
     }
 
-    private static PreparedTexture.Source packageSource(PackageAsset asset, int maximum, int width, int height) {
-        return () -> {
-            var image = TextureLoader.readBase(asset, maximum);
-            if (image.getWidth() == width && image.getHeight() == height) return image;
-            image.close();
-            throw new IOException("Texture dimensions changed during this resource generation: " + asset);
-        };
+    private static PixelInfo scan(NativeImage image, boolean sampleColor) {
+        long hash = 0xcbf29ce484222325L, red = 0, green = 0, blue = 0;
+        int firstPixel = image.getPixelRGBA(0, 0);
+        int mask = TextureAlpha.pixelMask(firstPixel >>> 24);
+        boolean uniform = true;
+        for (int y = 0; y < image.getHeight(); y++) {
+            for (int x = 0; x < image.getWidth(); x++) {
+                int pixel = image.getPixelRGBA(x, y);
+                hash = (hash ^ Integer.toUnsignedLong(pixel)) * 0x100000001b3L;
+                uniform &= pixel == firstPixel;
+                if (mask >= 0 && TextureAlpha.pixelMask(pixel >>> 24) != mask) mask = -1;
+                if (sampleColor && mask == TextureAlpha.OPAQUE) {
+                    red += pixel & 255;
+                    green += (pixel >>> 8) & 255;
+                    blue += (pixel >>> 16) & 255;
+                }
+            }
+        }
+        long count = (long)image.getWidth() * image.getHeight();
+        int color = sampleColor && mask == TextureAlpha.OPAQUE
+                ? 0xff000000 | (int)(red / count) << 16 | (int)(green / count) << 8 | (int)(blue / count) : 0;
+        return new PixelInfo(hash, mask, color, uniform);
+    }
+
+    private Entry register(ResourceLocation id, NativeImage image, PbrSource auxiliary,
+                           PreparedTexture.Source source, PixelInfo info, boolean normalizeUvs) {
+        var entry = new Entry(id, image.getWidth(), image.getHeight(), info.alphaMask(),
+                info.opaqueColor(), normalizeUvs && info.uniform(), auxiliary);
+        entries.put(id, entry);
+        images.put(id, new PreparedTexture(null, auxiliary, source));
+        return entry;
+    }
+
+    TextureAlpha alpha(Entry entry) throws IOException {
+        if (entry.alphaMask() >= 0) return new TextureAlpha(entry.alphaMask());
+        return alpha(new AlphaKey(entry, null));
+    }
+
+    TextureAlpha lightBacking(Entry backing, Entry light) throws IOException {
+        if (backing == light || backing.width() != light.width() || backing.height() != light.height()) return null;
+        return alpha(new AlphaKey(light, backing));
+    }
+
+    private TextureAlpha alpha(AlphaKey key) throws IOException {
+        var cached = alphas.get(key);
+        if (cached != null) return cached;
+        long size = key.tableBytes();
+        if (size <= WORKING_BYTES) {
+            var oldest = alphas.entrySet().iterator();
+            while (alphaBytes + size > WORKING_BYTES && oldest.hasNext()) {
+                alphaBytes -= oldest.next().getKey().tableBytes();
+                oldest.remove();
+            }
+        }
+        try (var pixels = pixels(key.texture().id());
+             var backing = key.backing() == null ? null : pixels(key.backing().id())) {
+            int constantMask = backing == null ? key.texture().alphaMask() : -1;
+            var result = new TextureAlpha(pixels.image(), constantMask, backing == null ? null : backing.image());
+            peakAlphaBytes = Math.max(peakAlphaBytes, alphaBytes + size);
+            if (size <= WORKING_BYTES) {
+                alphas.put(key, result);
+                alphaBytes += size;
+            }
+            return result;
+        }
+    }
+
+    final class Pixels implements AutoCloseable {
+        private final ResourceLocation id;
+        private final NativeImage image;
+        private Pixels(ResourceLocation id, NativeImage image) { this.id = id; this.image = image; }
+        NativeImage image() { return image; }
+        @Override public void close() { recycle(id, image); }
+    }
+
+    Pixels pixels(ResourceLocation id) throws IOException {
+        var image = rgba.remove(id);
+        if (image == null) image = acquire(source(id).read());
+        else cachedRgbaBytes -= PreparedTexture.bytes(image);
+        return new Pixels(id, image);
+    }
+
+    private NativeImage acquire(NativeImage image) {
+        liveRgbaBytes += PreparedTexture.bytes(image);
+        peakRgbaBytes = Math.max(peakRgbaBytes, liveRgbaBytes);
+        return image;
+    }
+
+    private void release(NativeImage image) {
+        liveRgbaBytes -= PreparedTexture.bytes(image);
+        image.close();
+    }
+
+    private void recycle(ResourceLocation id, NativeImage image) {
+        long size = PreparedTexture.bytes(image);
+        if (size > WORKING_BYTES) {
+            release(image);
+            return;
+        }
+        var old = rgba.put(id, image);
+        if (old != null) {
+            cachedRgbaBytes -= PreparedTexture.bytes(old);
+            release(old);
+        }
+        cachedRgbaBytes += size;
+        var oldest = rgba.values().iterator();
+        while (cachedRgbaBytes > WORKING_BYTES) {
+            var evicted = oldest.next();
+            cachedRgbaBytes -= PreparedTexture.bytes(evicted);
+            oldest.remove();
+            release(evicted);
+        }
     }
 
     ResourceLocation flare(PackageAsset asset) throws IOException {
@@ -113,7 +220,7 @@ final class TexturePool implements AutoCloseable {
         else {
             if (defaultFlare == null) {
                 defaultFlare = ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "textures/ir/default_flare");
-                images.put(defaultFlare, new PreparedTexture(defaultFlareImage(), null, TexturePool::defaultFlareImage));
+                images.put(defaultFlare, new PreparedTexture(null, null, TexturePool::defaultFlareImage));
             }
             id = defaultFlare;
         }
@@ -132,44 +239,42 @@ final class TexturePool implements AutoCloseable {
         return image;
     }
 
-    /** Build the dual-light surface once; the selected RGBA pixel is never blended with the other source. */
-    Entry mergeLights(Entry head, Entry tail) {
+    /** Build the dual-light surface once for classification and keep its pixel reconstruction recipe. */
+    Entry mergeLights(Entry head, Entry tail) throws IOException {
         if (head == null) return tail;
         if (tail == null || head.id().equals(tail.id())) return head;
         var key = new LightPair(head.id(), tail.id());
         var cached = lightPairs.get(key);
         if (cached != null) return cached;
-        var front = head.image(); var back = tail.image();
-        int width = Math.max(front.getWidth(), back.getWidth());
-        int height = Math.max(front.getHeight(), back.getHeight());
-        // Only the PBR description needs the one-bit source selection after base-image preparation.
+        int width = Math.max(head.width(), tail.width()), height = Math.max(head.height(), tail.height());
         var tailPixels = head.pbr() == null && tail.pbr() == null ? null
                 : new BitSet(Math.multiplyExact(width, height));
-        var merged = mergeLightPixels(front, back, tailPixels);
-        var image = merged.image();
-        boolean retained = false;
-        try {
-            var auxiliary = tailPixels == null ? null
-                    : new PbrSource.LightMerge(width, height, head.pbr(), tail.pbr(), tailPixels);
-            var id = ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "textures/vehicle_lights/"
-                    + ResourceIds.hash("alpha_max_head_tie_v1\0" + head.id() + "\0" + tail.id()));
-            var entry = new Entry(id, image, new TextureAlpha(image, merged.constantMask()), auxiliary);
-            var frontSource = source(head.id());
-            var backSource = source(tail.id());
-            images.put(id, new PreparedTexture(image, auxiliary, () -> {
-                try (var frontImage = frontSource.read(); var backImage = backSource.read()) {
-                    return mergeLightPixels(frontImage, backImage, null).image();
-                }
-            }));
-            retained = true;
-            lightPairs.put(key, entry);
-            return entry;
-        } finally {
-            if (!retained) image.close();
+        try (var front = pixels(head.id()); var back = pixels(tail.id())) {
+            var image = acquire(mergeLightPixels(front.image(), back.image(), tailPixels));
+            ResourceLocation owner = null;
+            try {
+                var auxiliary = tailPixels == null ? null
+                        : new PbrSource.LightMerge(width, height, head.pbr(), tail.pbr(), tailPixels);
+                var id = ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "textures/vehicle_lights/"
+                        + ResourceIds.hash("alpha_max_head_tie_v1\0" + head.id() + "\0" + tail.id()));
+                var frontSource = source(head.id());
+                var backSource = source(tail.id());
+                var entry = register(id, image, auxiliary, () -> {
+                    try (var frontImage = frontSource.read(); var backImage = backSource.read()) {
+                        return mergeLightPixels(frontImage, backImage, null);
+                    }
+                }, scan(image, auxiliary == null), false);
+                owner = id;
+                lightPairs.put(key, entry);
+                return entry;
+            } finally {
+                if (owner == null) release(image);
+                else recycle(owner, image);
+            }
         }
     }
 
-    private static MergedLightPixels mergeLightPixels(NativeImage front, NativeImage back, BitSet tailPixels) {
+    private static NativeImage mergeLightPixels(NativeImage front, NativeImage back, BitSet tailPixels) {
         int width = Math.max(front.getWidth(), back.getWidth());
         int height = Math.max(front.getHeight(), back.getHeight());
         var image = new NativeImage(width, height, false);
@@ -179,8 +284,6 @@ final class TexturePool implements AutoCloseable {
                 frontColumns[x] = (int)((x + 0.5) * front.getWidth() / width);
                 backColumns[x] = (int)((x + 0.5) * back.getWidth() / width);
             }
-            int constantMask = TextureAlpha.pixelMask(Math.max(front.getPixelRGBA(0, 0) >>> 24,
-                    back.getPixelRGBA(0, 0) >>> 24));
             for (int y = 0; y < height; y++) {
                 int frontRow = (int)((y + 0.5) * front.getHeight() / height);
                 int backRow = (int)((y + 0.5) * back.getHeight() / height);
@@ -193,10 +296,9 @@ final class TexturePool implements AutoCloseable {
                     if ((pixel >>> 24) == 0) pixel = 0;
                     image.setPixelRGBA(x, y, pixel);
                     if (useTail && tailPixels != null) tailPixels.set(offset + x);
-                    if (constantMask >= 0 && TextureAlpha.pixelMask(pixel >>> 24) != constantMask) constantMask = -1;
                 }
             }
-            return new MergedLightPixels(image, constantMask);
+            return image;
         } catch (RuntimeException | Error exception) {
             image.close();
             throw exception;
@@ -213,79 +315,60 @@ final class TexturePool implements AutoCloseable {
         return true;
     }
 
-    NativeImage image(ResourceLocation id) { return images.get(id).image(); }
+    Entry entry(ResourceLocation id) { return entries.get(id); }
     PbrSource pbr(ResourceLocation id) { return images.get(id).pbr(); }
     PreparedTexture.Source source(ResourceLocation id) { return images.get(id).source(); }
-    boolean canNormalizeUvs(ResourceLocation id) { return uniformTextures.contains(id); }
+    boolean canNormalizeUvs(ResourceLocation id) { return entry(id).uniform(); }
+    int opaqueLodColor(ResourceLocation id) { return entry(id).opaqueColor(); }
 
-    /** Store only the opaque base tone, so late LOD requests can run after decoded pixels are released. */
-    int opaqueLodColor(ResourceLocation id) {
-        return lodColors.computeIfAbsent(id, texture -> {
-            var prepared = images.get(texture);
-            if (prepared.pbr() != null || texture.equals(TextureLoader.MISSING)) return 0;
-
-            var image = prepared.image();
-            long red = 0, green = 0, blue = 0;
-            for (int y = 0; y < image.getHeight(); y++) {
-                for (int x = 0; x < image.getWidth(); x++) {
-                    int abgr = image.getPixelRGBA(x, y);
-                    if ((abgr >>> 24) != 255) return 0;
-                    red += abgr & 255;
-                    green += (abgr >>> 8) & 255;
-                    blue += (abgr >>> 16) & 255;
-                }
-            }
-            long count = (long)image.getWidth() * image.getHeight();
-            return 0xff000000 | (int)(red / count) << 16 | (int)(green / count) << 8 | (int)(blue / count);
-        });
+    NativeImage warmAtlas(int width, int height) {
+        return warmBytes + (long)width * height * Integer.BYTES <= warmLimit
+                ? acquire(new NativeImage(width, height, true)) : null;
     }
 
-    /** Takes ownership of a completed atlas page. */
+    void discardAtlas(NativeImage image) { release(image); }
+
+    /** Takes ownership of optional warm pixels and records how to rebuild the page on demand. */
     ResourceLocation addAtlas(NativeImage image, PbrSource auxiliary, PreparedTexture.Source source) {
         var id = ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "textures/vehicle_atlas/" + atlasPages++);
         images.put(id, new PreparedTexture(image, auxiliary, source));
+        if (image != null) warmBytes += PreparedTexture.bytes(image);
         return id;
     }
 
     Map<ResourceLocation, PreparedTexture> takeImages(Collection<PreparedModel> models, Set<ResourceLocation> atlasSources) {
-        int unique = pixels.values().stream().mapToInt(List::size).sum();
-        long preparationPeakBytes = decodedPixels() * Integer.BYTES;
+        int unique = fingerprints.values().stream().mapToInt(List::size).sum();
         var used = new HashSet<ResourceLocation>(flareTextures);
+        used.addAll(atlasSources); // Periodic LOD2 faces may bind the atlas source directly.
         for (var model : models) for (var batch : model.batches()) used.add(batch.texture());
         var iterator = images.entrySet().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
             // Include hidden-part batches too. Forced OPAQUE can still require an alpha-zero image.
             if (!used.contains(entry.getKey())) {
-                var texture = entry.getValue();
-                texture.close();
-                if (atlasSources.contains(entry.getKey())) {
-                    // Periodic LOD2 faces may bind the atlas source directly, on first use.
-                    entry.setValue(new PreparedTexture(null, texture.pbr(), texture.source()));
-                } else iterator.remove();
+                var image = entry.getValue().image();
+                if (image != null) {
+                    warmBytes -= PreparedTexture.bytes(image);
+                    release(image);
+                }
+                iterator.remove();
             }
         }
-        long pixelCount = decodedPixels();
         pbr.log("vehicles");
         LOGGER.info("Prepared vehicle textures: {} assets -> {} unique source images; {} merged light textures; {} atlas pages; "
-                        + "{} ready for registration, {} pixels ({} RGBA bytes), preparationPoolPeak={}B",
-                assets.size(), unique, lightPairs.size(), atlasPages, images.size(), pixelCount, pixelCount * Integer.BYTES,
-                preparationPeakBytes);
+                        + "{} ready for registration, preparationPoolPeak={}B alphaTablePeak={}B startupRetained={}B",
+                assets.size(), unique, lightPairs.size(), atlasPages, images.size(), peakRgbaBytes, peakAlphaBytes, warmBytes);
         var transferred = new LinkedHashMap<>(images);
         images.clear();
         return transferred;
-    }
-
-    private long decodedPixels() {
-        return images.values().stream().map(PreparedTexture::image).filter(java.util.Objects::nonNull)
-                .mapToLong(image -> (long)image.getWidth() * image.getHeight()).sum();
     }
 
     @Override
     public void close() {
         images.values().forEach(PreparedTexture::close);
         images.clear();
-        uniformTextures.clear();
-        lodColors.clear();
+        rgba.values().forEach(NativeImage::close);
+        rgba.clear();
+        alphas.clear();
     }
 }

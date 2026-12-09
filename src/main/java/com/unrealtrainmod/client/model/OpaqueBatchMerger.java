@@ -8,10 +8,7 @@ import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.renderer.RenderBatch;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.model.MaterialRenderMode;
-import it.unimi.dsi.fastutil.floats.FloatArrayList;
-import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -39,6 +36,7 @@ final class OpaqueBatchMerger {
         }
     }
     private record Range(int part, int firstIndex, int indexCount) {}
+    private record PartBatches(ModelPart part, List<RenderBatch> batches) {}
     private record VertexSource(float[] vertices, ResourceLocation texture) {}
 
     private OpaqueBatchMerger() {}
@@ -67,8 +65,7 @@ final class OpaqueBatchMerger {
                         byState.computeIfAbsent(Key.of(batch, regions), ignored -> new ArrayList<>()).add(batch);
                     }
                 }
-                byState.forEach((key, batches) -> groups.computeIfAbsent(key, Group::new)
-                        .append(part, batches, regions, sourceTiles, textures, voxelLod));
+                byState.forEach((key, batches) -> groups.computeIfAbsent(key, Group::new).add(part, batches));
             }
         }
 
@@ -77,7 +74,7 @@ final class OpaqueBatchMerger {
         var visibleByState = new HashMap<Key, RenderBatch>();
         var tiles = new HashMap<IndexedMesh, List<TileRange>>();
         for (var group : groups.values()) {
-            var mesh = new IndexedMesh(group.vertices.toFloatArray(), group.colors.toIntArray(), group.indices.toIntArray());
+            var mesh = group.pack(regions, sourceTiles, textures, voxelLod);
             for (var range : group.ranges) {
                 replacements.get(range.part()).put(group.key, group.batch(mesh, range.firstIndex(), range.indexCount()));
             }
@@ -113,58 +110,89 @@ final class OpaqueBatchMerger {
 
     private static final class Group {
         private final Key key;
-        private final FloatArrayList vertices = new FloatArrayList();
-        private final IntArrayList colors = new IntArrayList(), indices = new IntArrayList();
-        // Array identity retains the original vertex sharing; texture selects the UV transform.
-        private final Map<VertexSource, int[]> remaps = new HashMap<>();
+        private final List<PartBatches> parts = new ArrayList<>();
         private final List<Range> ranges = new ArrayList<>();
         private final List<TileRange> tiles = new ArrayList<>();
+        private int indexCount;
         private int visibleIndexCount;
 
         private Group(Key key) { this.key = key; }
 
-        private void append(ModelPart part, List<RenderBatch> batches, Map<ResourceLocation, TextureAtlas.Region> regions,
-                            Map<ResourceLocation, Tile> sourceTiles, TexturePool textures, boolean voxelLod) {
-            int first = indices.size();
-            for (var batch : batches) {
-                var mesh = batch.mesh();
-                var region = regions.get(batch.texture());
-                int tileFirst = indices.size();
-                int[] remap = remaps.computeIfAbsent(new VertexSource(mesh.vertices(), batch.texture()), ignored -> {
-                    int[] mapping = new int[mesh.colors().length];
-                    Arrays.fill(mapping, -1);
-                    return mapping;
-                });
-                for (int i = batch.firstIndex(); i < batch.firstIndex() + batch.indexCount(); i++) {
-                    int source = mesh.indices()[i];
-                    int target = remap[source];
-                    if (target < 0) {
-                        target = colors.size();
-                        remap[source] = target;
-                        int offset = source * 8;
-                        float[] data = mesh.vertices();
-                        vertices.add(data[offset]); vertices.add(data[offset + 1]); vertices.add(data[offset + 2]);
-                        float u = data[offset + 3], v = data[offset + 4];
-                        vertices.add(region == null ? u : region.u(u));
-                        vertices.add(region == null ? v : region.v(v));
-                        for (int axis = 5; axis < 8; axis++) vertices.add(data[offset + axis]);
-                        colors.add(mesh.colors()[source]);
+        private void add(ModelPart part, List<RenderBatch> batches) {
+            parts.add(new PartBatches(part, batches));
+            for (var batch : batches) indexCount = Math.addExact(indexCount, batch.indexCount());
+        }
+
+        private int countVertices(Map<VertexSource, int[]> remaps) {
+            int vertexCount = 0;
+            for (var part : parts) {
+                for (var batch : part.batches()) {
+                    var mesh = batch.mesh();
+                    // Preserve vertex sharing by array identity and the UV transform by source texture.
+                    int[] remap = remaps.computeIfAbsent(new VertexSource(mesh.vertices(), batch.texture()),
+                            ignored -> new int[mesh.colors().length]);
+                    int[] indices = mesh.indices();
+                    int end = batch.firstIndex() + batch.indexCount();
+                    for (int i = batch.firstIndex(); i < end; i++) {
+                        int vertex = indices[i];
+                        // A zero entry is unused. The assigned value is the destination index plus one.
+                        if (remap[vertex] == 0) remap[vertex] = ++vertexCount;
                     }
-                    indices.add(target);
                 }
-                var tile = sourceTiles.computeIfAbsent(batch.texture(), id -> {
-                    if (id.equals(TextureLoader.WHITE)) return new Tile(id, null, 1, 1, true, 0xffffffff);
-                    var image = textures.image(id);
-                    return new Tile(id, region, image.getWidth(), image.getHeight(), textures.canNormalizeUvs(id),
-                            voxelLod ? textures.opaqueLodColor(id) : 0);
-                });
-                if (!tiles.isEmpty() && tiles.getLast().tile().equals(tile)) {
-                    tileFirst = tiles.removeLast().first();
-                }
-                tiles.add(new TileRange(tile, tileFirst, indices.size()));
             }
-            ranges.add(new Range(part.index(), first, indices.size() - first));
-            if (part.visible()) visibleIndexCount = indices.size();
+            return vertexCount;
+        }
+
+        private IndexedMesh pack(Map<ResourceLocation, TextureAtlas.Region> regions, Map<ResourceLocation, Tile> sourceTiles,
+                                 TexturePool textures, boolean voxelLod) {
+            var remaps = new HashMap<VertexSource, int[]>();
+            int vertexCount = countVertices(remaps);
+            float[] vertices = new float[Math.multiplyExact(vertexCount, 8)];
+            int[] colors = new int[vertexCount];
+            int[] indices = new int[indexCount];
+            int nextVertex = 0, nextIndex = 0;
+            for (var part : parts) {
+                int first = nextIndex;
+                for (var batch : part.batches()) {
+                    var mesh = batch.mesh();
+                    var region = regions.get(batch.texture());
+                    float[] sourceVertices = mesh.vertices();
+                    int[] sourceIndices = mesh.indices();
+                    int[] sourceColors = mesh.colors();
+                    int[] remap = remaps.get(new VertexSource(sourceVertices, batch.texture()));
+                    int tileFirst = nextIndex;
+                    int end = batch.firstIndex() + batch.indexCount();
+                    for (int i = batch.firstIndex(); i < end; i++) {
+                        int source = sourceIndices[i];
+                        int target = remap[source] - 1;
+                        // The counting pass assigned indices in this same order of first use.
+                        if (target == nextVertex) {
+                            int sourceOffset = source * 8, targetOffset = target * 8;
+                            System.arraycopy(sourceVertices, sourceOffset, vertices, targetOffset, 8);
+                            if (region != null) {
+                                vertices[targetOffset + 3] = region.u(sourceVertices[sourceOffset + 3]);
+                                vertices[targetOffset + 4] = region.v(sourceVertices[sourceOffset + 4]);
+                            }
+                            colors[target] = sourceColors[source];
+                            nextVertex++;
+                        }
+                        indices[nextIndex++] = target;
+                    }
+                    var tile = sourceTiles.computeIfAbsent(batch.texture(), id -> {
+                        if (id.equals(TextureLoader.WHITE)) return new Tile(id, null, 1, 1, true, 0xffffffff);
+                        var entry = textures.entry(id);
+                        return new Tile(id, region, entry.width(), entry.height(), textures.canNormalizeUvs(id),
+                                voxelLod ? textures.opaqueLodColor(id) : 0);
+                    });
+                    if (!tiles.isEmpty() && tiles.getLast().tile().equals(tile)) {
+                        tileFirst = tiles.removeLast().first();
+                    }
+                    tiles.add(new TileRange(tile, tileFirst, nextIndex));
+                }
+                ranges.add(new Range(part.part().index(), first, nextIndex - first));
+                if (part.part().visible()) visibleIndexCount = nextIndex;
+            }
+            return new IndexedMesh(vertices, colors, indices);
         }
 
         private RenderBatch batch(IndexedMesh mesh, int first, int count) {

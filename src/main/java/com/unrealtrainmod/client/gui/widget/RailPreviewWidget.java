@@ -6,6 +6,7 @@ package com.unrealtrainmod.client.gui.widget;
 
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
+import com.unrealtrainmod.client.renderer.preview.PreviewLoad;
 import com.unrealtrainmod.client.track.ClientRailModelManager;
 import com.unrealtrainmod.client.track.RailPreviewRenderer;
 import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
@@ -23,13 +24,13 @@ import org.lwjgl.glfw.GLFW;
 public final class RailPreviewWidget extends AbstractWidget implements AutoCloseable {
     private final PreviewCamera camera;
     private final RailPreviewRenderer renderer = new RailPreviewRenderer();
+    private final PreviewLoad load = new PreviewLoad();
     private ResourceLocation modelId;
 
     public RailPreviewWidget(PreviewCamera camera, ResourceLocation modelId) {
         super(0, 0, 100, 100, Component.translatable("gui.unrealtrainmod.rail_models.preview"));
         this.camera = camera;
-        this.modelId = modelId;
-        resetCamera();
+        setModel(modelId);
         setTooltip(Tooltip.create(Component.translatable("gui.unrealtrainmod.preview.help")
                 .append("\n").append(Component.translatable("gui.unrealtrainmod.rail_models.static"))));
     }
@@ -38,7 +39,13 @@ public final class RailPreviewWidget extends AbstractWidget implements AutoClose
         renderer.clearMesh();
         modelId = id;
         resetCamera();
+        var model = ClientRailModelManager.INSTANCE.model(id);
+        boolean available = model != null && model.bounds() != null;
+        load.selected(available);
+        if (available) RailPreviewRenderer.requestTextures(model);
     }
+
+    public boolean preparing() { return load.preparing(); }
 
     public void resetCamera() {
         if (NativeTurnoutCatalog.DOUBLE_SLIP_R11.equals(modelId)) camera.reset(0, 70);
@@ -50,12 +57,16 @@ public final class RailPreviewWidget extends AbstractWidget implements AutoClose
         GuiTheme.panel(graphics, getX(), getY(), width, height, GuiTheme.PANEL);
         var model = ClientRailModelManager.INSTANCE.model(modelId);
         if (model == null || model.bounds() == null) {
+            load.selected(false);
             renderer.clearMesh();
             graphics.drawWordWrap(Minecraft.getInstance().font,
                     Component.translatable(modelId == null ? "gui.unrealtrainmod.rail_models.empty" : "gui.unrealtrainmod.rail_models.preview_missing"),
                     getX() + 8, getY() + 8, width - 16, modelId == null ? GuiTheme.MUTED : GuiTheme.ERROR);
         } else {
-            renderer.render(graphics, getX() + 1, getY() + 1, width - 2, height - 2, model, camera);
+            boolean ready = renderer.render(graphics, getX() + 1, getY() + 1, width - 2, height - 2, model, camera);
+            load.displayed(modelId, ready);
+            if (!ready) graphics.drawWordWrap(Minecraft.getInstance().font, Component.translatable("gui.unrealtrainmod.preview.loading"),
+                    getX() + 8, getY() + 8, width - 16, GuiTheme.MUTED);
         }
         if (isFocused()) graphics.renderOutline(getX(), getY(), width, height, GuiTheme.ACCENT);
     }

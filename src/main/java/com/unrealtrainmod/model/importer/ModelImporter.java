@@ -48,8 +48,7 @@ public final class ModelImporter {
         return MqoParser.parse(input, StandardCharsets.UTF_8);
     }
 
-    public static ImportedModel load(ModelSource source, ModelCache cache, boolean eliminateContactFaces,
-                                     int maxTextureSize, OpaqueTextureResolver opaqueTextures) throws IOException {
+    public static String vehicleGeometryCacheOptions(ModelSource source, boolean eliminateContactFaces, int maxTextureSize) {
         boolean ir = source.format() == ModelSource.Format.IR_OBJ;
         boolean eliminate = ir && eliminateContactFaces;
         String options = "vehicle:" + source.format() + ":" + Float.floatToIntBits(source.scale())
@@ -61,6 +60,14 @@ public final class ModelImporter {
         } else {
             options += ":mqo-v" + MqoParser.VEHICLE_IMPORT_VERSION;
         }
+        return options;
+    }
+
+    public static ImportedModel load(ModelSource source, ModelCache cache, boolean eliminateContactFaces,
+                                     int maxTextureSize, OpaqueTextureResolver opaqueTextures) throws IOException {
+        boolean ir = source.format() == ModelSource.Format.IR_OBJ;
+        boolean eliminate = ir && eliminateContactFaces;
+        String options = vehicleGeometryCacheOptions(source, eliminateContactFaces, maxTextureSize);
         var geometry = cache.load(source.model(), "mesh", options, ModelCacheCodecs.VEHICLE_GEOMETRY,
                 () -> loadGeometry(source, eliminate, opaqueTextures));
         var bindings = ir ? geometry.textures() : source.textures();

@@ -6,7 +6,9 @@ package com.unrealtrainmod.client.gui.widget;
 
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.renderer.TrainModelRenderer;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
+import com.unrealtrainmod.client.renderer.preview.PreviewLoad;
 import com.unrealtrainmod.client.renderer.preview.TrainPreviewRenderer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -22,27 +24,39 @@ import org.lwjgl.glfw.GLFW;
 public final class TrainPreviewWidget extends AbstractWidget implements AutoCloseable {
     private final PreviewCamera camera;
     private final TrainPreviewRenderer renderer = new TrainPreviewRenderer();
+    private final PreviewLoad load = new PreviewLoad();
     private ResourceLocation modelId;
 
     public TrainPreviewWidget(PreviewCamera camera, ResourceLocation modelId) {
         super(0, 0, 100, 100, Component.translatable("gui.unrealtrainmod.preview.title"));
         this.camera = camera;
-        this.modelId = modelId;
+        setModel(modelId);
         setTooltip(Tooltip.create(Component.translatable("gui.unrealtrainmod.preview.help")));
     }
 
-    public void setModel(ResourceLocation id) { modelId = id; }
+    public void setModel(ResourceLocation id) {
+        modelId = id;
+        var model = ClientModelManager.INSTANCE.model(id);
+        load.selected(model != null);
+        if (model != null) TrainModelRenderer.ready(model);
+    }
+
+    public boolean preparing() { return load.preparing(); }
 
     @Override
     protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         GuiTheme.panel(graphics, getX(), getY(), width, height, GuiTheme.PANEL);
         var model = ClientModelManager.INSTANCE.model(modelId);
         if (model == null) {
+            load.selected(false);
             graphics.drawWordWrap(Minecraft.getInstance().font,
                     Component.translatable(modelId == null ? "gui.unrealtrainmod.models.no_packages" : "gui.unrealtrainmod.preview.missing"),
                     getX() + 8, getY() + 8, width - 16, modelId == null ? GuiTheme.MUTED : GuiTheme.ERROR);
         } else {
-            renderer.render(graphics, getX() + 1, getY() + 1, width - 2, height - 2, model, camera);
+            boolean ready = renderer.render(graphics, getX() + 1, getY() + 1, width - 2, height - 2, model, camera);
+            load.displayed(modelId, ready);
+            if (!ready) graphics.drawWordWrap(Minecraft.getInstance().font, Component.translatable("gui.unrealtrainmod.preview.loading"),
+                    getX() + 8, getY() + 8, width - 16, GuiTheme.MUTED);
         }
         if (isFocused()) graphics.renderOutline(getX(), getY(), width, height, GuiTheme.ACCENT);
     }

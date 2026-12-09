@@ -18,13 +18,15 @@ import org.joml.Vector3f;
 /** Immutable CPU layout and shared resource-time components. Owning caches manage all GPU pages. */
 final class NativeDiamondRenderState {
     final NativeDiamondLayout layout;
-    private final Map<String, List<Source>> sources;
+    private final Map<String, List<Source>> sources, farSources;
     private final Map<Long, List<NativeDiamondLayout.Part>> chunks;
     private final Map<NativeDiamondLayout.Part,List<Source>> fixedRails = new java.util.HashMap<>();
+    private final Map<NativeDiamondLayout.Part,List<Source>> farRails = new java.util.HashMap<>();
 
     NativeDiamondRenderState(NativeDiamondLayout layout, ClientRailModelManager.Model model) {
         this.layout = layout;
         sources = NativeTurnoutModels.sources(model.parts());
+        farSources = NativeTurnoutModels.lodSources(sources, model.nativeLod());
         for (var part : layout.parts()) if (!sources.containsKey(part.name())) {
             throw new IllegalArgumentException("Missing native diamond part: "+part.name());
         }
@@ -33,9 +35,15 @@ final class NativeDiamondRenderState {
         for (var part : layout.parts()) {
             var keys = List.of(part.chunk());
             if (isLongRail(part)) {
-                var prepared = sources.get(part.name()).stream().map(source -> new Source(source.part(),source.texture(),source.doubleSided(),mesh(part,source))).toList();
-                fixedRails.put(part,prepared);
-                keys = NativeTurnoutMeshes.railChunks(layout.origin(),part.transform(layout.origin(),layout.scale()),prepared,layout.scale());
+                var prepared = prepareRail(part, sources.get(part.name()));
+                fixedRails.put(part, prepared);
+                var alternative = model.nativeLod().get(part.name());
+                var reduced = alternative == null ? prepared : prepareRail(part, alternative);
+                farRails.put(part, reduced);
+                var transform = part.transform(layout.origin(), layout.scale());
+                var owners = new java.util.LinkedHashSet<>(NativeTurnoutMeshes.railChunks(layout.origin(), transform, prepared, layout.scale()));
+                if (reduced != prepared) owners.addAll(NativeTurnoutMeshes.railChunks(layout.origin(), transform, reduced, layout.scale()));
+                keys = List.copyOf(owners);
             }
             for (long key : keys) groups.computeIfAbsent(key,ignored -> new java.util.ArrayList<>()).add(part);
         }
@@ -43,9 +51,13 @@ final class NativeDiamondRenderState {
         chunks = Map.copyOf(groups);
     }
     TrackStaticMesh build(long chunk) { return new RailTrackGpuMesh(build(layout, sources, chunk, chunks.getOrDefault(chunk, List.of()),fixedRails)); }
+    java.util.Set<Long> railChunks() { return chunks.keySet(); }
     RailTrackMeshData buildData(long chunk) { return build(layout, sources, chunk, chunks.getOrDefault(chunk, List.of()), fixedRails); }
-    RailTrackMeshData buildLodData(long chunk, Map<String, List<Source>> alternatives) {
-        return build(layout, sources, chunk, chunks.getOrDefault(chunk, List.of()), fixedRails, alternatives);
+    RailTrackMeshData buildLodData(long chunk) {
+        return build(layout, farSources, chunk, chunks.getOrDefault(chunk, List.of()), farRails);
+    }
+    private static List<Source> prepareRail(NativeDiamondLayout.Part part, List<Source> sources) {
+        return sources.stream().map(source -> new Source(source.part(), source.texture(), source.doubleSided(), mesh(part, source))).toList();
     }
     static RailTrackMeshData build(NativeDiamondLayout layout, Map<String, List<Source>> sources, Long chunk) {
         var selected = chunk == null ? layout.parts() : layout.parts().stream().filter(part -> part.chunk() == chunk.longValue()).toList();
@@ -53,11 +65,6 @@ final class NativeDiamondRenderState {
     }
     private static RailTrackMeshData build(NativeDiamondLayout layout, Map<String, List<Source>> sources,
                                            Long chunk, List<NativeDiamondLayout.Part> parts, Map<NativeDiamondLayout.Part,List<Source>> fixedRails) {
-        return build(layout, sources, chunk, parts, fixedRails, Map.of());
-    }
-    private static RailTrackMeshData build(NativeDiamondLayout layout, Map<String, List<Source>> sources,
-                                          Long chunk, List<NativeDiamondLayout.Part> parts,
-                                          Map<NativeDiamondLayout.Part, List<Source>> fixedRails, Map<String, List<Source>> alternatives) {
         var origin = chunk == null ? layout.origin() : new TrackVector(ChunkPos.getX(chunk)*16.0,
                 Math.floor(layout.origin().y()/16)*16, ChunkPos.getZ(chunk)*16.0);
         var output = new RailMeshAccumulator(origin);
@@ -66,7 +73,7 @@ final class NativeDiamondRenderState {
             var matrix = part.transform(origin, layout.scale());
             var normals = matrix.normal(new Matrix3f());
             var cached = fixedRails.get(part);
-            for (var source : cached == null ? alternatives.getOrDefault(part.name(), sources.get(part.name())) : cached) {
+            for (var source : cached == null ? sources.get(part.name()) : cached) {
                 var prepared = cached == null ? mesh(part,source) : source.mesh();
                 if (chunk != null && isLongRail(part)) {
                     NativeTurnoutMeshes.appendRailChunk(output,source,prepared,matrix,position,normal);
@@ -83,7 +90,7 @@ final class NativeDiamondRenderState {
                 });
             }
         }
-        var sleepers = alternatives.getOrDefault("sleeper_support", sources.get("sleeper_support"));
+        var sleepers = sources.get("sleeper_support");
         for (var run : layout.ordinary()) {
             if (chunk == null) {
                 for (long key : layout.chunks()) appendOrdinary(output, origin, layout.scale(), sleepers, run, key);

@@ -6,6 +6,7 @@ import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
 import com.unrealtrainmod.client.renderer.RenderBatch;
+import com.unrealtrainmod.client.renderer.SurfaceLighting;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot.Draw;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot.Profile;
@@ -18,6 +19,7 @@ import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,7 +36,9 @@ public final class VehicleScriptLod {
 
     private record Submission(Draw draw, boolean baked) {}
     private record Result(List<Submission> submissions, LoadedModel.Geometry geometry,
-                          Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles, long bytes) {}
+                          Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles,
+                          List<List<Draw>> pantograph, VehicleLod.NativeFallback nativeRanges,
+                          VehicleLod.NativeFallback pantographRanges, long bytes) {}
     private record BatchKey(ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided,
                             int light, boolean directionalLighting) {}
 
@@ -42,29 +46,34 @@ public final class VehicleScriptLod {
     private final LoadedModel.Source source;
     private final Profile profile;
     private final VehicleScriptSnapshot.Capture capture;
+    private final Collection<List<PreparedModel.RollsignFrame>> rollsigns;
     private ModelPreparation.Ticket<Result> pending;
     private Result result;
     private boolean unavailable;
     private VehicleLod reduction;
 
-    VehicleScriptLod(ModelSource asset, LoadedModel.Source source, Profile profile, VehicleScriptSnapshot.Capture capture) {
+    VehicleScriptLod(ModelSource asset, LoadedModel.Source source, Profile profile, VehicleScriptSnapshot.Capture capture,
+                     Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
         this.asset = asset;
         this.source = source;
         this.profile = profile;
         this.capture = capture;
+        this.rollsigns = rollsigns;
     }
 
     boolean appliesTo(VehiclePartRole role) { return profile.appliesTo(role); }
     boolean unavailable() { return unavailable; }
+    public boolean usesE353Ranges() { return profile.usesE353Ranges(); }
+    public boolean hasPantograph() { return profile.hasPantograph(); }
 
-    VehicleLod reduction(String packageDigest, java.util.Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
+    VehicleLod reduction(String packageDigest) {
         if (reduction == null) {
             var groups = result.submissions().stream().map(submission -> {
                 var draw = submission.draw();
                 return new VehicleLod.Group(submission.baked() ? result.geometry() : source, draw.selection(),
-                        draw.pose(), draw.light(), draw.directionalLighting());
+                        draw.pose(), draw.light(), draw.directionalLighting(), null);
             }).toList();
-            reduction = new VehicleLod(source, asset.model(), packageDigest, profile.name(), groups, result.tiles(), rollsigns, false);
+            reduction = new VehicleLod(source, asset.model(), packageDigest, profile.name(), groups, result.tiles(), rollsigns, List.of(), false);
         }
         return reduction;
     }
@@ -94,13 +103,33 @@ public final class VehicleScriptLod {
     }
 
     void releaseGpu() {
-        if (result != null) result.geometry().close();
+        if (result != null) {
+            result.geometry().close();
+            if (result.nativeRanges() != null) result.nativeRanges().release();
+            if (result.pantographRanges() != null) result.pantographRanges().release();
+        }
         if (reduction != null) reduction.releaseGpu();
     }
 
     public boolean nativeReady() {
         var geometry = result.geometry();
-        return geometry.texturesReady() && geometry.nativeReady() && !geometry.uploadFailed();
+        boolean ready = geometry.texturesReady() && geometry.nativeReady() && !geometry.uploadFailed();
+        if (result.nativeRanges() != null) ready &= result.nativeRanges().ready(source, asset.model(), profile.name(), "LOD1");
+        return ready & pantographNativeReady();
+    }
+
+    public boolean nativeFailed() {
+        if (result == null) return unavailable;
+        return result.geometry().uploadFailed() || result.geometry().texturesFailed() || pantographNativeFailed()
+                || result.nativeRanges() != null && result.nativeRanges().uploadFailed(source);
+    }
+
+    public boolean pantographNativeReady() {
+        return result.pantographRanges() == null || result.pantographRanges().ready(source, asset.model(), profile.name(), "pantograph");
+    }
+
+    public boolean pantographNativeFailed() {
+        return result.pantographRanges() != null && result.pantographRanges().uploadFailed(source);
     }
 
     public void submit(ModelDrawSink queue, PoseStack pose, int ambientLight) {
@@ -108,22 +137,40 @@ public final class VehicleScriptLod {
             var draw = submission.draw();
             int light = draw.light() == VehicleScriptSnapshot.AMBIENT_LIGHT ? ambientLight : draw.light();
             var geometry = submission.baked() ? result.geometry() : source;
-            if (draw.pose() == null) {
-                queue.submitGeometry(geometry, draw.selection(), pose.last(), light, draw.directionalLighting());
-            } else {
-                // Transformed transparent draws keep their original range, triangle centers and local pose.
-                var current = pose.last().copy();
-                current.pose().mul(draw.pose().pose());
-                current.normal().mul(draw.pose().normal());
-                queue.submitGeometry(geometry, draw.selection(), current, light, draw.directionalLighting());
-            }
+            var current = worldPose(pose, draw);
+            if (!submission.baked() && result.nativeRanges() != null) {
+                result.nativeRanges().submit(queue, source, draw.selection(), current, light,
+                        draw.directionalLighting(), SurfaceLighting.NONE);
+            } else queue.submitGeometry(geometry, draw.selection(), current, light, draw.directionalLighting());
         }
     }
 
+    public LoadedModel.Geometry rollsignGeometry(ModelDrawSink queue) {
+        return result.nativeRanges() == null ? source : result.nativeRanges().geometry(queue, source);
+    }
+
+    public void submitPantograph(ModelDrawSink queue, PoseStack pose, int ambientLight, int step) {
+        if (result.pantograph().isEmpty()) return;
+        for (var draw : result.pantograph().get(step)) {
+            int light = draw.light() == VehicleScriptSnapshot.AMBIENT_LIGHT ? ambientLight : draw.light();
+            var current = worldPose(pose, draw);
+            result.pantographRanges().submit(queue, source, draw.selection(), current, light,
+                    draw.directionalLighting(), SurfaceLighting.NONE);
+        }
+    }
+
+    private static PoseStack.Pose worldPose(PoseStack pose, Draw draw) {
+        if (draw.pose() == null) return pose.last();
+        var current = pose.last().copy();
+        current.pose().mul(draw.pose().pose());
+        current.normal().mul(draw.pose().normal());
+        return current;
+    }
+
     private Result prepare() {
-        List<Draw> draws;
+        VehicleScriptSnapshot.Captured captured;
         try {
-            draws = capture.capture(asset, source, profile);
+            captured = capture.capture(asset, source, profile);
         } catch (IOException | LinkageError exception) {
             throw new IllegalStateException("Cannot capture " + asset.rendererPath(), exception);
         }
@@ -133,7 +180,7 @@ public final class VehicleScriptLod {
         var run = new LinkedHashMap<BatchKey, BatchBuilder>();
         int originalBatches = 0;
         long triangles = 0;
-        for (var draw : draws) {
+        for (var draw : captured.rigid()) {
             var batches = draw.selection().batches();
             if (batches.isEmpty()) continue;
             originalBatches += batches.size();
@@ -168,7 +215,17 @@ public final class VehicleScriptLod {
         }
         LOGGER.info("Vehicle LOD1 {} {} batches={}->{} triangles={}->{} bakedBytes={}", asset.model(), profile,
                 originalBatches, finalBatches, triangles, finalTriangles, bytes);
-        return new Result(List.copyOf(submissions), new LoadedModel.Geometry(baked), Map.copyOf(tiles), bytes);
+        var pantographParts = captured.pantograph().isEmpty() ? List.<PartSelection>of()
+                : captured.pantograph().getFirst().stream().map(Draw::selection).distinct().toList();
+        VehicleLod.NativeFallback nativeRanges = null;
+        if (usesE353Ranges()) {
+            var original = new ArrayList<PartSelection>();
+            for (var submission : submissions) if (!submission.baked()) original.add(submission.draw().selection());
+            nativeRanges = new VehicleLod.NativeFallback(original, VehicleLod.rollsignBatches(rollsigns));
+        }
+        var pantographRanges = pantographParts.isEmpty() ? null : new VehicleLod.NativeFallback(pantographParts, List.of());
+        return new Result(List.copyOf(submissions), new LoadedModel.Geometry(baked), Map.copyOf(tiles),
+                captured.pantograph(), nativeRanges, pantographRanges, bytes);
     }
 
     private static void flush(Map<BatchKey, BatchBuilder> run, List<Submission> submissions, List<RenderBatch> baked,

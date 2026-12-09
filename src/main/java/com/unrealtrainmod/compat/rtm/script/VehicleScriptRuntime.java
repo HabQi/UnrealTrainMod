@@ -99,7 +99,7 @@ public final class VehicleScriptRuntime implements AutoCloseable {
         var vehicleView = adapter.sample(entity, partialTick, wheelDegrees(), light);
         boolean completed = false;
         try {
-            invoke(context, vehicleView, partialTick);
+            invoke(context, "render", vehicleView, partialTick);
             context.submit(queue, source);
             completed = true;
             return true;
@@ -116,21 +116,25 @@ public final class VehicleScriptRuntime implements AutoCloseable {
     }
 
     List<VehicleScriptSnapshot.Draw> capture(RtmVehicleView vehicleView) throws ScriptException, NoSuchMethodException {
+        return capture("render", vehicleView);
+    }
+
+    List<VehicleScriptSnapshot.Draw> capture(String function, RtmVehicleView vehicleView) throws ScriptException, NoSuchMethodException {
         var context = new ScriptDrawContext(renderer.parts(), new PoseStack(), VehicleScriptSnapshot.AMBIENT_LIGHT);
         try {
-            invoke(context, vehicleView, 0.0f);
+            invoke(context, function, vehicleView, 0.0f);
             return context.capture();
         } finally {
             context.restore();
         }
     }
 
-    private void invoke(ScriptDrawContext context, RtmVehicleView vehicleView, float partialTick)
+    private void invoke(ScriptDrawContext context, String function, RtmVehicleView vehicleView, float partialTick)
             throws ScriptException, NoSuchMethodException {
         renderer.context(context);
         GL11.attach(context);
         try {
-            instance.invoke("render", vehicleView, 0, partialTick);
+            instance.invoke(function, vehicleView, 0, partialTick);
         } finally {
             GL11.detach();
             renderer.context(null);

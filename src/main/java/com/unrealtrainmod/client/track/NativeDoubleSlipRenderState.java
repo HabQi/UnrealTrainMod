@@ -35,26 +35,28 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
     final NativeDoubleSlipLayout layout;
     final Map<String, NativeTurnoutRenderState> machines = new LinkedHashMap<>();
     final Map<Long, RailTrackMeshData> fixed;
-    private final Map<String,List<Source>> originals;
-    private final List<Source> fittings;
-    private Map<Long,RailTrackMeshData> fixedLod;
+    final Map<Long, RailTrackMeshData> fixedLod;
     NativeTurnoutLoading.Trace loading;
 
     NativeDoubleSlipRenderState(NativeDoubleSlipLayout base, ClientRailModelManager.Model model) {
         loading = NativeTurnoutLoading.current();
-        originals = NativeTurnoutModels.sources(model.parts());
+        var originals = NativeTurnoutModels.sources(model.parts());
+        var alternatives = model.nativeLod();
         var preparedGeometry = NativeDoubleSlipFittingMeshes.prepare(base,originals);
         layout = preparedGeometry.layout();
-        fittings = preparedGeometry.sources();
-        fixed = bakeChunks(fittings);
+        var fittings = preparedGeometry.sources();
+        fixed = bakeChunks(originals, fittings);
+        fixedLod = alternatives.isEmpty() ? fixed : bakeChunks(NativeTurnoutModels.lodSources(originals, alternatives),
+                NativeDoubleSlipFittingMeshes.lod(layout, fittings, alternatives));
         try {
-            for (var machine : machineControls(layout)) try (var prepared = new PreparedMachine(layout, machine, originals)) {
-                machines.put(machine.name(), new NativeTurnoutRenderState(prepared.layout, prepared.sources, TrackStaticBuffers.WORLD));
+            for (var machine : machineControls(layout)) try (var prepared = new PreparedMachine(layout, machine, originals, alternatives)) {
+                machines.put(machine.name(), new NativeTurnoutRenderState(prepared.layout, prepared.sources, prepared.alternatives,
+                        TrackStaticBuffers.WORLD));
             }
         } catch (RuntimeException | Error failure) { close(); throw failure; }
     }
 
-    private Map<Long,RailTrackMeshData> bakeChunks(List<Source> fittings) {
+    private Map<Long,RailTrackMeshData> bakeChunks(Map<String,List<Source>> originals, List<Source> fittings) {
         var chunks = new LinkedHashMap<Long, RailMeshAccumulator>();
         var position = new Vector3f(); var normal = new Vector3f();
         bakeFixed(layout,originals,fittings,layout.origin(),(sources,matrix) -> {
@@ -107,8 +109,7 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
         return data != null ? data : new RailTrackMeshData(chunkOrigin(layout, chunk), new TrackMeshData.Bounds(0,0,0,0,0,0), List.of());
     }
 
-    RailTrackMeshData buildLodData(long chunk, Map<String, List<Source>> alternatives) {
-        if (fixedLod == null) fixedLod = bakeChunks(NativeDoubleSlipFittingMeshes.lod(layout, fittings, alternatives));
+    RailTrackMeshData buildLodData(long chunk) {
         var data = fixedLod.get(chunk);
         return data != null ? data : new RailTrackMeshData(chunkOrigin(layout, chunk), new TrackMeshData.Bounds(0,0,0,0,0,0), List.of());
     }
@@ -166,8 +167,9 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
             return new Matrix4f().translation((float)(start.x()-origin.x()),(float)(start.y()-origin.y()),
                     (float)(start.z()-origin.z())).rotateY((float)yaw).scale((float)scale);
         }
+        String railName() { return shape.side() > 0 ? "railL" : "railR"; }
         List<Source> sources(Map<String, List<Source>> originals) {
-            return originals.get(shape.side() > 0 ? "railL" : "railR").stream()
+            return originals.get(railName()).stream()
                     .map(source -> NativeTurnoutModels.slipStrip(source,shape)).toList();
         }
         NativeTurnoutLayout.Motion motion(NativeTurnoutLayout.Motion next, double rotation, boolean opensInNormal) {
@@ -179,7 +181,9 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
     private static final class PreparedMachine implements AutoCloseable {
         final NativeTurnoutLayout layout;
         final Map<String,List<Source>> sources = new LinkedHashMap<>();
-        PreparedMachine(NativeDoubleSlipLayout slip, Control machine, Map<String,List<Source>> originals) {
+        final Map<String,List<Source>> alternatives = new LinkedHashMap<>();
+        PreparedMachine(NativeDoubleSlipLayout slip, Control machine, Map<String,List<Source>> originals,
+                        Map<String,List<Source>> far) {
             var parts = new ArrayList<NativeTurnoutLayout.Part>();
             try {
                 for (var blade : machine.blades()) {
@@ -190,6 +194,7 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
                         next = frame.motion(next,link.rotation(),blade.opensInNormal());
                         String name = Integer.toString(parts.size());
                         sources.put(name,frame.sources(originals));
+                        if (far.containsKey(frame.railName())) alternatives.put(name, frame.sources(far));
                         parts.add(new NativeTurnoutLayout.Part(name,frame.start(),frame.yaw(),0,0,0,0,0,null,null,null,next));
                     }
                 }
@@ -197,6 +202,7 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
             layout = new NativeTurnoutLayout(slip.origin(),slip.scale(),parts,parts.size());
         }
         @Override public void close() {
+            for (var group : alternatives.values()) group.forEach(NativeTurnoutModels::release);
             for (var group : sources.values()) group.forEach(NativeTurnoutModels::release);
         }
     }
@@ -213,7 +219,7 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
             for (var source : sources) NativeTurnoutMeshes.append(output,source,source.mesh(),transform,position,normal);
         });
         var positions = TrackAssemblyDefinition.DOUBLE_SLIP.initialState().controls();
-        for (var machine : machineControls(layout)) try (var prepared = new PreparedMachine(layout,machine,originals)) {
+        for (var machine : machineControls(layout)) try (var prepared = new PreparedMachine(layout,machine,originals,Map.of())) {
             var sources = NativeTurnoutMeshes.prepare(prepared.layout,prepared.sources);
             try {
                 float movement = positions.get(machine.name()) == SwitchPosition.REVERSE ? 1 : 0;

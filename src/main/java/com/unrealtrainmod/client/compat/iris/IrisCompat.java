@@ -205,7 +205,10 @@ public final class IrisCompat {
     }
 
     public static void onFramePost(RenderFrameEvent.Post event) {
-        if (active && Minecraft.getInstance().level != null) IrisGeometryCache.endFrame();
+        if (Minecraft.getInstance().level != null) {
+            if (active) IrisGeometryCache.endFrame();
+            TrackWorldRenderer.endFrame();
+        }
         com.unrealtrainmod.client.wiring.WiringRenderCache.endFrame();
         com.unrealtrainmod.client.GpuResidency.endFrame();
         com.unrealtrainmod.client.texture.TexturePixelCache.endFrame();

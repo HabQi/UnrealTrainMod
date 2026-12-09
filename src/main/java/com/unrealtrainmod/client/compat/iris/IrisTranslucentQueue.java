@@ -17,7 +17,7 @@ public final class IrisTranslucentQueue {
         private IrisGeometryCache.Mesh mesh;
         private RenderType type;
         private Matrix4f view;
-        private int light;
+        private int light, opaqueLightCount;
 
         void set(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f view, int light) {
             this.mesh = mesh;
@@ -40,30 +40,56 @@ public final class IrisTranslucentQueue {
         private final LinkedHashMap<RenderType, List<Draw>> materials = new LinkedHashMap<>();
         private final List<List<Draw>> materialLists = new ArrayList<>();
         private final List<Draw> lights = new ArrayList<>();
-        private int drawCount, materialCount;
+        private final List<Draw> backgroundLights = new ArrayList<>();
+        private int drawCount, materialCount, remainingLights;
 
         private void capture() {
             IrisCompat.currentIdentity(identity);
             projection.set(RenderSystem.getProjectionMatrix());
         }
 
-        void add(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f view, int light, boolean lightLayer) {
+        private Draw next(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f view, int light) {
             if (drawCount == draws.size()) draws.add(new Draw());
             var draw = draws.get(drawCount++);
             draw.set(mesh, type, view, light);
-            if (lightLayer) lights.add(draw);
-            else {
-                var group = materials.get(type);
-                if (group == null) {
-                    if (materialCount == materialLists.size()) materialLists.add(new ArrayList<>());
-                    group = materialLists.get(materialCount++);
-                    materials.put(type, group);
-                }
-                group.add(draw);
+            return draw;
+        }
+
+        void add(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f view, int light) {
+            var group = materials.get(type);
+            if (group == null) {
+                if (materialCount == materialLists.size()) materialLists.add(new ArrayList<>());
+                group = materialLists.get(materialCount++);
+                materials.put(type, group);
+            }
+            group.add(next(mesh, type, view, light));
+        }
+
+        void addLight(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f view, int light, int opaqueLightCount) {
+            var draw = next(mesh, type, view, light);
+            draw.opaqueLightCount = opaqueLightCount;
+            lights.add(draw);
+            if (opaqueLightCount < mesh.vertices) remainingLights++;
+            if (opaqueLightCount != 0) {
+                backgroundLights.add(draw);
+                hasBackgroundLights = true;
             }
         }
 
-        private void draw() {
+        private void drawBackgroundLights() {
+            if (backgroundLights.isEmpty()) return;
+            IrisCompat.restoreTrackIdentity(identity);
+            try (var metrics = IrisRenderStats.beginTranslucentDraw(); var scope = IrisDrawScope.backgroundLight()) {
+                for (var draw : backgroundLights) {
+                    scope.drawCachedRange(draw.mesh, draw.mesh.firstVertex, draw.opaqueLightCount,
+                            draw.type, draw.view, projection, draw.light);
+                    IrisRenderStats.lightGpu(draw.opaqueLightCount / 3);
+                }
+            }
+        }
+
+        private void draw(boolean background) {
+            if (materials.isEmpty() && (background ? remainingLights == 0 : lights.isEmpty())) return;
             IrisCompat.restoreTrackIdentity(identity);
             try (var metrics = IrisRenderStats.beginTranslucentDraw(); var scope = IrisDrawScope.entity()) {
                 for (var material : materials.values()) for (var draw : material) {
@@ -71,8 +97,12 @@ public final class IrisTranslucentQueue {
                     IrisRenderStats.gpu(draw.mesh.vertices / 3);
                 }
                 for (var draw : lights) {
-                    scope.drawCached(draw.mesh, draw.type, draw.view, projection, draw.light);
-                    IrisRenderStats.lightGpu(draw.mesh.vertices / 3);
+                    int skipped = background ? draw.opaqueLightCount : 0;
+                    int vertices = draw.mesh.vertices - skipped;
+                    if (vertices == 0) continue;
+                    scope.drawCachedRange(draw.mesh, draw.mesh.firstVertex + skipped, vertices,
+                            draw.type, draw.view, projection, draw.light);
+                    IrisRenderStats.lightGpu(vertices / 3);
                 }
             }
         }
@@ -81,14 +111,16 @@ public final class IrisTranslucentQueue {
             materials.clear();
             for (int i = 0; i < materialCount; i++) materialLists.get(i).clear();
             lights.clear();
+            backgroundLights.clear();
             for (int i = 0; i < drawCount; i++) draws.get(i).clear();
-            drawCount = materialCount = 0;
+            drawCount = materialCount = remainingLights = 0;
         }
     }
 
     private static final ArrayList<Batch> BATCHES = new ArrayList<>();
     private static final int[] DRAW_IDENTITY = new int[3];
     private static int batchCount;
+    private static boolean hasBackgroundLights;
 
     private IrisTranslucentQueue() {}
 
@@ -105,7 +137,9 @@ public final class IrisTranslucentQueue {
         try {
             IrisCompat.currentIdentity(DRAW_IDENTITY);
             try {
-                for (int i = 0; i < batchCount; i++) BATCHES.get(i).draw();
+                boolean background = hasBackgroundLights && IrisEmissivePass.supportsBackground();
+                if (background) for (int i = 0; i < batchCount; i++) BATCHES.get(i).drawBackgroundLights();
+                for (int i = 0; i < batchCount; i++) BATCHES.get(i).draw(background);
             } finally {
                 IrisCompat.restoreTrackIdentity(DRAW_IDENTITY);
             }
@@ -118,11 +152,13 @@ public final class IrisTranslucentQueue {
     static void clear() {
         for (int i = 0; i < batchCount; i++) BATCHES.get(i).clear();
         batchCount = 0;
+        hasBackgroundLights = false;
     }
 
     /** World and pipeline teardown also release the pooled workspace. Geometry belongs to its cache. */
     static void release() {
         clear();
+        IrisEmissivePass.clearBackgroundSupport();
         BATCHES.clear();
         BATCHES.trimToSize();
     }

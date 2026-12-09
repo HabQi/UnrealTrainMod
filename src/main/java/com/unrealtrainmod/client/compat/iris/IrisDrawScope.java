@@ -27,6 +27,9 @@ import org.lwjgl.system.MemoryUtil;
 
 /** Owned drawing range: continuous draws retain Iris state until the material or matrices change. */
 public final class IrisDrawScope implements AutoCloseable {
+    private static final int[] BACKGROUND_LIGHT_TARGET = {GL11.GL_NONE, GL11.GL_NONE, GL11.GL_NONE, GL30.GL_COLOR_ATTACHMENT3};
+    private static final int[] EMISSIVE_TARGETS = {GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1,
+            GL30.GL_COLOR_ATTACHMENT2, GL30.GL_COLOR_ATTACHMENT3};
     private static IrisDrawScope current;
     private final IrisRenderStats.Scope metrics = IrisRenderStats.beginScope();
     private final IrisDrawScope previous = current;
@@ -41,7 +44,8 @@ public final class IrisDrawScope implements AutoCloseable {
     private final int[] viewport = new int[4], textures = new int[3], bindings = new int[3];
     private final float[] color = RenderSystem.getShaderColor().clone();
     private final int[] identity, drawIdentity;
-    private final boolean entity;
+    private final boolean entity, backgroundLight;
+    private int backgroundFramebuffer;
     private boolean retainShader, lastDrawAppliedShader;
     private final Map<Integer, int[]> constants = new LinkedHashMap<>();
     private RenderType activeType;
@@ -51,19 +55,21 @@ public final class IrisDrawScope implements AutoCloseable {
 
     public IrisDrawScope() { this(false, false); }
     public static IrisDrawScope entity() { return new IrisDrawScope(true, false); }
+    static IrisDrawScope backgroundLight() { return new IrisDrawScope(true, false, false, true); }
     /** World preview models use the entity phase with a neutral, non-item identity. */
-    public static IrisDrawScope preview() { return new IrisDrawScope(true, false, true); }
+    public static IrisDrawScope preview() { return new IrisDrawScope(true, false, true, false); }
     /** HandRenderer already owns the hand phase and projection; do not wrap it as an entity pass. */
     public static IrisDrawScope hand() { return new IrisDrawScope(false, true); }
     public static IrisDrawScope current() { return current; }
     public boolean lastDrawAppliedShader() { return lastDrawAppliedShader; }
 
     private IrisDrawScope(boolean entity, boolean hand) {
-        this(entity, hand, false);
+        this(entity, hand, false, false);
     }
 
-    private IrisDrawScope(boolean entity, boolean hand, boolean preview) {
+    private IrisDrawScope(boolean entity, boolean hand, boolean preview, boolean backgroundLight) {
         this.entity = entity;
+        this.backgroundLight = backgroundLight;
         retainShader = entity;
         RenderSystem.backupGlState(state);
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
@@ -77,6 +83,7 @@ public final class IrisDrawScope implements AutoCloseable {
         drawIdentity = (entity || hand) && !preview ? identity : new int[3];
         if ((!entity && !hand) || preview) IrisCompat.restoreTrackIdentity(drawIdentity);
         current = this;
+        if (backgroundLight) IrisEmissivePass.setBackgroundDrawing(true);
         if (metrics != null) metrics.captured();
     }
 
@@ -92,6 +99,10 @@ public final class IrisDrawScope implements AutoCloseable {
         endBatch();
         type.setupRenderState();
         activeType = type;
+        if (backgroundLight) {
+            RenderSystem.depthFunc(GL11.GL_EQUAL);
+            RenderSystem.depthMask(false);
+        }
         if (metrics != null) metrics.setups++;
         return true;
     }
@@ -176,6 +187,11 @@ public final class IrisDrawScope implements AutoCloseable {
             shader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, projection, Minecraft.getInstance().getWindow());
             appliedShader = shader;
             shader.apply();
+            if (backgroundLight && backgroundFramebuffer == 0) {
+                // Iris binds the current HDR attachment when it applies the emissive shader.
+                backgroundFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+                GL20.glDrawBuffers(BACKGROUND_LIGHT_TARGET);
+            }
             lastDrawAppliedShader = true;
             appliedView.set(modelView);
             appliedProjection.set(projection);
@@ -190,8 +206,9 @@ public final class IrisDrawScope implements AutoCloseable {
         } else if (ranges != null) {
             long address = MemoryUtil.memAddress(ranges);
             GL14.nglMultiDrawArrays(GL11.GL_TRIANGLES, address, address + (long) rangeCount * Integer.BYTES, rangeCount);
-        } else if (mesh != null && mesh.shared) GL11.glDrawArrays(GL11.GL_TRIANGLES, firstVertex, vertices);
-        else buffer.draw();
+        } else if (mesh != null && (mesh.shared || firstVertex != mesh.firstVertex || vertices != mesh.vertices)) {
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, firstVertex, vertices);
+        } else buffer.draw();
         if (!retainShader) {
             appliedShader = null;
             try { shader.clear(); }
@@ -216,8 +233,15 @@ public final class IrisDrawScope implements AutoCloseable {
     }
 
     private void restore() {
-        try { endBatch(); }
+        try {
+            if (backgroundFramebuffer != 0) {
+                GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, backgroundFramebuffer);
+                GL20.glDrawBuffers(EMISSIVE_TARGETS);
+            }
+            endBatch();
+        }
         finally {
+            if (backgroundLight) IrisEmissivePass.setBackgroundDrawing(false);
             for (var entry : constants.entrySet()) {
                 int[] v = entry.getValue();
                 GL30.glVertexAttribI4i(entry.getKey(), v[0], v[1], v[2], v[3]);

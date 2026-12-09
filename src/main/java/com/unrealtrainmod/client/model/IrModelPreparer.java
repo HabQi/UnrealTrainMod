@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.Pattern;
 import net.minecraft.resources.ResourceLocation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -35,9 +36,11 @@ import org.slf4j.LoggerFactory;
 /** Compiles object-level chains once, so frame rendering neither scans names nor duplicates animated objects. */
 final class IrModelPreparer {
     private static final Logger LOGGER = LoggerFactory.getLogger(IrModelPreparer.class);
+    private static final Pattern PANTOGRAPH = Pattern.compile("(?i)(?:^|[^a-z])(?:pantograph|panto|t?sdg)(?=[^a-z]|$)|受[电電]弓");
     private record Resource(PackageAsset asset, float scale) {}
     private record Missing(ModelSource source, Resource resource, int track) {}
-    private record Selection(VehiclePartRole role, IrModelComponent component, List<IrAnimationBinding> animations, IrLightingDefinition.Rule lighting) {}
+    private record Selection(VehiclePartRole role, IrModelComponent component, List<IrAnimationBinding> animations,
+                             IrLightingDefinition.Rule lighting, boolean distant) {}
     private record PackingKey(List<ModelPart> parts, boolean ordered) {}
     private record MaterialState(ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided) {}
     private record VertexMaterial(float[] vertices, int[] colors, MaterialState material) {}
@@ -128,8 +131,12 @@ final class IrModelPreparer {
             var stats = new PackingStats();
             var frames = new HashMap<Integer, IrAnimatrix>();
             var chains = new HashMap<String, List<IrAnimationBinding>>();
+            var pantographTracks = new HashSet<Integer>();
             for (int i = 0; i < definition.animations().size(); i++) {
                 var animation = definition.animations().get(i);
+                var animationPath = animation.asset().entry();
+                if (pantographControl(definition, animation.controlGroup())
+                        || pantograph(animationPath.substring(animationPath.lastIndexOf('/') + 1))) pantographTracks.add(i);
                 var resource = new Resource(animation.asset(), source.scale());
                 if (!resources.containsKey(resource)) {
                     try {
@@ -158,19 +165,30 @@ final class IrModelPreparer {
             }
             var staticParts = new EnumMap<VehiclePartRole, List<ModelPart>>(VehiclePartRole.class);
             var rigidParts = new EnumMap<VehiclePartRole, List<ModelPart>>(VehiclePartRole.class);
+            var rigidLighting = new EnumMap<VehiclePartRole, Map<IrLightingDefinition.Rule, List<ModelPart>>>(VehiclePartRole.class);
             var selected = new LinkedHashMap<Selection, List<ModelPart>>();
             for (var part : parts) {
                 if (!part.visible()) continue;
                 var component = namedComponents.get(part.name());
                 var chain = chains.getOrDefault(part.name(), List.of());
                 var role = role(part.name(), component);
-                rigidParts.computeIfAbsent(role, ignored -> new ArrayList<>()).add(part);
                 var lighting = definition.lighting().objects().get(part.name());
+                boolean distant = lighting != null && (lighting.flare() != null
+                        || !lighting.interior() && lighting.knownGroup() && (lighting.group() != null || lighting.emissive()));
+                distant |= component != null && pantographControl(definition, component.controlGroup());
+                distant |= chain.stream().anyMatch(animation -> pantographTracks.contains(animation.animation()));
+                if (!distant) {
+                    rigidParts.computeIfAbsent(role, ignored -> new ArrayList<>()).add(part);
+                    if (interiorLighting(lighting)) rigidLighting.computeIfAbsent(role, ignored -> new LinkedHashMap<>())
+                            .computeIfAbsent(lighting, ignored -> new ArrayList<>()).add(part);
+                }
                 if (component == null && chain.isEmpty() && lighting == null) staticParts.computeIfAbsent(role, ignored -> new ArrayList<>()).add(part);
-                else selected.computeIfAbsent(new Selection(role, component, List.copyOf(chain), lighting), ignored -> new ArrayList<>()).add(part);
+                else selected.computeIfAbsent(new Selection(role, component, List.copyOf(chain), lighting, distant), ignored -> new ArrayList<>()).add(part);
             }
             var staticSelections = new EnumMap<VehiclePartRole, PartSelection>(VehiclePartRole.class);
             var moving = new EnumMap<VehiclePartRole, List<IrModelPart>>(VehiclePartRole.class);
+            var distantParts = new EnumMap<VehiclePartRole, List<IrModelPart>>(VehiclePartRole.class);
+            var distantAnimations = new HashMap<Integer, IrAnimatrix>();
             for (var role : VehiclePartRole.values()) {
                 var selection = pack(staticParts.getOrDefault(role, List.of()), false, packedSelections, stats);
                 staticSelections.put(role, selection);
@@ -188,22 +206,38 @@ final class IrModelPreparer {
                                 key.lighting().flare().texture(), exception.getMessage());
                     }
                 }
-                moving.get(key.role()).add(new IrModelPart(key.component(), selection, key.animations(), key.lighting(), flareTexture));
+                var part = new IrModelPart(key.component(), selection, key.animations(), key.lighting(), flareTexture);
+                moving.get(key.role()).add(part);
+                if (key.distant()) {
+                    distantParts.computeIfAbsent(key.role(), ignored -> new ArrayList<>()).add(part);
+                    for (var animation : key.animations()) distantAnimations.put(animation.animation(), animation.frames());
+                }
                 if (key.component() == null) stats.animationOnly++;
                 else if (key.animations().isEmpty()) stats.componentOnly++;
                 else stats.combined++;
                 if (key.component() != null && key.component().kind() == IrModelComponent.Kind.WHEEL) stats.wheels++;
             });
             moving.replaceAll((role, values) -> List.copyOf(values));
+            distantParts.replaceAll((role, values) -> List.copyOf(values));
             var rigidSelections = new EnumMap<VehiclePartRole, PartSelection>(VehiclePartRole.class);
+            var rigidLightingParts = new EnumMap<VehiclePartRole, List<IrModelPart>>(VehiclePartRole.class);
             for (var role : VehiclePartRole.values()) {
                 var selection = staticSelections.get(role);
                 if (!moving.get(role).isEmpty()) {
-                    // The initial material packing already made the visible ranges of this role contiguous.
-                    selection = PartSelection.grouped(rigidParts.get(role));
+                    // Keep gaps for distant moving ranges without copying the rigid indices.
+                    selection = PartSelection.grouped(rigidParts.getOrDefault(role, List.of()));
                     batches.addAll(selection.batches());
                 }
                 rigidSelections.put(role, selection);
+                var interior = rigidLighting.get(role);
+                if (interior != null) {
+                    var groups = new ArrayList<IrModelPart>();
+                    var unlit = rigidParts.get(role).stream()
+                            .filter(part -> !interiorLighting(definition.lighting().objects().get(part.name()))).toList();
+                    addRigidPart(groups, batches, unlit, null);
+                    interior.forEach((rule, objects) -> addRigidPart(groups, batches, objects, rule));
+                    rigidLightingParts.put(role, List.copyOf(groups));
+                }
             }
             var motions = new HashMap<ModelPart, IrModelPart>();
             moving.values().forEach(values -> values.forEach(value -> value.selection().parts().forEach(part -> motions.put(part, value))));
@@ -217,7 +251,8 @@ final class IrModelPreparer {
             }
             picking.replaceAll((role, values) -> List.copyOf(values));
             result.put(definition, new IrModelBinding(Map.copyOf(staticSelections), Map.copyOf(moving),
-                    Map.copyOf(frames), Map.copyOf(picking), Map.copyOf(rigidSelections)));
+                    Map.copyOf(frames), Map.copyOf(picking), Map.copyOf(rigidSelections),
+                    Map.copyOf(rigidLightingParts), Map.copyOf(distantParts), Map.copyOf(distantAnimations)));
             LOGGER.info("IR batching {} binding={}: staticCutout {} -> {}, animatedCutout {} -> {}; "
                             + "cutoutTriangles {} -> {}; cutoutStates={} animatedGroups={} newIndexBytes={} extraVertexBytes=0",
                     source.model(), ++bindingIndex, stats.staticBefore, stats.staticAfter, stats.movingBefore, stats.movingAfter,
@@ -225,17 +260,38 @@ final class IrModelPreparer {
             if (ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean()) {
                 LOGGER.info("IR batch layout {} binding={}: staticOpaque={} [cutout={} mixed={} blend={}]; "
                                 + "animatedOpaque={} [cutout={} mixed={} blend={}]; "
-                                + "transformGroups={} [componentOnly={} animationOnly={} combined={} wheels={}]; animatedOpaqueHistogram={} "
+                            + "transformGroups={} [componentOnly={} animationOnly={} combined={} wheels={}]; distantGroups={} animatedOpaqueHistogram={} "
                                 + "| cutoutPacking staticVertexMaterialGroups={} animatedVertexMaterialGroups={}",
                         source.model(), bindingIndex, stats.staticAfter + stats.staticMixed,
                         stats.staticAfter, stats.staticMixed, stats.staticBlend, stats.movingAfter + stats.movingMixed,
                         stats.movingAfter, stats.movingMixed, stats.movingBlend, selected.size(),
-                        stats.componentOnly, stats.animationOnly, stats.combined, stats.wheels, stats.movingOpaqueHistogram,
+                        stats.componentOnly, stats.animationOnly, stats.combined, stats.wheels,
+                        distantParts.values().stream().mapToInt(List::size).sum(), stats.movingOpaqueHistogram,
                         stats.staticCutoutBuckets, stats.movingCutoutBuckets);
             }
         }
         return Map.copyOf(result);
     }
+
+    private static boolean interiorLighting(IrLightingDefinition.Rule rule) {
+        return rule != null && rule.interior() && rule.knownGroup();
+    }
+
+    private static void addRigidPart(List<IrModelPart> groups, List<RenderBatch> batches, List<ModelPart> parts,
+                                     IrLightingDefinition.Rule lighting) {
+        var selection = PartSelection.grouped(parts);
+        if (selection.batches().isEmpty()) return;
+        batches.addAll(selection.batches());
+        groups.add(new IrModelPart(null, selection, List.of(), lighting, null));
+    }
+
+    private static boolean pantographControl(IrVehicleDefinition definition, String group) {
+        if (group == null) return false;
+        var control = definition.controls().get(group);
+        return pantograph(group) || control != null && pantograph(control.label());
+    }
+
+    private static boolean pantograph(String name) { return name != null && PANTOGRAPH.matcher(name).find(); }
 
     private static PartSelection pack(List<ModelPart> objects, boolean ordered,
                                       Map<PackingKey, PartSelection.Packed> cache, PackingStats stats) {

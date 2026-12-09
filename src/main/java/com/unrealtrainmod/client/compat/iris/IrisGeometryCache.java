@@ -165,6 +165,28 @@ public final class IrisGeometryCache {
         return entry != null && entry.failed;
     }
 
+    /** Reuse a published source range; a distant vehicle alone never starts a full shared upload. */
+    static Mesh requestRangeOpaque(IndexedMesh mesh, int first, int count, boolean opaque) {
+        var entry = SHARED.get(new SharedKey(mesh, opaque));
+        var view = residentOpaque(entry, first, count);
+        if (view == null) return requestVehicle(mesh, first, count, opaque);
+        entry.requestedFrame = frame;
+        entry.requestedNanos = frameNanos;
+        IrisRenderStats.cache(true);
+        return view;
+    }
+
+    static boolean rangeOpaqueFailed(IndexedMesh mesh, int first, int count, boolean opaque) {
+        var entry = ENTRIES.get(new Key(mesh, first, count, opaque, false));
+        return entry != null && entry.failed && residentOpaque(SHARED.get(new SharedKey(mesh, opaque)), first, count) == null;
+    }
+
+    private static Mesh residentOpaque(SharedEntry entry, int first, int count) {
+        if (entry == null || entry.storage.buffer == null) return null;
+        var range = entry.ranges.get(((long)first << 32) | (count & 0xffffffffL));
+        return range != null && range.mesh.ready() ? range.mesh : null;
+    }
+
     private static SharedEntry registerOpaque(IndexedMesh mesh, int first, int count, boolean opaque) {
         var key = new SharedKey(mesh, opaque);
         var entry = SHARED.computeIfAbsent(key, SharedEntry::new);

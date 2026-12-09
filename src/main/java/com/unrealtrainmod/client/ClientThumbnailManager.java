@@ -134,6 +134,8 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
         var minecraft = Minecraft.getInstance();
         if (!ready || visible.isEmpty() || minecraft.getOverlay() != null
                 || !(minecraft.screen instanceof TrainModelScreen || minecraft.screen instanceof RailModelScreen)) return;
+        if ((minecraft.screen instanceof TrainModelScreen train && train.previewPreparing())
+                || (minecraft.screen instanceof RailModelScreen rail && rail.previewPreparing())) return;
         var key = visible.iterator().next();
         var entry = entries.get(key);
         try {

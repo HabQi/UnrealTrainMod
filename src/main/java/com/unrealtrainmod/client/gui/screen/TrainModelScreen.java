@@ -109,6 +109,8 @@ public final class TrainModelScreen extends BaseTrainScreen {
                 TrainIconButton.Icon.CLOSE, this::onClose);
     }
 
+    public boolean previewPreparing() { return preview != null && preview.preparing(); }
+
     private void selectModel(VehicleDefinition model) {
         selected = model;
         preview.setModel(model.id());

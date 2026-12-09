@@ -20,6 +20,8 @@ import com.unrealtrainmod.resource.cache.ModelCache.Codec;
 import com.unrealtrainmod.resource.cache.ModelCache.Reader;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -31,6 +33,10 @@ import static com.unrealtrainmod.resource.cache.ModelCache.Reader.require;
 
 /** Lossless, explicit layouts; references are ZIP entry names rebound to the owning package on read. */
 public final class ModelCacheCodecs {
+    private static final int MESH_BLOCK_BYTES = 64 * 1024;
+    private static final int VERTEX_FLOATS = 8;
+    private static final int VERTEX_BYTES = VERTEX_FLOATS * Float.BYTES + Integer.BYTES;
+
     private ModelCacheCodecs() {}
 
     /** Material names retain diagnostics for unused authored materials; RTM bindings are never cached. */
@@ -247,7 +253,7 @@ public final class ModelCacheCodecs {
                 require(material >= -1 && material < materialCount, "Invalid face material");
                 int[] indices = new int[corners], colors = new int[corners];
                 float[] uv = new float[corners * 2];
-                for (int c = 0; c < corners; c++) indices[c] = index(input, vertexCount);
+                for (int c = 0; c < corners; c++) indices[c] = checkedIndex(input.readInt(), vertexCount);
                 for (int c = 0; c < uv.length; c++) uv[c] = input.number();
                 for (int c = 0; c < corners; c++) colors[c] = input.readInt();
                 float[] normals = null;
@@ -286,8 +292,7 @@ public final class ModelCacheCodecs {
         }
     }
 
-    private static int index(Reader input, int vertices) throws IOException {
-        int index = input.readInt();
+    private static int checkedIndex(int index, int vertices) throws IOException {
         require(index >= 0 && index < vertices, "Index outside vertex array");
         return index;
     }
@@ -297,6 +302,7 @@ public final class ModelCacheCodecs {
         require(triangles > 0 && fanFallbacks >= 0, "Invalid mesh counts");
         int partCount = input.count(9);
         var parts = new ArrayList<ModelMesh.Part>(partCount);
+        var block = ByteBuffer.allocate(MESH_BLOCK_BYTES).order(ByteOrder.BIG_ENDIAN);
         long actualTriangles = 0;
         for (int p = 0; p < partCount; p++) {
             String name = input.text();
@@ -305,20 +311,9 @@ public final class ModelCacheCodecs {
             var batches = new ArrayList<ModelMesh.Batch>(batchCount);
             for (int b = 0; b < batchCount; b++) {
                 var material = material(input);
-                int vertexCount = input.count(36);
-                require(vertexCount <= Integer.MAX_VALUE / 8, "Invalid mesh vertex count");
-                float[] vertices = new float[vertexCount * 8];
-                int[] colors = new int[vertexCount];
-                for (int v = 0; v < vertexCount; v++) {
-                    for (int a = 0; a < 8; a++) vertices[v * 8 + a] = input.number();
-                    colors[v] = input.readInt();
-                }
-                int indexCount = input.count(4);
-                require(indexCount % 3 == 0, "Incomplete triangle indices");
-                int[] indices = new int[indexCount];
-                for (int i = 0; i < indexCount; i++) indices[i] = index(input, vertexCount);
-                actualTriangles += indexCount / 3;
-                batches.add(new ModelMesh.Batch(material, new IndexedMesh(vertices, colors, indices)));
+                var mesh = readMeshBatch(input, block);
+                actualTriangles += mesh.indices().length / 3;
+                batches.add(new ModelMesh.Batch(material, mesh));
             }
             parts.add(new ModelMesh.Part(name, visible, List.copyOf(batches)));
         }
@@ -326,7 +321,50 @@ public final class ModelCacheCodecs {
         return new ModelMesh(List.copyOf(parts), triangles, fanFallbacks);
     }
 
+    private static IndexedMesh readMeshBatch(Reader input, ByteBuffer block) throws IOException {
+        int vertexCount = input.count(VERTEX_BYTES);
+        require(vertexCount <= Integer.MAX_VALUE / VERTEX_FLOATS, "Invalid mesh vertex count");
+        float[] vertices = new float[vertexCount * VERTEX_FLOATS];
+        int[] colors = new int[vertexCount];
+        // v5 interleaves eight floats and one ARGB int for each vertex.
+        for (int first = 0; first < vertexCount;) {
+            int count = Math.min(vertexCount - first, block.capacity() / VERTEX_BYTES);
+            readBlock(input, block, count * VERTEX_BYTES);
+            int end = first + count;
+            for (int vertex = first; vertex < end; vertex++) {
+                int offset = vertex * VERTEX_FLOATS;
+                for (int axis = 0; axis < VERTEX_FLOATS; axis++) {
+                    float number = block.getFloat();
+                    require(Float.isFinite(number), "Non-finite number");
+                    vertices[offset + axis] = number;
+                }
+                colors[vertex] = block.getInt();
+            }
+            first = end;
+        }
+
+        int indexCount = input.count(Integer.BYTES);
+        require(indexCount % 3 == 0, "Incomplete triangle indices");
+        int[] indices = new int[indexCount];
+        for (int first = 0; first < indexCount;) {
+            int count = Math.min(indexCount - first, block.capacity() / Integer.BYTES);
+            readBlock(input, block, count * Integer.BYTES);
+            int end = first + count;
+            for (int index = first; index < end; index++) {
+                indices[index] = checkedIndex(block.getInt(), vertexCount);
+            }
+            first = end;
+        }
+        return new IndexedMesh(vertices, colors, indices);
+    }
+
+    private static void readBlock(Reader input, ByteBuffer block, int bytes) throws IOException {
+        input.readFully(block.array(), 0, bytes);
+        block.clear().limit(bytes);
+    }
+
     private static void mesh(DataOutputStream output, ModelMesh value) throws IOException {
+        var block = ByteBuffer.allocate(MESH_BLOCK_BYTES).order(ByteOrder.BIG_ENDIAN);
         output.writeInt(value.triangleCount()); output.writeInt(value.fanFallbackCount());
         output.writeInt(value.parts().size());
         for (var part : value.parts()) {
@@ -334,16 +372,35 @@ public final class ModelCacheCodecs {
             output.writeInt(part.batches().size());
             for (var batch : part.batches()) {
                 material(output, batch.material());
-                var mesh = batch.mesh();
-                output.writeInt(mesh.colors().length);
-                for (int v = 0; v < mesh.colors().length; v++) {
-                    for (int a = 0; a < 8; a++) output.writeFloat(mesh.vertices()[v * 8 + a]);
-                    output.writeInt(mesh.colors()[v]);
-                }
-                output.writeInt(mesh.indices().length);
-                for (int index : mesh.indices()) output.writeInt(index);
+                writeMeshBatch(output, block, batch.mesh());
             }
         }
+    }
+
+    private static void writeMeshBatch(DataOutputStream output, ByteBuffer block, IndexedMesh mesh) throws IOException {
+        float[] vertices = mesh.vertices();
+        int[] colors = mesh.colors();
+        output.writeInt(colors.length);
+        for (int vertex = 0; vertex < colors.length; vertex++) {
+            if (block.remaining() < VERTEX_BYTES) writeBlock(output, block);
+            int offset = vertex * VERTEX_FLOATS;
+            for (int axis = 0; axis < VERTEX_FLOATS; axis++) {
+                block.putInt(Float.floatToIntBits(vertices[offset + axis]));
+            }
+            block.putInt(colors[vertex]);
+        }
+        writeBlock(output, block);
+        output.writeInt(mesh.indices().length);
+        for (int index : mesh.indices()) {
+            if (!block.hasRemaining()) writeBlock(output, block);
+            block.putInt(index);
+        }
+        writeBlock(output, block);
+    }
+
+    private static void writeBlock(DataOutputStream output, ByteBuffer block) throws IOException {
+        output.write(block.array(), 0, block.position());
+        block.clear();
     }
 
     private static Map<String, ModelTexture> textures(Reader input, PackageAsset asset) throws IOException {

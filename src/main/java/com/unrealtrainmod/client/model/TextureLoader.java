@@ -7,6 +7,7 @@ package com.unrealtrainmod.client.model;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.ResourceIds;
 import com.mojang.blaze3d.platform.NativeImage;
+import com.unrealtrainmod.client.texture.PreparedTexture;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.texture.TextureSizing;
@@ -30,8 +31,17 @@ public final class TextureLoader {
         return readBase(asset, ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get());
     }
 
-    static NativeImage readBase(PackageAsset asset, int maximum) throws IOException {
+    public static NativeImage readBase(PackageAsset asset, int maximum) throws IOException {
         return TextureSizing.limit(read(asset), maximum);
+    }
+
+    public static PreparedTexture.Source source(PackageAsset asset, int maximum, int width, int height) {
+        return () -> {
+            var image = readBase(asset, maximum);
+            if (image.getWidth() == width && image.getHeight() == height) return image;
+            image.close();
+            throw new IOException("Texture dimensions changed during this resource generation: " + asset);
+        };
     }
 
     public static NativeImage readMissing() throws IOException {
