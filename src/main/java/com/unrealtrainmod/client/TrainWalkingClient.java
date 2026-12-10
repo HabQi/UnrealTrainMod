@@ -14,7 +14,9 @@ import com.unrealtrainmod.train.TrainWalkStep;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.vehicle.VehicleInteriorSpec;
 import java.util.ArrayDeque;
+import java.util.UUID;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.entity.player.Player;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
@@ -75,7 +77,7 @@ public final class TrainWalkingClient {
             correctionX = correctionZ = 0;
             var vehicle = train();
             mountYawSet = vehicle != null;
-            mountBodyYaw = mountYawSet ? vehicle.getYRot() : 0;
+            mountBodyYaw = vehicle == null ? 0 : vehicle.getYRot();
         } else {
             double oldX = predictedX, oldZ = predictedZ;
             pending.removeIf(input -> input.sequence() <= incoming.sequence());
@@ -99,12 +101,13 @@ public final class TrainWalkingClient {
     /** Captures WASD after vanilla input refresh, then clears horizontal movement and jumping. */
     public static void movement(MovementInputUpdateEvent event) {
         var mc = Minecraft.getInstance();
-        if (mc.player == null || event.getEntity() != mc.player) return;
+        var player = mc.player;
+        if (player == null || event.getEntity() != player) return;
         var input = event.getInput();
-        boolean trainPassenger = mc.player.getVehicle() instanceof TrainEntity;
-        if (snapshot == null || !riding(mc)) {
+        var vehicle = player.getVehicle();
+        if (!(vehicle instanceof TrainEntity train) || snapshot == null || !train.getUUID().equals(snapshot.vehicle())) {
             // Also covers the first tick before the boarding snapshot arrives.
-            if (trainPassenger) {
+            if (vehicle instanceof TrainEntity) {
                 input.forwardImpulse = 0;
                 input.leftImpulse = 0;
                 input.up = input.down = input.left = input.right = false;
@@ -121,12 +124,11 @@ public final class TrainWalkingClient {
         input.jumping = false;
         // Keep shiftKeyDown: the normal dismount packet ends the server session.
 
-        var train = (TrainEntity) mc.player.getVehicle();
         if (!mountYawSet) {
             mountBodyYaw = train.getYRot();
             mountYawSet = true;
         }
-        double yaw = Math.toRadians(mc.player.getYRot() + (train.getYRot() - mountBodyYaw));
+        double yaw = Math.toRadians(player.getYRot() + (train.getYRot() - mountBodyYaw));
         double body = Math.toRadians(train.getYRot());
         double worldX = -Math.sin(yaw) * forward + Math.cos(yaw) * strafe;
         double worldZ = Math.cos(yaw) * forward + Math.sin(yaw) * strafe;
@@ -143,14 +145,16 @@ public final class TrainWalkingClient {
 
     public static void tick(ClientTickEvent.Post event) {
         var mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null) return;
+        var level = mc.level;
+        var player = mc.player;
+        if (level == null || player == null) return;
         if (mc.isPaused()) {
             inputX = inputZ = 0;
             return;
         }
-        updateObservers(mc);
+        updateObservers(level, player.getUUID());
         if (snapshot == null) {
-            TrainPassengerClientState.remove(mc.player.getUUID());
+            TrainPassengerClientState.remove(player.getUUID());
             return;
         }
         var train = train();
@@ -179,7 +183,7 @@ public final class TrainWalkingClient {
             predictedX = point.x();
             predictedZ = point.z();
         }
-        TrainPassengerClientState.beginLocal(mc.player.getUUID(), train.getUUID(), snapshot.session());
+        TrainPassengerClientState.beginLocal(player.getUUID(), train.getUUID(), snapshot.session());
         boolean snapped = Math.hypot(correctionX, correctionZ) > SNAP_DISTANCE;
         if (snapped) {
             correctionX = correctionZ = 0;
@@ -195,19 +199,19 @@ public final class TrainWalkingClient {
             correctionX = renderX - predictedX;
             correctionZ = renderZ - predictedZ;
         }
-        TrainPassengerClientState.setLocal(mc.player.getUUID(), train.getUUID(), snapshot.session(),
+        TrainPassengerClientState.setLocal(player.getUUID(), train.getUUID(), snapshot.session(),
                 predictedX, predictedZ, renderX, renderZ, snapped);
-        train.positionRider(mc.player);
+        train.positionRider(player);
         if (snapshot.pose() != PassengerPose.LYING) {
             double moved = snapped ? 0 : Math.hypot(renderX - lastRenderX, renderZ - lastRenderZ);
-            mc.player.walkAnimation.update((float) Math.min(moved * 4, 1), 1.0f);
+            player.walkAnimation.update((float) Math.min(moved * 4, 1), 1.0f);
         }
         lastRenderX = renderX;
         lastRenderZ = renderZ;
         inputX = inputZ = 0;
     }
 
-    private static void updateObservers(Minecraft mc) {
+    private static void updateObservers(ClientLevel level, UUID localPlayer) {
         var iterator = TrainPassengerClientState.entries().iterator();
         while (iterator.hasNext()) {
             var entry = iterator.next();
@@ -215,9 +219,9 @@ public final class TrainWalkingClient {
                 iterator.remove();
                 continue;
             }
-            if (mc.player != null && entry.player.equals(mc.player.getUUID())) continue;
+            if (entry.player.equals(localPlayer)) continue;
             Player player = null;
-            for (var candidate : mc.level.players()) {
+            for (var candidate : level.players()) {
                 if (candidate.getUUID().equals(entry.player)) {
                     player = candidate;
                     break;
@@ -250,11 +254,6 @@ public final class TrainWalkingClient {
         }
     }
 
-    private static boolean riding(Minecraft mc) {
-        return mc.player != null && mc.player.getVehicle() instanceof TrainEntity train
-                && train.getUUID().equals(snapshot.vehicle());
-    }
-
     /** Latest synced passenger snapshot, exposed so posture requests stay tied to this session. */
     static TrainPassengerStatePayload snapshot() {
         return snapshot;
@@ -262,9 +261,11 @@ public final class TrainWalkingClient {
 
     private static TrainEntity train() {
         var mc = Minecraft.getInstance();
-        if (snapshot == null || mc.level == null || mc.player == null
-                || !mc.level.dimension().location().equals(snapshot.dimension())) return null;
-        return mc.player.getVehicle() instanceof TrainEntity train && train.getUUID().equals(snapshot.vehicle())
+        var level = mc.level;
+        var player = mc.player;
+        if (snapshot == null || level == null || player == null
+                || !level.dimension().location().equals(snapshot.dimension())) return null;
+        return player.getVehicle() instanceof TrainEntity train && train.getUUID().equals(snapshot.vehicle())
                 ? train : null;
     }
 

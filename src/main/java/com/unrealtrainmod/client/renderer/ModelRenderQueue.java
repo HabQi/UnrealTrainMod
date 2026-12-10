@@ -711,9 +711,12 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     /** CPU submission is used only when upload or shader loading failed; triangles are never sorted a second time. */
     private void drawFallback(ModelRenderState state, Draw draw, int alphaPass, int start, int end, boolean sorted) {
-        if (!customShader && alphaPass == StaticModelShader.FORCE_CUTOUT) StaticModelShader.warnCutoutFallback();
+        var custom = customShader ? StaticModelShader.state() : null;
+        if (custom == null && alphaPass == StaticModelShader.FORCE_CUTOUT) StaticModelShader.warnCutoutFallback();
+        var shader = custom != null ? custom.shader() : RenderSystem.getShader();
+        if (shader == null) return;
         if (fallbackBuffer == null) fallbackBuffer = new ByteBufferBuilder(1 << 18);
-        var format = customShader ? StaticModelShader.FORMAT : DefaultVertexFormat.NEW_ENTITY;
+        var format = custom != null ? StaticModelShader.FORMAT : DefaultVertexFormat.NEW_ENTITY;
         var builder = new BufferBuilder(fallbackBuffer, VertexFormat.Mode.TRIANGLES, format);
         int[] indices = draw.batch().mesh().indices();
         float[] vertices = draw.batch().mesh().vertices();
@@ -725,7 +728,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                 int v = indices[draw.batch().firstIndex() + triangle * 3 + corner], i = v * 8;
                 float x = vertices[i], y = vertices[i + 1], z = vertices[i + 2];
                 float nx = vertices[i + 5], ny = vertices[i + 6], nz = vertices[i + 7];
-                if (!customShader) {
+                if (custom == null) {
                     float px = matrix.m00() * x + matrix.m10() * y + matrix.m20() * z + matrix.m30();
                     float py = matrix.m01() * x + matrix.m11() * y + matrix.m21() * z + matrix.m31();
                     z = matrix.m02() * x + matrix.m12() * y + matrix.m22() * z + matrix.m32();
@@ -742,15 +745,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                         OverlayTexture.NO_OVERLAY, draw.light(), nx, ny, nz);
             }
         }
-        var shader = RenderSystem.getShader();
-        if (customShader) {
-            var custom = StaticModelShader.state();
-            custom.prepare(draw.pose(), draw.light(), alphaPass, draw.directionalLighting(), draw.emission());
-            shader = custom.shader();
-        }
+        if (custom != null) custom.prepare(draw.pose(), draw.light(), alphaPass, draw.directionalLighting(), draw.emission());
         shader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, projection, Minecraft.getInstance().getWindow());
         try {
-            state.setupLights(shader, customShader || draw.directionalLighting());
+            state.setupLights(shader, custom != null || draw.directionalLighting());
             shader.apply();
             BufferUploader.draw(builder.buildOrThrow());
         } finally {

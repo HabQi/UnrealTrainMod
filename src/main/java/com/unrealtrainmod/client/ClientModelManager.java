@@ -65,18 +65,14 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             for (var entry : prepared.images().entrySet()) {
                 var textureId = entry.getKey();
                 var pixels = pending.remove(entry.getKey());
-                MaterialTexture texture;
+                MaterialTexture texture = null;
                 try {
                     texture = new MaterialTexture(pixels);
-                } catch (RuntimeException | Error e) {
-                    pixels.close();
-                    throw e;
-                }
-                try {
                     textureManager.register(textureId, texture);
                     registered.add(textureId);
                 } catch (RuntimeException | Error e) {
-                    texture.close();
+                    if (texture == null) pixels.close();
+                    else texture.close();
                     throw e;
                 }
             }

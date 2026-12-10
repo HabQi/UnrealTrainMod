@@ -34,6 +34,7 @@ final class ControlSoundPlayer {
         }
         if (!state.pressed() && state.equals(old) && !engage.active() && !move.active() && !disengage.active()) return;
         if (!resumed) {
+            @SuppressWarnings("null") // The previous state is absent only when resuming.
             boolean pressed = state.presses() > old.presses();
             boolean released = state.releases() > old.releases();
             if (pressed) {

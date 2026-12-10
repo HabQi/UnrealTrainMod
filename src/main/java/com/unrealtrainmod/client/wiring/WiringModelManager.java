@@ -95,11 +95,16 @@ public final class WiringModelManager extends SimplePreparableReloadListener<Wir
         try {
             close();
             for (var entry : prepared.images.entrySet()) {
-                var pixels = pending.remove(entry.getKey()); MaterialTexture texture;
-                try { texture = new MaterialTexture(pixels); }
-                catch (RuntimeException | Error e) { pixels.close(); throw e; }
-                try { Minecraft.getInstance().getTextureManager().register(entry.getKey(), texture); }
-                catch (RuntimeException | Error e) { texture.close(); throw e; }
+                var pixels = pending.remove(entry.getKey());
+                MaterialTexture texture = null;
+                try {
+                    texture = new MaterialTexture(pixels);
+                    Minecraft.getInstance().getTextureManager().register(entry.getKey(), texture);
+                } catch (RuntimeException | Error e) {
+                    if (texture == null) pixels.close();
+                    else texture.close();
+                    throw e;
+                }
                 textures.add(entry.getKey());
             }
             models.putAll(prepared.models);

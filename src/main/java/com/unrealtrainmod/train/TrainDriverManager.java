@@ -128,8 +128,8 @@ public final class TrainDriverManager {
 
     private void irInput(ServerPlayer player, TrainIrControlInputPayload payload) {
         var session = acceptInput(player, payload.session(), payload.sequence());
-        if (session == null) return;
-        var feedback = manager.irControls().panelInput(player, (TrainEntity)player.getVehicle(), payload, session.front.sign());
+        if (session == null || !(player.getVehicle() instanceof TrainEntity entity)) return;
+        var feedback = manager.irControls().panelInput(player, entity, payload, session.front.sign());
         for (var driver : sessionsFor(session.train)) send(driver, true, driver == session ? feedback : Feedback.NONE);
     }
 
@@ -175,7 +175,7 @@ public final class TrainDriverManager {
 
     private void input(ServerPlayer player, TrainControlInputPayload payload) {
         var session = acceptInput(player, payload.session(), payload.sequence());
-        if (session == null) return;
+        if (session == null || !(player.getVehicle() instanceof TrainEntity entity)) return;
         var action = payload.action();
         if (action == TrainControlInputPayload.Action.HEARTBEAT) return;
         int notches = powerNotches(session);
@@ -244,7 +244,7 @@ public final class TrainDriverManager {
                 boolean open = action == TrainControlInputPayload.Action.DOOR_LEFT_OPEN
                         || action == TrainControlInputPayload.Action.DOOR_RIGHT_OPEN;
                 var side = left ? VehicleDoor.LEFT : VehicleDoor.RIGHT;
-                ((TrainEntity) session.player.getVehicle()).setDoorOpen(side.inFrame(session.front.sign()), open);
+                entity.setDoorOpen(side.inFrame(session.front.sign()), open);
             }
             case HEAD_LIGHT_ON, HEAD_LIGHT_OFF, TAIL_LIGHT_ON, TAIL_LIGHT_OFF -> {
                 controlChange = false;
@@ -252,23 +252,22 @@ public final class TrainDriverManager {
                         || action == TrainControlInputPayload.Action.HEAD_LIGHT_OFF;
                 boolean enabled = action == TrainControlInputPayload.Action.HEAD_LIGHT_ON
                         || action == TrainControlInputPayload.Action.TAIL_LIGHT_ON;
-                ((TrainEntity) session.player.getVehicle()).setLight(head, enabled);
+                entity.setLight(head, enabled);
             }
             case PANTOGRAPH_RAISE, PANTOGRAPH_LOWER -> {
                 controlChange = false;
-                ((TrainEntity) session.player.getVehicle()).setPantographRaised(action == TrainControlInputPayload.Action.PANTOGRAPH_RAISE);
+                entity.setPantographRaised(action == TrainControlInputPayload.Action.PANTOGRAPH_RAISE);
             }
             case POWER_HANDLE_BEGIN, BRAKE_HANDLE_BEGIN -> {
                 controlChange = false;
                 var driver = action == TrainControlInputPayload.Action.POWER_HANDLE_BEGIN ? IrReadout.THROTTLE : IrReadout.TRAIN_BRAKE;
-                manager.irControls().beginNative(player, (TrainEntity)player.getVehicle(), driver, session.front.sign());
+                manager.irControls().beginNative(player, entity, driver, session.front.sign());
             }
             case HANDLE_RELEASE -> { controlChange = false; endControlSound(session); }
             case HEARTBEAT -> { }
         }
         if (controlChange && feedback == Feedback.NONE) {
             train.setControl(new TrainControlState(reverser, power, brake, emergency));
-            var entity = (TrainEntity) player.getVehicle();
             if (old.throttle() != train.control().throttle() && !manager.irControls().holdingNative(player, IrReadout.THROTTLE)) {
                 entity.clickIrControlSound(null, IrReadout.THROTTLE, session.front.sign(),
                         (float)old.throttle(), (float)train.control().throttle());

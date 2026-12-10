@@ -13,11 +13,13 @@ import com.unrealtrainmod.wiring.WiringDefinition;
 import com.unrealtrainmod.wiring.WiringPayloads;
 import java.util.List;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 
 public final class WiringModelScreen extends BaseTrainScreen implements WiringClient.ResponseScreen {
@@ -35,12 +37,12 @@ public final class WiringModelScreen extends BaseTrainScreen implements WiringCl
     private WiringDefinition selected;
     private UUID pending;
     private Component status;
-    public WiringModelScreen(boolean wire, int slot) {
+    public WiringModelScreen(boolean wire, int slot, ItemStack stack, ResourceKey<Level> dimension) {
         super(Component.translatable(wire ? "wiring.unrealtrainmod.wire_models" : "wiring.unrealtrainmod.connector_models"));
         this.wire = wire; this.slot = slot;
         models = WiringCatalog.all(wire);
-        var mc = net.minecraft.client.Minecraft.getInstance(); dimension = mc.level.dimension();
-        selected = WiringCatalog.find(mc.player.getMainHandItem().get(wire ? ModDataComponents.SELECTED_WIRE_MODEL.get()
+        this.dimension = dimension;
+        selected = WiringCatalog.find(stack.get(wire ? ModDataComponents.SELECTED_WIRE_MODEL.get()
                 : ModDataComponents.SELECTED_CONNECTOR_MODEL.get()));
         if (selected == null && !models.isEmpty()) selected = models.getFirst();
     }
@@ -96,9 +98,12 @@ public final class WiringModelScreen extends BaseTrainScreen implements WiringCl
         pending = null; if (result.success()) onClose(); else { status = Component.translatable("wiring.unrealtrainmod." + result.key()); update(); }
     }
     @Override public void tick() {
-        if (minecraft.player == null || minecraft.level == null || !minecraft.level.dimension().equals(dimension)
-                || !minecraft.player.isAlive() || !minecraft.player.mayBuild() || minecraft.player.getInventory().selected != slot
-                || !minecraft.player.getMainHandItem().is(wire ? UnrealTrainMod.WIRE.get() : UnrealTrainMod.INSULATOR.get())) { onClose(); return; }
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
+        if (player == null || level == null || !level.dimension().equals(dimension)
+                || !player.isAlive() || !player.mayBuild() || player.getInventory().selected != slot
+                || !player.getMainHandItem().is(wire ? UnrealTrainMod.WIRE.get() : UnrealTrainMod.INSULATOR.get())) { onClose(); return; }
         update();
     }
     @Override protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {

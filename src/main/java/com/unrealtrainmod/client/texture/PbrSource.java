@@ -113,6 +113,8 @@ public sealed interface PbrSource permits PbrSource.Files, PbrSource.Resources, 
                 for (int y = 0; y < height; y++) {
                     int offset = y * width;
                     for (int x = 0; x < width; x++) {
+                        // Both images are owned by the enclosing try-with-resources.
+                        @SuppressWarnings("resource")
                         var source = tailPixels.get(offset + x) ? back : front;
                         merged.setPixelRGBA(x, y, source == null ? defaultPixel : source.getPixelRGBA(x, y));
                     }

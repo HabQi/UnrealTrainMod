@@ -94,9 +94,11 @@ public final class IrFlareRenderer extends RenderStateShard {
                 try (var state = new ModelRenderState(false)) {
                     for (var draw : DRAWS) {
                         state.use(type(draw.texture()), true, true);
+                        var shader = RenderSystem.getShader();
+                        if (shader == null) continue;
                         upload(draw);
                         buffer.bind();
-                        buffer.drawWithShader(IDENTITY, draw.projection(), RenderSystem.getShader());
+                        buffer.drawWithShader(IDENTITY, draw.projection(), shader);
                         VertexBuffer.unbind();
                     }
                 }

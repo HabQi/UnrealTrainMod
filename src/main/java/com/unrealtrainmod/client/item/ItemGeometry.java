@@ -22,6 +22,7 @@ import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.core.Direction;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.RandomSource;
+import net.neoforged.neoforge.client.model.data.ModelData;
 
 /** Immutable CPU geometry built during model baking, before any render-thread GPU allocation. */
 public record ItemGeometry(List<RenderBatch> batches) {
@@ -32,15 +33,17 @@ public record ItemGeometry(List<RenderBatch> batches) {
         return extract(quads(model));
     }
 
+    // NeoForge uses JetBrains @Nullable for the item state, unculled side and unrestricted render type.
+    @SuppressWarnings("null")
     public static List<BakedQuad> quads(BakedModel model) {
         var random = RandomSource.create(42);
         var quads = new ArrayList<BakedQuad>();
         for (var direction : Direction.values()) {
             random.setSeed(42);
-            quads.addAll(model.getQuads(null, direction, random));
+            quads.addAll(model.getQuads(null, direction, random, ModelData.EMPTY, null));
         }
         random.setSeed(42);
-        quads.addAll(model.getQuads(null, null, random));
+        quads.addAll(model.getQuads(null, null, random, ModelData.EMPTY, null));
         return List.copyOf(quads);
     }
 

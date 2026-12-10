@@ -252,9 +252,9 @@ public final class ModelPreparer {
                 float[] vertices = original.vertices();
                 int[] vertexColors = original.colors();
                 int[] indices = original.indices();
-                boolean hasLights = binding != null && binding.lights() != null;
-                var opaqueBacking = hasLights ? new BitSet(indices.length / 3) : null;
-                var mixedBacking = hasLights && baseTexture != null ? new BitSet() : null;
+                var lights = binding == null ? null : binding.lights();
+                var opaqueBacking = lights == null ? null : new BitSet(indices.length / 3);
+                var mixedBacking = lights != null && baseTexture != null ? new BitSet() : null;
                 for (int i = 0; i < indices.length; i += 3) {
                     int a = indices[i], b = indices[i + 1], c = indices[i + 2];
                     if (measureAlignment) alignment.include(vertices, a, b, c);
@@ -280,10 +280,10 @@ public final class ModelPreparer {
                     var selectedMesh = new IndexedMesh(original.vertices(), original.colors(), selected.toIntArray());
                     batches.add(new RenderBatch(selectedMesh, texture, category, mode, doubleSided));
                 }
-                if (hasLights) {
+                if (lights != null) {
                     var lightTextures = new EnumMap<ModelLightLayer, TexturePool.Entry>(ModelLightLayer.class);
                     for (var layer : List.of(ModelLightLayer.OFF, ModelLightLayer.HEAD, ModelLightLayer.TAIL)) {
-                        var asset = binding.lights().texture(layer);
+                        var asset = lights.texture(layer);
                         if (asset != null) lightTextures.put(layer, loadTexture(asset, textures, recorder));
                     }
                     var combined = textures.mergeLights(lightTextures.get(ModelLightLayer.HEAD), lightTextures.get(ModelLightLayer.TAIL));
@@ -302,6 +302,8 @@ public final class ModelPreparer {
                         for (int i = 0; i < indices.length; i += 3) {
                             if (lightAlpha.classify(original.vertices(), original.colors(),
                                     indices[i], indices[i + 1], indices[i + 2], true, MaterialRenderMode.TRANSLUCENT) != null) {
+                                // This light pass has opaqueBacking; lightBacking also requires mixedBacking.
+                                @SuppressWarnings("null")
                                 boolean onOpaque = emissive && (opaqueBacking.get(i / 3)
                                         || lightBacking != null && mixedBacking.get(i / 3)
                                         && lightBacking.lightHasOpaqueBacking(vertices, indices[i], indices[i + 1], indices[i + 2]));

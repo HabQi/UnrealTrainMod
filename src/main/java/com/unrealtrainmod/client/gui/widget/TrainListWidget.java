@@ -205,10 +205,11 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
                     getX() + 6, getY() + 8, width - 12, GuiTheme.MUTED);
         }
         var hovered = getHovered();
-        if (hovered != null) {
+        var screen = minecraft.screen;
+        if (hovered != null && screen != null) {
             Component tooltip = hovered.heading != null ? hovered.heading
                     : label.apply(hovered.item).copy().append("\n").append(detail.apply(hovered.item));
-            minecraft.screen.setTooltipForNextRenderPass(tooltip);
+            screen.setTooltipForNextRenderPass(tooltip);
         }
     }
 

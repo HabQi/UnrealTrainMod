@@ -81,8 +81,9 @@ public final class TrainDrivingClient {
 
     public static TrainEntity riddenVehicle() {
         var mc = Minecraft.getInstance();
-        if (snapshot == null || mc.player == null) return null;
-        return mc.player.getVehicle() instanceof TrainEntity entity && entity.getUUID().equals(snapshot.vehicle())
+        var player = mc.player;
+        if (snapshot == null || player == null) return null;
+        return player.getVehicle() instanceof TrainEntity entity && entity.getUUID().equals(snapshot.vehicle())
                 ? entity : null;
     }
 
@@ -178,8 +179,10 @@ public final class TrainDrivingClient {
     public static void tick(ClientTickEvent.Post event) {
         var mc = Minecraft.getInstance();
         if (snapshot == null || mc.isPaused()) return;
-        if (mc.level == null || mc.player == null || !mc.player.isAlive()
-                || !mc.level.dimension().location().equals(snapshot.dimension()) || ++silence > 60) {
+        var level = mc.level;
+        var player = mc.player;
+        if (level == null || player == null || !player.isAlive()
+                || !level.dimension().location().equals(snapshot.dimension()) || ++silence > 60) {
             clear();
             return;
         }

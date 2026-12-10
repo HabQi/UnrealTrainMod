@@ -34,6 +34,7 @@ import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 import net.neoforged.neoforge.event.tick.LevelTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
+import net.neoforged.neoforge.network.connection.ConnectionType;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -199,7 +200,7 @@ public final class TrainMapService {
             var result = new ArrayList<List<Entry>>();
             var batch = new ArrayList<Entry>();
             int bytes = 0;
-            var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess());
+            var buffer = new RegistryFriendlyByteBuf(Unpooled.buffer(), level.registryAccess(), ConnectionType.OTHER);
             try {
                 var wireEntries = new ArrayList<Entry>();
                 for (var entry : entries) {

@@ -114,7 +114,7 @@ public final class TrackConstructionManager {
         double reach = player.blockInteractionRange();
         if (!player.canInteractWithBlock(context.getClickedPos(), 0)
                 || player.getEyePosition().distanceToSqr(hit) > reach * reach
-                || !player.serverLevel().hasChunkAt(context.getClickedPos())
+                || !TrackBlockManager.hasLoadedChunk(player.serverLevel(), context.getClickedPos())
                 || !validPosition(player.serverLevel(), target)) {
             publish(player, session, Feedback.INVALID_POINT);
             return;
@@ -403,6 +403,7 @@ public final class TrackConstructionManager {
             curveResult(player, payload, false, Feedback.STALE_EDIT);
             return;
         }
+        @SuppressWarnings("null") // The stale-edit check above rejects a missing session.
         var endpoint = payload.start() ? session.start : session.end;
         if (!canEditPoint(player, endpoint)) {
             curveResult(player, payload, false, Feedback.INVALID_POINT);
@@ -465,7 +466,7 @@ public final class TrackConstructionManager {
         curveResult(player, payload, true, feedback);
     }
 
-    private static void curveResult(ServerPlayer player, SetTrackCurvePayload payload, boolean accepted, Feedback feedback) {
+    static void curveResult(ServerPlayer player, SetTrackCurvePayload payload, boolean accepted, Feedback feedback) {
         PacketDistributor.sendToPlayer(player, new TrackCurveResultPayload(payload.editorId(), accepted, feedback));
     }
 
@@ -539,7 +540,7 @@ public final class TrackConstructionManager {
         if (!Double.isFinite(point.x()) || !Double.isFinite(point.y()) || !Double.isFinite(point.z())
                 || point.y() < level.getMinBuildHeight() || point.y() >= level.getMaxBuildHeight()
                 || !level.getWorldBorder().isWithinBounds(point.x(), point.z())) return false;
-        return level.hasChunkAt(BlockPos.containing(point.x(), point.y(), point.z()));
+        return TrackBlockManager.hasLoadedChunk(level, BlockPos.containing(point.x(), point.y(), point.z()));
     }
 
     private static TrackPlacementEndpoint refresh(TrackGraph graph, TrackPlacementEndpoint endpoint) {

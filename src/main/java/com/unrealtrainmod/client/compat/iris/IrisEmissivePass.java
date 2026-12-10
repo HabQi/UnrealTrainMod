@@ -73,6 +73,10 @@ public final class IrisEmissivePass {
         }
     }
 
+    // Iris invokes these through the notifier method handles created in registerUniforms.
+    @SuppressWarnings("unused")
     private static void setListener(Runnable value) { listener = value; }
+
+    @SuppressWarnings("unused")
     private static void setBackgroundListener(Runnable value) { backgroundListener = value; }
 }

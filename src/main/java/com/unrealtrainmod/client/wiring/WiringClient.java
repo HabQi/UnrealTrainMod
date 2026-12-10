@@ -23,6 +23,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -43,7 +44,7 @@ public final class WiringClient {
         boolean attempted, failedGeometry;
         ConnectorData first, second;
         ConnectorData boundsFirst, boundsSecond;
-        net.minecraft.world.phys.AABB bounds;
+        AABB bounds;
         List<WiringGeometry.Draw> nativeDraws;
         ShapeKey shape;
         void close() { releaseShape(); if (script != null) script.close(); }
@@ -86,8 +87,9 @@ public final class WiringClient {
     }
     private static void message(WiringPayloads.ClientEvent event) {
         var mc = Minecraft.getInstance();
+        var level = mc.level;
         if (event.payload() instanceof WiringPayloads.Chunk payload) {
-            if (mc.level == null || !mc.level.dimension().location().equals(payload.dimension())) return;
+            if (level == null || !level.dimension().location().equals(payload.dimension())) return;
             long key = ChunkPos.asLong(payload.x(), payload.z());
             if (payload.unload()) { CHUNKS.remove(key); PENDING_CHUNKS.remove(key); }
             else {
@@ -114,10 +116,10 @@ public final class WiringClient {
                 e.getValue().close(); return true;
             });
         } else if (event.payload() instanceof WiringPayloads.Message payload) {
-            if (mc.player == null || mc.level == null) return;
+            if (mc.player == null || level == null) return;
             switch (payload.view()) {
-                case EDITOR -> mc.setScreen(new ConnectorEditScreen(ConnectorData.load(payload.data())));
-                case REMOVAL -> mc.setScreen(new WireRemovalScreen(payload.data()));
+                case EDITOR -> mc.setScreen(new ConnectorEditScreen(ConnectorData.load(payload.data()), level.dimension()));
+                case REMOVAL -> mc.setScreen(new WireRemovalScreen(payload.data(), level.dimension()));
                 case RESULT -> {
                     if (mc.screen instanceof ResponseScreen screen) screen.accept(payload);
                 }
@@ -129,7 +131,8 @@ public final class WiringClient {
         if (!event.getLevel().isClientSide || event.getEntity() != mc.player || mc.screen != null
                 || event.getHand() != InteractionHand.MAIN_HAND || event.getEntity().isShiftKeyDown()
                 || !event.getEntity().mayBuild() || !(event.getItemStack().getItem() instanceof WiringItem item)) return;
-        mc.setScreen(new WiringModelScreen(item.wire(), event.getEntity().getInventory().selected));
+        mc.setScreen(new WiringModelScreen(item.wire(), event.getEntity().getInventory().selected,
+                event.getItemStack(), event.getLevel().dimension()));
     }
     private static void emptyUse(PlayerInteractEvent.RightClickEmpty event) {
         if (event.getHand() == InteractionHand.MAIN_HAND && event.getEntity().isShiftKeyDown()
@@ -185,7 +188,8 @@ public final class WiringClient {
     }
     public static void renderShadow(RenderLevelStageEvent event) { renderWires(event); }
     private static void renderWires(RenderLevelStageEvent event) {
-        var mc = Minecraft.getInstance(); if (mc.level == null) return;
+        var level = Minecraft.getInstance().level;
+        if (level == null) return;
         var oldShader = RenderSystem.getShader(); var oldColor = RenderSystem.getShaderColor().clone();
         var modelView = RenderSystem.getModelViewStack(); modelView.pushMatrix(); modelView.set(event.getModelViewMatrix());
         RenderSystem.applyModelViewMatrix();
@@ -201,9 +205,9 @@ public final class WiringClient {
                 var model = WiringModelManager.INSTANCE.model(wire.model());
                 var pose = new PoseStack(); var start = a.wirePoint();
                 pose.translate(start.x - camera.x, start.y - camera.y, start.z - camera.z);
-                var draws = model == null ? null : wireDraws(wire.id(), model, a, b, mc.level.getGameTime(), partial);
+                var draws = model == null ? null : wireDraws(wire.id(), model, a, b, level.getGameTime(), partial);
                 if (draws == null) { WiringRenderStats.fallback(model == null ? "missing_model" : "wire_geometry_unavailable"); line(pose, buffers, b.wirePoint().subtract(start)); }
-                else WiringRenderCache.render(draws, pose, buffers, LevelRenderer.getLightColor(mc.level, BlockPos.containing(start)), false, true);
+                else WiringRenderCache.render(draws, pose, buffers, LevelRenderer.getLightColor(level, BlockPos.containing(start)), false, true);
             }
             buffers.endBatch();
         } finally {
@@ -211,12 +215,16 @@ public final class WiringClient {
             modelView.popMatrix(); RenderSystem.applyModelViewMatrix();
         }
     }
-    public static net.minecraft.world.phys.AABB bounds(WireData wire, ConnectorData first, ConnectorData second) {
+    public static AABB bounds(WireData wire, ConnectorData first, ConnectorData second) {
         var span = SPANS.computeIfAbsent(wire.id(), id -> new Span());
-        if (!first.equals(span.boundsFirst) || !second.equals(span.boundsSecond)) {
-            span.boundsFirst = first; span.boundsSecond = second; span.bounds = wire.bounds(first, second);
+        var bounds = span.bounds;
+        if (bounds == null || !first.equals(span.boundsFirst) || !second.equals(span.boundsSecond)) {
+            bounds = wire.bounds(first, second);
+            span.boundsFirst = first;
+            span.boundsSecond = second;
+            span.bounds = bounds;
         }
-        return span.bounds;
+        return bounds;
     }
     private static void line(PoseStack pose, MultiBufferSource buffers, Vec3 target) {
         var out = buffers.getBuffer(RenderType.lines()); var m = pose.last().pose();

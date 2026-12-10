@@ -23,16 +23,17 @@ import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.block.model.BakedQuad;
 import net.minecraft.client.renderer.texture.OverlayTexture;
-import net.minecraft.client.renderer.texture.TextureAtlas;
 import net.minecraft.client.resources.model.BakedModel;
 import net.minecraft.client.resources.model.ModelResourceLocation;
 import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.inventory.InventoryMenu;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
@@ -134,12 +135,14 @@ public final class TotalStationRenderer {
     }
 
     static void render(List<Placement> stations, Vec3 camera, MultiBufferSource.BufferSource buffers) {
+        var level = Minecraft.getInstance().level;
+        if (level == null) return;
         long start = ConstructionRenderStats.begin();
         boolean iris = IrisCompat.active();
         boolean shadow = iris && IrisCompat.shadowPass();
         try {
             var draws = new ArrayList<PartDraw>(stations.size() * 2);
-            for (var station : stations) prepare(station, camera, draws);
+            for (var station : stations) prepare(level, station, camera, draws);
             var fallbacks = new ArrayList<Fallback>();
             if (iris) renderIris(draws, fallbacks, buffers, shadow);
             else {
@@ -152,10 +155,9 @@ public final class TotalStationRenderer {
         }
     }
 
-    private static void prepare(Placement station, Vec3 camera, List<PartDraw> draws) {
-        var minecraft = Minecraft.getInstance();
+    private static void prepare(ClientLevel level, Placement station, Vec3 camera, List<PartDraw> draws) {
         var endpoint = station.endpoint();
-        int light = LevelRenderer.getLightColor(minecraft.level,
+        int light = LevelRenderer.getLightColor(level,
                 BlockPos.containing(endpoint.x(), endpoint.y() + FOOT_OFFSET + PIVOT_HEIGHT, endpoint.z()));
         var pose = new PoseStack();
         pose.translate(endpoint.x() - camera.x, endpoint.y() + FOOT_OFFSET - camera.y, endpoint.z() - camera.z);
@@ -238,7 +240,7 @@ public final class TotalStationRenderer {
 
     private static void renderFallbacks(List<Fallback> fallbacks, MultiBufferSource.BufferSource buffers, boolean shadow) {
         if (fallbacks.isEmpty()) return;
-        var vertices = buffers.getBuffer(RenderType.entityCutoutNoCull(TextureAtlas.LOCATION_BLOCKS));
+        var vertices = buffers.getBuffer(RenderType.entityCutoutNoCull(InventoryMenu.BLOCK_ATLAS));
         for (var fallback : fallbacks) {
             var draw = fallback.draw();
             for (var quad : draw.entry().quads) {

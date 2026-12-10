@@ -112,6 +112,7 @@ public final class TrackConstructionRenderer {
         var end = state.previewVertical(false);
         if (start == null && end == null) return;
         if (draft.end() == null) {
+            if (start == null) return;
             var node = draft.start().position();
             var tangent = state.endpointTangent(true, start.referenceYaw());
             var point = new TrackVector(node.x() + tangent.x() * start.length(),

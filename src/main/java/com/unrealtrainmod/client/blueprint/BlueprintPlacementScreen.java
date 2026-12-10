@@ -168,6 +168,7 @@ final class BlueprintPlacementScreen extends Screen {
         updateButtons();
     }
 
+    @SuppressWarnings("null") // hasState guards reads of the local state.
     private void updateButtons() {
         var state = BlueprintClient.state();
         boolean hasState = state != null;

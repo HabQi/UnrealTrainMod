@@ -19,6 +19,7 @@ import com.unrealtrainmod.network.payload.RailModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectRailModelPayload;
 import java.util.Locale;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.network.chat.Component;
@@ -133,8 +134,10 @@ public final class RailModelScreen extends BaseTrainScreen {
 
     @Override
     public void tick() {
-        var player = minecraft.player;
-        if (player == null || !player.isAlive() || minecraft.level == null || !minecraft.level.dimension().equals(dimension)
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
+        if (player == null || !player.isAlive() || level == null || !level.dimension().equals(dimension)
                 || player.getInventory().selected != slot || !player.getMainHandItem().is(UnrealTrainMod.RAIL_PLACER.get())
                 || !player.hasPermissions(2) || (pendingRequest == null && player.getMainHandItem() != originalStack)) {
             onClose();

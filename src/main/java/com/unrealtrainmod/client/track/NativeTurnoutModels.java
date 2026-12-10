@@ -14,6 +14,7 @@ import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelMesh;
 import com.unrealtrainmod.model.ObjParser;
 import com.unrealtrainmod.track.mesh.NativeTurnoutLayout;
+import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.track.mesh.RailTrackMeshData;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder.Source;
 import com.unrealtrainmod.track.model.RailDefinition;
@@ -132,8 +133,8 @@ public final class NativeTurnoutModels {
                 (float)b.maxX(), (float)b.maxY(), (float)b.maxZ());
         var batches = example.batches().stream().map(batch ->
                 new ClientRailModelManager.Batch(batch.mesh(), batch.texture(), batch.doubleSided())).toList();
-        return new ClientRailModelManager.Model(batches, parts, Math.max(padding, 6.5), bounds, RailDefinition.Format.IR_OBJ, 0.5, false, null)
-                .withNativeLod(lod);
+        return new ClientRailModelManager.Model(batches, parts, Math.max(padding, 6.5), bounds,
+                RailDefinition.Format.IR_OBJ, 0.5, false, null, new RailMeshLod(), Map.copyOf(lod));
     }
 
     private static float[] readParameters(ResourceManager resources, String directory, PartResource entry,

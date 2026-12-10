@@ -42,10 +42,11 @@ public final class TrainCursorClient {
 
     private static boolean eligible() {
         var mc = Minecraft.getInstance();
-        return mc.level != null && mc.player != null && mc.player.isAlive() && !mc.player.isSpectator()
+        var player = mc.player;
+        return mc.level != null && player != null && player.isAlive() && !player.isSpectator()
                 && (mc.screen == null || mc.screen instanceof TrainIrControlScreen) && mc.getOverlay() == null
                 && mc.isWindowActive() && !mc.isPaused()
-                && (TrainDrivingClient.consoleVisible() || mc.options.getCameraType().isFirstPerson() && IrInteractionRules.holdingKey(mc.player));
+                && (TrainDrivingClient.consoleVisible() || mc.options.getCameraType().isFirstPerson() && IrInteractionRules.holdingKey(player));
     }
 
     public static boolean usingCursor() {

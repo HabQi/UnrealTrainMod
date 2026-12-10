@@ -61,6 +61,7 @@ final class RtmWiringAdapter {
                 if (textures.putIfAbsent(material, texture) != null) throw new IOException("Duplicate material: " + material);
             }
             String script = GsonHelper.getAsString(model, "rendererPath", "");
+            @SuppressWarnings("null") // An absent renderer path is the empty string.
             var renderer = script.isBlank() ? null : archive.resolve(prefix, script);
             Vec3 point = Vec3.ZERO;
             if (!wire && json.has("wirePos")) {

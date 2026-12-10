@@ -19,6 +19,7 @@ import com.unrealtrainmod.registry.ModDataComponents;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectTrainModelPayload;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -48,13 +49,14 @@ public final class TrainModelScreen extends BaseTrainScreen {
     private Component status;
     private boolean statusError;
     private boolean expanded;
-    private ResourceKey<Level> dimension;
+    private final ResourceKey<Level> dimension;
 
-    public TrainModelScreen(InteractionHand hand, int hotbarSlot, ItemStack stack) {
+    public TrainModelScreen(InteractionHand hand, int hotbarSlot, ItemStack stack, ResourceKey<Level> dimension) {
         super(Component.translatable(stack.is(UnrealTrainMod.VEHICLE.get())
                 ? "gui.unrealtrainmod.models.vehicle_title" : "gui.unrealtrainmod.models.title"));
         this.hand = hand;
         this.hotbarSlot = hotbarSlot;
+        this.dimension = dimension;
         originalStack = stack;
         item = stack.getItem();
         trackPlacement = stack.is(UnrealTrainMod.VEHICLE.get());
@@ -89,8 +91,7 @@ public final class TrainModelScreen extends BaseTrainScreen {
     }
 
     private void createWidgets() {
-        dimension = minecraft.level.dimension();
-        list = new TrainListWidget<>(minecraft, 100, 100, VehicleCatalog.all(),
+        list = new TrainListWidget<>(Minecraft.getInstance(), 100, 100, VehicleCatalog.all(),
                 model -> model.config().archive(), model -> Component.literal(model.name()),
                 model -> model.id().toString(), ClientThumbnailManager.INSTANCE::vehicleImage, this::selectModel,
                 Component.translatable("gui.unrealtrainmod.models.empty"), true);
@@ -159,8 +160,10 @@ public final class TrainModelScreen extends BaseTrainScreen {
 
     @Override
     public void tick() {
-        var player = minecraft.player;
-        if (player == null || !player.isAlive() || minecraft.level == null || !minecraft.level.dimension().equals(dimension)
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
+        if (player == null || !player.isAlive() || level == null || !level.dimension().equals(dimension)
                 || (hand == InteractionHand.MAIN_HAND && player.getInventory().selected != hotbarSlot)
                 || !player.getItemInHand(hand).is(item)
                 || (pendingRequest == null && player.getItemInHand(hand) != originalStack)) {

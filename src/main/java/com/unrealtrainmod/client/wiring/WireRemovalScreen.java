@@ -10,6 +10,7 @@ import com.unrealtrainmod.wiring.WiringPayloads;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.nbt.CompoundTag;
@@ -25,10 +26,10 @@ public final class WireRemovalScreen extends BaseTrainScreen implements WiringCl
     private Button remove;
     private UUID pending;
     private Component status = Component.empty();
-    public WireRemovalScreen(CompoundTag data) {
+    public WireRemovalScreen(CompoundTag data, ResourceKey<Level> dimension) {
         super(Component.translatable("wiring.unrealtrainmod.remove_title"));
         wires = data.getList("Wires", 10).stream().map(t -> WireData.load((CompoundTag)t)).toList();
-        dimension = net.minecraft.client.Minecraft.getInstance().level.dimension();
+        this.dimension = dimension;
     }
     @Override protected void buildWidgets() {
         if (list == null) {
@@ -57,8 +58,11 @@ public final class WireRemovalScreen extends BaseTrainScreen implements WiringCl
         pending = null; if (result.success()) onClose(); else { status = Component.translatable("wiring.unrealtrainmod." + result.key()); update(); }
     }
     @Override public void tick() {
-        if (minecraft.player == null || minecraft.level == null || !minecraft.level.dimension().equals(dimension)
-                || !minecraft.player.isAlive() || !minecraft.player.mayBuild() || !minecraft.player.getMainHandItem().isEmpty()) onClose();
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
+        if (player == null || level == null || !level.dimension().equals(dimension)
+                || !player.isAlive() || !player.mayBuild() || !player.getMainHandItem().isEmpty()) onClose();
     }
     @Override protected void renderContents(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         g.drawString(font, status, left + 10, top + panelHeight - 48, 0xFFFF8888, false);

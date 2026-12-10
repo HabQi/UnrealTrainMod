@@ -130,7 +130,7 @@ public final class TrainPassengerManager {
         if (payload.heightStepDelta() < -1 || payload.heightStepDelta() > 1) return;
         var session = sessions.get(player.getUUID());
         if (session == null || session.player != player || !session.session.equals(payload.session())
-                || !valid(session)) return;
+                || validVehicle(session) == null) return;
         if (payload.heightStepDelta() == 0) {
             session.pose = payload.pose();
             if (session.pose == PassengerPose.LYING) {
@@ -145,7 +145,7 @@ public final class TrainPassengerManager {
     private void input(ServerPlayer player, TrainWalkInputPayload payload) {
         var session = sessions.get(player.getUUID());
         if (session == null || session.player != player || !session.session.equals(payload.session())
-                || !valid(session) || payload.sequence() != session.acceptedSequence + 1
+                || validVehicle(session) == null || payload.sequence() != session.acceptedSequence + 1
                 || session.inputs.size() >= TrainWalkInputPayload.MAX_PENDING_INPUTS) return;
         float x = payload.localX(), z = payload.localZ();
         if (!Float.isFinite(x) || !Float.isFinite(z)) return;
@@ -159,11 +159,11 @@ public final class TrainPassengerManager {
         if (sessions.isEmpty()) return;
         var failed = new ArrayList<TrainPassengerSession>();
         for (var session : List.copyOf(sessions.values())) {
-            if (session.exiting || !valid(session)) {
+            var entity = session.exiting ? null : validVehicle(session);
+            if (entity == null) {
                 failed.add(session);
                 continue;
             }
-            var entity = (TrainEntity) session.player.getVehicle();
             var input = session.inputs.pollFirst();
             if (input != null) {
                 var spec = enabledSpec(entity);
@@ -182,8 +182,8 @@ public final class TrainPassengerManager {
         if (sessions.isEmpty()) return;
         boolean observers = level.getGameTime() % 2 == 0;
         for (var session : List.copyOf(sessions.values())) {
-            if (session.exiting || !valid(session)) continue;
-            var entity = (TrainEntity) session.player.getVehicle();
+            var entity = session.exiting ? null : validVehicle(session);
+            if (entity == null) continue;
             var payload = payload(session, true);
             PacketDistributor.sendToPlayer(session.player, payload);
             if (observers) {
@@ -269,13 +269,14 @@ public final class TrainPassengerManager {
                         && session.vehicle.equals(entity.getUUID())).toList();
     }
 
-    private boolean valid(TrainPassengerSession session) {
+    private TrainEntity validVehicle(TrainPassengerSession session) {
         var player = session.player;
-        return player.serverLevel() == level && player.isAlive() && !player.isSpectator() && !player.hasDisconnected()
+        if (player.serverLevel() == level && player.isAlive() && !player.isSpectator() && !player.hasDisconnected()
                 && !player.isRemoved() && !player.isChangingDimension()
                 && player.getVehicle() instanceof TrainEntity entity && entity.getUUID().equals(session.vehicle)
                 && !entity.isRemoved() && enabledSpec(entity) != null
-                && (session.role != TrainWalkRole.DRIVER || manager.drivers().isDriver(player, entity));
+                && (session.role != TrainWalkRole.DRIVER || manager.drivers().isDriver(player, entity))) return entity;
+        return null;
     }
 
     private static VehicleInteriorSpec enabledSpec(TrainEntity entity) {

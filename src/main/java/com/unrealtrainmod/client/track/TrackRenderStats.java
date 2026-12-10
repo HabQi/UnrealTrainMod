@@ -331,8 +331,10 @@ final class TrackRenderStats {
 
     /** A shader {@code apply()} issued by the draw scope. */
     void irisShaderBind() {
-        if (!IrisDrawScope.current().lastDrawAppliedShader()) return;
-        int program = RenderSystem.getShader().getId();
+        var scope = IrisDrawScope.current();
+        if (scope == null) return;
+        int program = scope.lastDrawAppliedProgram();
+        if (program == -1) return;
         shaderBind(irisProgram != -1 && irisProgram != program);
         irisProgram = program;
     }

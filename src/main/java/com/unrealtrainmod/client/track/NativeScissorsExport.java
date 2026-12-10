@@ -21,24 +21,26 @@ public final class NativeScissorsExport {
                 .executes(context -> export()));
     }
     private static int export() {
-        var mc = Minecraft.getInstance(); if (mc.player == null) return 0;
+        var mc = Minecraft.getInstance();
+        var player = mc.player;
+        if (player == null) return 0;
         NativeCrossoverRenderState state = null; String name = null;
         double nearest = Double.POSITIVE_INFINITY;
         for (var entry : ClientTrackCache.INSTANCE.assemblies.entrySet()) {
             var value = entry.getValue().crossoverState;
             if (value == null || value.layout.kind() != com.unrealtrainmod.track.mesh.NativeCrossoverLayout.Kind.SCISSORS) continue;
             var bounds = value.layout.bounds(); var center = bounds.getCenter();
-            double distance = mc.player.position().distanceToSqr(center);
+            double distance = player.position().distanceToSqr(center);
             if (distance < nearest) { nearest = distance; state = value; name = entry.getKey().toString(); }
         }
-        if (state == null) { mc.player.displayClientMessage(Component.literal("No prepared native scissors layout to export."),false); return 0; }
+        if (state == null) { player.displayClientMessage(Component.literal("No prepared native scissors layout to export."),false); return 0; }
         var root = mc.gameDirectory.toPath().resolve("debug/unrealtrainmod/scissors").resolve(name);
         try {
             write(state,root);
-            mc.player.displayClientMessage(Component.literal("Scissors meshes exported: "+root.toAbsolutePath()),false); return 1;
+            player.displayClientMessage(Component.literal("Scissors meshes exported: "+root.toAbsolutePath()),false); return 1;
         } catch (IOException failure) {
             org.slf4j.LoggerFactory.getLogger(NativeScissorsExport.class).error("Cannot export native scissors to {}",root,failure);
-            mc.player.displayClientMessage(Component.literal("Scissors export failed: "+failure.getMessage()),false); return 0;
+            player.displayClientMessage(Component.literal("Scissors export failed: "+failure.getMessage()),false); return 0;
         }
     }
     private static void write(NativeCrossoverRenderState state, Path root) throws IOException {

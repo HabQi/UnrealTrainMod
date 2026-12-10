@@ -93,6 +93,7 @@ public final class VehicleItem extends Item {
         if (entity == null) return InteractionResult.FAIL;
         entity.setModelId(modelId);
         try {
+            @SuppressWarnings("null") // The selected pose and segment are assigned together.
             var failure = TrainManager.get(serverLevel).place(entity,
                     new TrainAnchor(closestSegment.id(), closestDistance, direction > 0),
                     target -> player.mayUseItemAt(target, Direction.UP, stack) && level.mayInteract(player, target));

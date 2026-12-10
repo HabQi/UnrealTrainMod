@@ -41,12 +41,13 @@ public record ConnectorData(UUID id, ResourceLocation model, Vec3 anchor, Direct
     public AABB bounds() {
         var definition = WiringCatalog.find(model);
         var box = definition == null ? com.unrealtrainmod.model.ModelBounds.MISSING : definition.bounds();
-        Vec3 min = null, max = null;
-        for (int i = 0; i < 8; i++) {
+        var min = transform(new Vec3(box.minX(), box.minY(), box.minZ()));
+        var max = min;
+        for (int i = 1; i < 8; i++) {
             var p = transform(new Vec3((i & 1) == 0 ? box.minX() : box.maxX(),
                     (i & 2) == 0 ? box.minY() : box.maxY(), (i & 4) == 0 ? box.minZ() : box.maxZ()));
-            min = min == null ? p : new Vec3(Math.min(min.x, p.x), Math.min(min.y, p.y), Math.min(min.z, p.z));
-            max = max == null ? p : new Vec3(Math.max(max.x, p.x), Math.max(max.y, p.y), Math.max(max.z, p.z));
+            min = new Vec3(Math.min(min.x, p.x), Math.min(min.y, p.y), Math.min(min.z, p.z));
+            max = new Vec3(Math.max(max.x, p.x), Math.max(max.y, p.y), Math.max(max.z, p.z));
         }
         return new AABB(min, max).inflate(.025);
     }

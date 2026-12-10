@@ -58,15 +58,17 @@ public final class HacksawItem extends Item {
 
     private static void leftClick(PlayerInteractEvent.LeftClickBlock event) {
         var level = event.getLevel();
+        var server = level instanceof ServerLevel serverLevel ? serverLevel : null;
         var pos = event.getPos();
         var player = event.getEntity();
         var stack = player.getMainHandItem();
         boolean saw = stack.is(UnrealTrainMod.HACKSAW.get());
-        boolean track = level.hasChunkAt(pos) && level.getBlockState(pos).is(UnrealTrainMod.TRACK_BLOCK.get());
+        boolean track = (server == null || TrackBlockManager.hasLoadedChunk(server, pos))
+                && level.getBlockState(pos).is(UnrealTrainMod.TRACK_BLOCK.get());
         // NeoForge still sends START_DESTROY_BLOCK when the client cancels mining.
         if (saw || track) event.setCanceled(true);
         if (!track) return;
-        if (!(level instanceof ServerLevel server) || event.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) return;
+        if (server == null || event.getAction() != PlayerInteractEvent.LeftClickBlock.Action.START) return;
         if (!saw) {
             player.displayClientMessage(Component.translatable("item.unrealtrainmod.hacksaw.required"), true);
             return;

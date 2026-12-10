@@ -5,6 +5,7 @@ import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WiringPayloads;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -23,9 +24,10 @@ public final class ConnectorEditScreen extends Screen implements WiringClient.Re
     private UUID pending;
     private Component status = Component.empty();
     private int left, top;
-    public ConnectorEditScreen(ConnectorData original) {
+    public ConnectorEditScreen(ConnectorData original, ResourceKey<Level> dimension) {
         super(Component.translatable("wiring.unrealtrainmod.edit")); this.original = original;
-        dimension = net.minecraft.client.Minecraft.getInstance().level.dimension(); resetValues();
+        this.dimension = dimension;
+        resetValues();
     }
     private void resetValues() {
         double[] numbers = {original.offset().x, original.offset().y, original.offset().z, original.angles().x, original.angles().y, original.angles().z};
@@ -56,7 +58,8 @@ public final class ConnectorEditScreen extends Screen implements WiringClient.Re
             for (int i = 0; i < 6; i++) { numbers[i] = Double.parseDouble(values[i]); if (!Double.isFinite(numbers[i])) return null; }
             var result = original.edited(new Vec3(numbers[0], numbers[1], numbers[2]), new Vec3(numbers[3] % 360, numbers[4] % 360, numbers[5] % 360));
             var pos = net.minecraft.core.BlockPos.containing(result.origin());
-            if (minecraft.level.isOutsideBuildHeight(pos) || !minecraft.level.getWorldBorder().isWithinBounds(pos)) return null;
+            var level = Minecraft.getInstance().level;
+            if (level == null || level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) return null;
             return result;
         } catch (NumberFormatException e) { return null; }
     }
@@ -81,12 +84,15 @@ public final class ConnectorEditScreen extends Screen implements WiringClient.Re
         if (result.success()) onClose(); else { status = Component.translatable("wiring.unrealtrainmod." + result.key()); updatePreview(); }
     }
     @Override public void tick() {
-        if (minecraft.player == null || minecraft.level == null || !minecraft.level.dimension().equals(dimension)
-                || !minecraft.player.isAlive() || !minecraft.player.mayBuild()
-                || !minecraft.player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) { onClose(); return; }
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
+        if (player == null || level == null || !level.dimension().equals(dimension)
+                || !player.isAlive() || !player.mayBuild()
+                || !player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) { onClose(); return; }
         var node = WiringClient.node(original.id());
         if (pending == null && (node == null || node.revision() != original.revision())) {
-            minecraft.player.displayClientMessage(Component.translatable("wiring.unrealtrainmod." + (node == null ? "missing" : "changed")), true);
+            player.displayClientMessage(Component.translatable("wiring.unrealtrainmod." + (node == null ? "missing" : "changed")), true);
             onClose();
         }
     }

@@ -47,6 +47,7 @@ final class TurnoutPlacementSolver {
 
     private TurnoutPlacementSolver() {}
 
+    @SuppressWarnings("null") // The validated point count produces at least one candidate ordering.
     static Result solve(TrackConstructionType kind, boolean nativeModel, double gauge, List<Endpoint> points,
                         List<TrackPlacementEndpoint> preferred, BooleanSupplier cancelled) {
         if (!preferred.isEmpty()) {

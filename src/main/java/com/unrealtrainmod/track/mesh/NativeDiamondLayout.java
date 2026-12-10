@@ -33,7 +33,6 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
     private static final double WING_REAR_END = -1.00021492;
     private static final double NOSE_TIP_X = 0.000016;
     private static final double RAIL_START = -0.8101502, RAIL_END = 0.80895454;
-    private static final double RAIL_HALF_WIDTH = 0.07479225;
     private static final double JOINT_OVERLAP = 0.005;
     private static final double NOSE_X = 0.03129997, NOSE_END = 1.9996259;
 

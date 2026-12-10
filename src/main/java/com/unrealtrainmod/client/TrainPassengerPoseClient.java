@@ -148,8 +148,9 @@ public final class TrainPassengerPoseClient {
 
     private static TrainPassengerStatePayload riding(Minecraft mc) {
         var state = TrainWalkingClient.snapshot();
-        if (state == null || mc.player == null) return null;
-        return mc.player.getVehicle() instanceof TrainEntity train && train.getUUID().equals(state.vehicle())
+        var player = mc.player;
+        if (state == null || player == null) return null;
+        return player.getVehicle() instanceof TrainEntity train && train.getUUID().equals(state.vehicle())
                 ? state : null;
     }
 

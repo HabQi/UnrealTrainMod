@@ -46,7 +46,8 @@ public final class IrisDrawScope implements AutoCloseable {
     private final int[] identity, drawIdentity;
     private final boolean entity, backgroundLight;
     private int backgroundFramebuffer;
-    private boolean retainShader, lastDrawAppliedShader;
+    private boolean retainShader;
+    private int lastDrawAppliedProgram = -1;
     private final Map<Integer, int[]> constants = new LinkedHashMap<>();
     private RenderType activeType;
     private ShaderInstance appliedShader;
@@ -61,7 +62,7 @@ public final class IrisDrawScope implements AutoCloseable {
     /** HandRenderer already owns the hand phase and projection; do not wrap it as an entity pass. */
     public static IrisDrawScope hand() { return new IrisDrawScope(false, true); }
     public static IrisDrawScope current() { return current; }
-    public boolean lastDrawAppliedShader() { return lastDrawAppliedShader; }
+    public int lastDrawAppliedProgram() { return lastDrawAppliedProgram; }
 
     private IrisDrawScope(boolean entity, boolean hand) {
         this(entity, hand, false, false);
@@ -165,9 +166,10 @@ public final class IrisDrawScope implements AutoCloseable {
 
     private boolean drawInternal(VertexBuffer buffer, IrisGeometryCache.Mesh mesh, int firstVertex, int vertices, RenderType type,
                               Matrix4f modelView, Matrix4f projection, int light, IntBuffer ranges, int rangeCount, IntBuffer trackCounts) {
-        lastDrawAppliedShader = false;
+        lastDrawAppliedProgram = -1;
         boolean changed = use(type);
         var shader = RenderSystem.getShader();
+        if (shader == null) return changed;
         if (metrics != null) metrics.bufferBindRequests++;
         if (!retainShader || boundBuffer != buffer) {
             buffer.bind();
@@ -192,7 +194,7 @@ public final class IrisDrawScope implements AutoCloseable {
                 backgroundFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
                 GL20.glDrawBuffers(BACKGROUND_LIGHT_TARGET);
             }
-            lastDrawAppliedShader = true;
+            lastDrawAppliedProgram = shader.getId();
             appliedView.set(modelView);
             appliedProjection.set(projection);
             if (metrics != null) {

@@ -8,6 +8,7 @@ import com.unrealtrainmod.client.TrainDrivingClient;
 import com.unrealtrainmod.client.TrainCursorClient;
 import java.util.HashSet;
 import java.util.Set;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.screens.Screen;
 import org.lwjgl.glfw.GLFW;
@@ -28,11 +29,12 @@ public final class TrainIrControlScreen extends Screen {
     public void closeInput() {
         TrainCursorClient.release();
         TrainIrControlPanel.stopSearching();
-        if (minecraft.screen != this) return;
+        var client = Minecraft.getInstance();
+        if (client.screen != this) return;
         if (TrainDrivingClient.state() == null) {
             // World teardown can forbid setScreen(null) while firing its unload callbacks.
-            minecraft.tell(() -> { if (minecraft.screen == this) minecraft.setScreen(null); });
-        } else minecraft.setScreen(null);
+            client.tell(() -> { if (client.screen == this) client.setScreen(null); });
+        } else client.setScreen(null);
     }
 
     @Override public void removed() {

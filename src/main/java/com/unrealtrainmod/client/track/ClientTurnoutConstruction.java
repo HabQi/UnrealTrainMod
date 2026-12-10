@@ -49,10 +49,12 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
     public void onSync(TrackSyncEvent event) {
         if (!(event.payload() instanceof TurnoutConstructionPayload payload)) return;
         var mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null || !mc.level.dimension().location().equals(payload.dimension())) return;
+        var level = mc.level;
+        var player = mc.player;
+        if (level == null || player == null || !level.dimension().location().equals(payload.dimension())) return;
         clear();
-        if (!payload.points().isEmpty() && mc.player.isAlive()) {
-            world = mc.level; draft = payload; restorePreview();
+        if (!payload.points().isEmpty() && player.isAlive()) {
+            world = level; draft = payload; restorePreview();
         }
         if (payload.feedback() == Feedback.CLEARED) return;
         boolean success = switch (payload.feedback()) {
@@ -69,7 +71,7 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
         if (payload.alternate()) {
             message.append(" · ").append(Component.translatable("item.unrealtrainmod.turnout_builder.alternate"));
         }
-        mc.player.displayClientMessage(message
+        player.displayClientMessage(message
                 .withStyle(inProgress(payload.feedback()) ? ChatFormatting.YELLOW
                         : success ? ChatFormatting.GREEN : ChatFormatting.RED), true);
     }

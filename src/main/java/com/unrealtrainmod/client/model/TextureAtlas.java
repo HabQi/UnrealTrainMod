@@ -234,9 +234,11 @@ final class TextureAtlas {
                     var tile = placement.tile();
                     var uvs = tile.uniformUvs();
                     boolean normalize = uvs != null && !uvs.unit();
-                    regions.put(tile.texture(), new Region(id, placement.x() + 1, placement.y() + 1,
+                    @SuppressWarnings("null") // normalize requires a UV range.
+                    var region = new Region(id, placement.x() + 1, placement.y() + 1,
                             tile.width(), tile.height(), width, height,
-                            normalize ? uvs.minU : 0, normalize ? uvs.minV : 0, normalize ? uvs.scale() : 1));
+                            normalize ? uvs.minU : 0, normalize ? uvs.minV : 0, normalize ? uvs.scale() : 1);
+                    regions.put(tile.texture(), region);
                 }
                 LOGGER.info("Vehicle texture atlas {}: {}x{}, {} source images, {} RGBA bytes",
                         id, width, height, placements.size(), (long)width * height * Integer.BYTES);

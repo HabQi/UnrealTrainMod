@@ -147,8 +147,10 @@ final class TrackMorphUpload implements AutoCloseable {
                 } finally { IrisCompat.restoreTrackIdentity(identity); }
             } else {
                 MemoryUtil.memByteBuffer(bytes.reserve(stride * 3), stride * 3).put(data.packed.duplicate().limit(stride * 3));
-                buffer.allocate(new MeshData(bytes.build(), new MeshData.DrawState(morph ? TrackMorphShader.FORMAT : DefaultVertexFormat.POSITION_COLOR_LIGHTMAP,
-                        3, 3, VertexFormat.Mode.TRIANGLES, VertexFormat.IndexType.INT)), data.colors.length * stride);
+                @SuppressWarnings("null") // The three reserved vertices guarantee a nonempty buffer.
+                var mesh = new MeshData(bytes.build(), new MeshData.DrawState(morph ? TrackMorphShader.FORMAT : DefaultVertexFormat.POSITION_COLOR_LIGHTMAP,
+                        3, 3, VertexFormat.Mode.TRIANGLES, VertexFormat.IndexType.INT));
+                buffer.allocate(mesh, data.colors.length * stride);
                 buffer.allocateIndices(data.indices.capacity(), data.colors.length);
             }
         }

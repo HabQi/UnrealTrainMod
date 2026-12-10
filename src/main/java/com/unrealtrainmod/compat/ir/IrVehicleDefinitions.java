@@ -29,8 +29,9 @@ final class IrVehicleDefinitions {
     static IrVehicleDefinition read(JsonObject json, Map<String, ModelBounds> parts, float scale,
                                      PackageArchive archive, String prefix, IrVehicleProperties properties) throws IOException {
         var defaults = new HashMap<String, Float>();
-        var configured = GsonHelper.getAsJsonObject(json, "controls", new JsonObject());
-        for (var entry : configured.entrySet()) {
+        @SuppressWarnings("null") // Missing controls use an empty object.
+        var configured = GsonHelper.getAsJsonObject(json, "controls", new JsonObject()).entrySet();
+        for (var entry : configured) {
             float value = GsonHelper.getAsFloat(GsonHelper.convertToJsonObject(entry.getValue(), entry.getKey()), "default", 0);
             if (!Float.isFinite(value) || value < 0 || value > 1) throw new IOException("Invalid IR default: " + entry.getKey());
             defaults.put(entry.getKey(), value);

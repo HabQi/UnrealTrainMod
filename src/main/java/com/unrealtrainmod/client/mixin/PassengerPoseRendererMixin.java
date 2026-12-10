@@ -63,7 +63,8 @@ public abstract class PassengerPoseRendererMixin {
         if (state.pose != PassengerPose.LYING) {
             return;
         }
-        var body = ((TrainEntity) entity.getVehicle()).renderBody(partialTick);
+        if (!(entity.getVehicle() instanceof TrainEntity train)) return;
+        var body = train.renderBody(partialTick);
         if (body == null) {
             return;
         }

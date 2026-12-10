@@ -137,6 +137,7 @@ final class IrVehicleAdapter {
         return bounds.minY();
     }
 
+    @SuppressWarnings("null") // GsonHelper returns the non-null fallback or a parsed object.
     private static VehicleMotionSpec readMotionSpec(JsonObject json, ModelBounds bounds, double scale) {
         var base = VehicleMotionSpec.fromBounds(bounds, 0);
         var pivot = json.has("trucks") ? GsonHelper.getAsJsonObject(json, "trucks")

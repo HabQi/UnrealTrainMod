@@ -4,7 +4,6 @@
  */
 package com.unrealtrainmod.client.compat.iris;
 
-import com.unrealtrainmod.client.track.NativeTurnoutLoading;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
@@ -41,7 +40,6 @@ public final class IrisGeometryCache {
         final SharedKey key;
         final Storage storage = new Storage();
         final Long2ObjectOpenHashMap<Range> ranges = new Long2ObjectOpenHashMap<>();
-        Layout layout;
         long requestedFrame = -1;
         long requestedNanos;
         boolean dirty, failed;
@@ -57,7 +55,6 @@ public final class IrisGeometryCache {
         Mesh gpu;
         boolean failed, closed;
         ExtendedUpload upload;
-        NativeTurnoutLoading.Trace loading;
         Entry(Key key) {
             this.key = key;
             requestedFrame = frame;
@@ -193,7 +190,7 @@ public final class IrisGeometryCache {
         long rangeKey = ((long) first << 32) | (count & 0xffffffffL);
         if (!entry.ranges.containsKey(rangeKey)) {
             entry.ranges.put(rangeKey, new Range(first, new Mesh(entry.storage, -1, count, true)));
-            entry.layout = null; entry.version++;
+            entry.version++;
             if (entry.pending != null) { entry.pending.close(); entry.pending = null; }
             if (entry.upload != null) { entry.upload.close(); entry.upload = null; }
             entry.dirty = false; entry.failed = false;
@@ -244,7 +241,7 @@ public final class IrisGeometryCache {
                     sharedBuilds++; sharedUploads += uploaded.bytes; sharedAdded += added;
                     windowBytes += uploaded.bytes; peakBytes = Math.max(peakBytes, bytes);
                     IrisRenderStats.upload(uploaded.bytes);
-                    entry.layout = layout; entry.dirty = false;
+                    entry.dirty = false;
                 });
             } catch (RuntimeException exception) {
                 entry.failed = true; entry.dirty = false;
@@ -326,7 +323,6 @@ public final class IrisGeometryCache {
         boolean hit = entry != null && entry.gpu != null;
         if (entry == null) {
             entry = new Entry(key);
-            entry.loading = NativeTurnoutLoading.current();
             ENTRIES.put(key, entry);
             if (light) trimLights((long)count * IrisCompat.entityVertexSize());
             schedule(entry);

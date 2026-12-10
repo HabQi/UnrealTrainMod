@@ -75,6 +75,9 @@ public final class IrControlInteraction {
         hovered = null;
         if (!active()) { release(); return; }
         var mc = Minecraft.getInstance();
+        var level = mc.level;
+        var player = mc.player;
+        if (level == null || player == null) { release(); return; }
         double x = TrainCursorClient.mouseX(), y = TrainCursorClient.mouseY();
         if (TrainDrivingOverlay.contains(x, y)) return;
         float partial = event.getPartialTick().getGameTimeDeltaPartialTick(false);
@@ -86,11 +89,11 @@ public final class IrControlInteraction {
         var camera = event.getCamera().getPosition();
         var worldStart = camera.add(start.x, start.y, start.z);
         var worldEnd = camera.add(end.x, end.y, end.z);
-        var block = mc.level.clip(new ClipContext(worldStart, worldEnd, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player));
+        var block = level.clip(new ClipContext(worldStart, worldEnd, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player));
         float closest = block.getType() == HitResult.Type.MISS ? 1
                 : (float)(worldStart.distanceTo(block.getLocation()) / worldStart.distanceTo(worldEnd));
         var area = new AABB(worldStart, worldEnd).inflate(IrInteractionRules.REACH);
-        for (var entity : mc.level.getEntitiesOfClass(TrainEntity.class, area)) {
+        for (var entity : level.getEntitiesOfClass(TrainEntity.class, area)) {
             if (!IrInteractionRules.inReach(camera, entity.getBoundingBox())) continue;
             var loaded = ClientModelManager.INSTANCE.model(entity.getModelId());
             if (loaded == null || loaded.ir() == IrVehicleDefinition.NONE) continue;

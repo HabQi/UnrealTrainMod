@@ -18,6 +18,7 @@ import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.network.payload.TrackCurveResultPayload;
 import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackVerticalCurveParameters;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
@@ -304,12 +305,14 @@ public final class TrackCurveScreen extends Screen {
 
     @Override
     public void tick() {
-        var player = minecraft.player;
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
         boolean matches = open.turnout() ? ClientTurnoutConstruction.INSTANCE.matches(open.dimension(), open.revision())
                 : ClientTrackConstruction.INSTANCE.matches(open.dimension(), open.revision());
         if (player == null || !player.isAlive() || !player.hasPermissions(2)
                 || !player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())
-                || minecraft.level == null || !minecraft.level.dimension().location().equals(open.dimension())
+                || level == null || !level.dimension().location().equals(open.dimension())
                 || (!pending && !matches)) onClose();
     }
 

@@ -3,6 +3,7 @@
 # are changed when only line endings change.
 src/generated/**/.cache/* text eol=lf
 src/generated/**/*.json text eol=lf
+*.java text eol=lf
 
 # Store model and texture assets in Git LFS.
 *.mqo filter=lfs diff=lfs merge=lfs -text linguist-generated=true

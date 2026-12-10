@@ -95,8 +95,7 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
             return Detail.FULL;
         }
         var last = distant.get(entity);
-        boolean sameModel = last != null && last.model().get() == model;
-        var previous = sameModel ? last.detail() : Detail.FULL;
+        var previous = last != null && last.model().get() == model ? last.detail() : Detail.FULL;
         var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
         double distance = entity.getBoundingBox().distanceToSqr(camera.getPosition());
         var detail = distance >= (previous == Detail.REDUCED ? REDUCED_EXIT_SQUARED : REDUCED_ENTER_SQUARED)
@@ -104,7 +103,7 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
                 : distance >= (previous == Detail.FULL ? RIGID_ENTER_SQUARED : RIGID_EXIT_SQUARED)
                 ? Detail.RIGID : Detail.FULL;
         if (detail == Detail.FULL) distant.remove(entity);
-        else if (!sameModel || detail != previous) distant.put(entity, new Requested(new WeakReference<>(model), detail));
+        else if (detail != previous) distant.put(entity, new Requested(new WeakReference<>(model), detail));
         return detail;
     }
 

@@ -77,6 +77,7 @@ public final class VehiclePosePlayback {
     }
 
     /** Returns true when callers must also reset vanilla entity interpolation history. */
+    @SuppressWarnings("null") // The non-reset path has a previous sample and uses its saved state.
     public boolean accept(VehiclePoseSnapshot incoming, double time) {
         boolean reset = samples.isEmpty() || incoming.revision() != samples.getLast().revision();
         var old = reset ? null : state(time);

@@ -8,7 +8,6 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.VertexBuffer;
-import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
@@ -65,32 +64,29 @@ final class TrackRenderState implements AutoCloseable {
     }
 
     /** Native quads: fixed face shading, no surface texture, the vertex format carries packed light. */
-    void drawNative(VertexBuffer buffer, Matrix4f modelView, Matrix4f projection) {
-        begin(TrackRenderTypes.OPAQUE, VertexFormat.Mode.QUADS, modelView, projection);
+    boolean drawNative(VertexBuffer buffer, Matrix4f modelView, Matrix4f projection) {
+        if (!begin(TrackRenderTypes.OPAQUE, VertexFormat.Mode.QUADS, modelView, projection)) return false;
         buffer.bind();
         buffer.draw();
+        return true;
     }
 
-    void drawMorph(VertexBuffer buffer, Matrix4f modelView, Matrix4f projection, float movement) {
-        var shader = TrackMorphShader.shader();
-        shader.getUniform("Movement").set(movement);
-        begin(TrackRenderTypes.MORPH, VertexFormat.Mode.QUADS, modelView, projection);
-        shader.getUniform("Movement").upload();
+    boolean drawMorph(VertexBuffer buffer, Matrix4f modelView, Matrix4f projection, float movement) {
+        var uniform = TrackMorphShader.movement();
+        if (uniform == null) return false;
+        uniform.set(movement);
+        if (!begin(TrackRenderTypes.MORPH, VertexFormat.Mode.QUADS, modelView, projection)) return false;
+        uniform.upload();
         buffer.bind();
         buffer.draw();
+        return true;
     }
 
-    void prepareParts(RenderType type, Matrix4f modelView, Matrix4f projection) {
-        begin(type, VertexFormat.Mode.TRIANGLES, modelView, projection);
+    boolean prepareParts(RenderType type, Matrix4f modelView, Matrix4f projection) {
+        return begin(type, VertexFormat.Mode.TRIANGLES, modelView, projection);
     }
 
-    void drawBuffered(RenderType type, MeshData data,
-                      Matrix4f modelView, Matrix4f projection) {
-        begin(type, VertexFormat.Mode.TRIANGLES, modelView, projection);
-        BufferUploader.draw(data);
-    }
-
-    private void begin(RenderType type, VertexFormat.Mode mode, Matrix4f modelView, Matrix4f projection) {
+    private boolean begin(RenderType type, VertexFormat.Mode mode, Matrix4f modelView, Matrix4f projection) {
         boolean typeChanged = type != activeType;
         if (typeChanged) {
             if (activeType != null) activeType.clearRenderState();
@@ -99,6 +95,11 @@ final class TrackRenderState implements AutoCloseable {
             if (stats != null) stats.renderTypeSetup();
         }
         ShaderInstance shader = RenderSystem.getShader();
+        if (shader == null) {
+            endBatch();
+            if (stats != null) stats.nativeFallback("shader_unavailable");
+            return false;
+        }
         if (shader != appliedShader || typeChanged) {
             // Refresh default uniforms and samplers whenever the shader or RenderType changes.
             shader.setDefaultUniforms(mode, modelView, projection, Minecraft.getInstance().getWindow());
@@ -110,21 +111,24 @@ final class TrackRenderState implements AutoCloseable {
             appliedProjection.set(projection);
             projectionApplied = true;
             if (stats != null) stats.shaderBind(programSwitch);
-            return;
+            return true;
         }
         // Same program and render state: only the per-mesh model-view matrix changes.
-        if (shader.MODEL_VIEW_MATRIX != null) {
-            shader.MODEL_VIEW_MATRIX.set(modelView);
-            shader.MODEL_VIEW_MATRIX.upload();
+        var viewUniform = shader.MODEL_VIEW_MATRIX;
+        if (viewUniform != null) {
+            viewUniform.set(modelView);
+            viewUniform.upload();
         }
         if (!projectionApplied || !appliedProjection.equals(projection)) {
-            if (shader.PROJECTION_MATRIX != null) {
-                shader.PROJECTION_MATRIX.set(projection);
-                shader.PROJECTION_MATRIX.upload();
+            var projectionUniform = shader.PROJECTION_MATRIX;
+            if (projectionUniform != null) {
+                projectionUniform.set(projection);
+                projectionUniform.upload();
             }
             appliedProjection.set(projection);
             projectionApplied = true;
         }
+        return true;
     }
 
     /** Keeps the rail model's fixed world direction lights while the scope is open. */

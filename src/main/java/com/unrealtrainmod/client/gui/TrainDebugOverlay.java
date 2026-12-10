@@ -33,8 +33,9 @@ public final class TrainDebugOverlay {
 
     public static void render(RenderGuiEvent.Post event) {
         var mc = Minecraft.getInstance();
-        if (mc.level == null || mc.options.hideGui || lines.isEmpty()
-                || !mc.level.dimension().location().equals(dimension) || mc.gui.getGuiTicks() - receivedAt > 60) return;
+        var level = mc.level;
+        if (level == null || mc.options.hideGui || lines.isEmpty()
+                || !level.dimension().location().equals(dimension) || mc.gui.getGuiTicks() - receivedAt > 60) return;
         var graphics = event.getGuiGraphics();
         var font = mc.font;
         float scale = 0.8f;

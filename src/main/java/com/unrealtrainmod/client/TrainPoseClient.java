@@ -44,14 +44,14 @@ public final class TrainPoseClient {
     /** Packet tasks precede this frame's client ticks; only observe time after those ticks finish. */
     public static void onFramePre(RenderFrameEvent.Pre event) {
         if (pending.isEmpty()) return;
-        var mc = Minecraft.getInstance();
-        if (mc.level == null) {
+        var world = Minecraft.getInstance().level;
+        if (world == null) {
             clear();
             return;
         }
-        var playback = clock(mc.level);
-        pending.removeIf(sample -> sample.entity().isRemoved() || sample.entity().level() != mc.level);
-        float partial = event.getPartialTick().getGameTimeDeltaPartialTick(mc.level.tickRateManager().runsNormally());
+        var playback = clock(world);
+        pending.removeIf(sample -> sample.entity().isRemoved() || sample.entity().level() != world);
+        float partial = event.getPartialTick().getGameTimeDeltaPartialTick(world.tickRateManager().runsNormally());
         VehiclePoseSnapshot newestMotion = null;
         for (var sample : pending) {
             var snapshot = sample.snapshot();
@@ -76,7 +76,8 @@ public final class TrainPoseClient {
 
     public static void tick(ClientTickEvent.Post event) {
         var mc = Minecraft.getInstance();
-        if (mc.level != null && !mc.isPaused() && mc.level.tickRateManager().runsNormally()) clock(mc.level).tick();
+        var world = mc.level;
+        if (world != null && !mc.isPaused() && world.tickRateManager().runsNormally()) clock(world).tick();
     }
 
     public static void unload(LevelEvent.Unload event) {

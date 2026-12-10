@@ -36,7 +36,8 @@ final class BlueprintScene implements AutoCloseable {
         modelGeneration = generation;
     }
     void render(PoseStack pose, MultiBufferSource buffers, boolean offscreen, Vec3 camera, Frustum frustum, float partial) {
-        var mc = Minecraft.getInstance(); long tick = mc.level == null ? 0 : mc.level.getGameTime();
+        var level = Minecraft.getInstance().level;
+        long tick = level == null ? 0 : level.getGameTime();
         var models = WiringModelManager.INSTANCE;
         if (modelGeneration != models.generation()) updateBounds(models.generation());
         for (var node : nodes.values()) {
@@ -45,7 +46,7 @@ final class BlueprintScene implements AutoCloseable {
             pose.pushPose();
             try {
                 pose.translate(p.x, p.y, p.z); pose.mulPose(node.rotation());
-                int light = offscreen || mc.level == null ? 0xF000F0 : LevelRenderer.getLightColor(mc.level, BlockPos.containing(node.origin()));
+                int light = offscreen || level == null ? 0xF000F0 : LevelRenderer.getLightColor(level, BlockPos.containing(node.origin()));
                 if (model != null) WiringRenderCache.render(model.draws(), pose, buffers, light, offscreen, true);
                 if (model == null || model.definition().empty()) {
                     WiringRenderStats.fallback(model == null ? "missing_model" : "empty_model");
@@ -63,7 +64,7 @@ final class BlueprintScene implements AutoCloseable {
                 pose.translate(p.x, p.y, p.z);
                 var draws = model == null ? null : WiringClient.wireDraws(wire.id(), model, a, b, tick, partial);
                 if (draws != null) {
-                    int light = offscreen || mc.level == null ? 0xF000F0 : LevelRenderer.getLightColor(mc.level, BlockPos.containing(a.wirePoint()));
+                    int light = offscreen || level == null ? 0xF000F0 : LevelRenderer.getLightColor(level, BlockPos.containing(a.wirePoint()));
                     WiringRenderCache.render(draws, pose, buffers, light, offscreen, true);
                 } else {
                     WiringRenderStats.fallback(model == null ? "missing_model" : "wire_geometry_unavailable");

@@ -81,6 +81,7 @@ public record NativeCrossoverLayout(Kind kind, TrackVector origin, double scale,
     private static Kind kind(TrackAssemblyDefinition.Geometry geometry) {
         return geometry.paths().containsKey("crossover") ? Kind.SINGLE : Kind.SCISSORS;
     }
+    @SuppressWarnings("null") // Each required path starts with a sampled node, so the bounds are populated.
     private static NativeCrossoverLayout build(TrackAssemblyDefinition.Geometry geometry, double gauge, boolean complete) {
         var kind = kind(geometry); var names = kind.paths;
         if (!Double.isFinite(gauge) || gauge <= 0) throw new InvalidLayout(Problem.SPACE);

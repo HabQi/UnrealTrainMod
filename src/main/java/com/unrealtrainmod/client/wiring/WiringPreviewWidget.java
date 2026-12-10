@@ -43,6 +43,7 @@ final class WiringPreviewWidget extends AbstractWidget implements AutoCloseable 
                     getX() + 8, getY() + 8, width - 16, modelId == null ? GuiTheme.MUTED : GuiTheme.ERROR);
             return;
         }
+        var level = Minecraft.getInstance().level;
         boolean wire = model.definition().wire();
         var bounds = wire ? new ModelBounds(-1, -2, -1, 1, 2, 11) : model.definition().bounds();
         renderer.render(graphics, getX() + 1, getY() + 1, width - 2, height - 2, bounds, camera, pose -> {
@@ -51,7 +52,7 @@ final class WiringPreviewWidget extends AbstractWidget implements AutoCloseable 
                 var draws = wire ? WiringClient.wireDraws(spanId, model,
                         new ConnectorData(firstId, modelId, Vec3.ZERO, Direction.UP, Vec3.ZERO, Vec3.ZERO, 0),
                         new ConnectorData(secondId, modelId, new Vec3(0, 0, 10), Direction.UP, Vec3.ZERO, Vec3.ZERO, 0),
-                        Minecraft.getInstance().level == null ? 0 : Minecraft.getInstance().level.getGameTime(), partialTick)
+                        level == null ? 0 : level.getGameTime(), partialTick)
                         : model.draws();
                 if (draws != null) WiringRenderCache.render(draws, pose, buffers, 0xF000F0, true, true);
                 if (!wire && model.definition().empty()) net.minecraft.client.renderer.LevelRenderer.renderLineBox(pose,

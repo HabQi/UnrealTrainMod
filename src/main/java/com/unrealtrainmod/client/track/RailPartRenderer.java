@@ -6,6 +6,7 @@ package com.unrealtrainmod.client.track;
 
 import java.util.Set;
 import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -485,49 +486,57 @@ final class RailPartRenderer implements AutoCloseable {
         var renderOrigin = new Vector3f((float)(anchor.x() - (double)ChunkPos.getX(key.chunk) * 16),
                 (float)(anchor.y() - meshOriginY), (float)(anchor.z() - (double)ChunkPos.getZ(key.chunk) * 16));
         int count = key.mesh.source.indices().length;
-        int calls;
+        int calls = 0;
+        int partsDrawn = 0;
         try (var operation = NativeTurnoutLoading.firstDraw(loading)) {
             if (operation != null) operation.value("path", instanced ? "instanced" : StaticModelShader.state() == null ? "buffered" : "sharedPart");
             if (instanced) {
                 var shader = InstancedModelShader.state();
                 shader.prepare(StaticModelShader.LEGACY_CUTOUT, true);
                 shader.renderOrigin().set(renderOrigin);
-                state.prepareParts(TrackRenderTypes.part(key.texture, key.doubleSided, true),
-                        modelView, event.getProjectionMatrix());
+                if (!state.prepareParts(TrackRenderTypes.part(key.texture, key.doubleSided, true),
+                        modelView, event.getProjectionMatrix())) return;
                 shader.renderOrigin().upload();
                 key.mesh.gpu.drawInstanced(0, count, instances.handle(), instances.offsetOf(offset), group.size(), shader.attributes());
                 calls = 1;
+                partsDrawn = group.size();
             } else {
                 for (var draw : group) {
                     var shader = StaticModelShader.state();
-                    if (shader == null) buffered(state, draw, modelView, renderOrigin, event, stats);
-                    else {
+                    if (shader == null) {
+                        if (!buffered(state, draw, modelView, renderOrigin, event, stats)) continue;
+                    } else {
                         shader.prepare(draw.pose, draw.light, StaticModelShader.LEGACY_CUTOUT, true);
                         shader.renderOrigin().set(renderOrigin);
-                        state.prepareParts(TrackRenderTypes.part(key.texture, key.doubleSided, false),
-                                modelView, event.getProjectionMatrix());
+                        if (!state.prepareParts(TrackRenderTypes.part(key.texture, key.doubleSided, false),
+                                modelView, event.getProjectionMatrix())) continue;
                         shader.modelMatrix().upload(); shader.normalMatrix().upload(); shader.light().upload();
                         shader.overlay().upload(); shader.alphaPass().upload(); shader.directionalLighting().upload();
                         shader.renderOrigin().upload();
                         key.mesh.gpu.draw(false, 0, count);
                     }
+                    calls++;
+                    partsDrawn++;
                 }
-                calls = group.size();
             }
         }
+        if (calls == 0) return;
         NativeTurnoutLoading.submitted(loading);
         if (stats != null) {
             stats.ranges(calls, calls, 0);
             stats.drawn(TrackRenderStats.RAIL_MODEL, TrackRenderStats.STRUCTURE_ASSEMBLY,
-                calls, count * group.size(), count / 3 * group.size(),
+                calls, count * partsDrawn, count / 3 * partsDrawn,
                 StaticModelShader.state() == null ? 0 : stats.sharedPartVertices(key.mesh), 0);
-            if (nativeStyle) stats.nativeLodMoving(reduced, calls, group.size(), count / 3 * group.size());
+            if (nativeStyle) stats.nativeLodMoving(reduced, calls, partsDrawn, count / 3 * partsDrawn);
         }
     }
 
-    private void buffered(TrackRenderState state, Draw draw, Matrix4f modelView,
-                          Vector3f renderOrigin, RenderLevelStageEvent event, TrackRenderStats stats) {
+    private boolean buffered(TrackRenderState state, Draw draw, Matrix4f modelView,
+                             Vector3f renderOrigin, RenderLevelStageEvent event, TrackRenderStats stats) {
         if (nativeStyle && stats != null) stats.nativeFallback("native_shader");
+        var view = new Matrix4f(modelView).translate(-renderOrigin.x, -renderOrigin.y, -renderOrigin.z);
+        if (!state.prepareParts(TrackRenderTypes.textured(draw.key.texture, draw.key.doubleSided),
+                view, event.getProjectionMatrix())) return false;
         if (fallback == null) fallback = new ByteBufferBuilder(1 << 16);
         var builder = new BufferBuilder(fallback, VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.NEW_ENTITY);
         var mesh = draw.key.mesh.source;
@@ -540,9 +549,9 @@ final class RailPartRenderer implements AutoCloseable {
                     mesh.colors()[index], vertices[v + 3], vertices[v + 4],
                     OverlayTexture.NO_OVERLAY, draw.light, n.x, n.y, n.z);
         }
-        state.drawBuffered(TrackRenderTypes.textured(draw.key.texture, draw.key.doubleSided), builder.buildOrThrow(),
-                new Matrix4f(modelView).translate(-renderOrigin.x, -renderOrigin.y, -renderOrigin.z), event.getProjectionMatrix());
+        BufferUploader.draw(builder.buildOrThrow());
         if (stats != null) stats.activeUpload(mesh.indices().length * DefaultVertexFormat.NEW_ENTITY.getVertexSize());
+        return true;
     }
 
     @Override public void close() {

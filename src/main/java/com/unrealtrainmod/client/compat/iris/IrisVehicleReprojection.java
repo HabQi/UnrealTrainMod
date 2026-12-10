@@ -180,5 +180,7 @@ public final class IrisVehicleReprojection {
         }
     }
 
+    // Iris invokes this through the marker notifier's method handle.
+    @SuppressWarnings("unused")
     private static void setMarkerListener(Runnable listener) { markerListener = listener; }
 }

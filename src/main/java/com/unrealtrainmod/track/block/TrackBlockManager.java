@@ -22,6 +22,7 @@ import java.util.Objects;
 import java.util.UUID;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.block.Block;
@@ -48,6 +49,12 @@ public final class TrackBlockManager {
 
     public static TrackBlockManager get(ServerLevel level) {
         return LEVELS.computeIfAbsent(level, key -> new TrackBlockManager(key, TrackSavedData.get(key)));
+    }
+
+    public static boolean hasLoadedChunk(ServerLevel level, BlockPos pos) {
+        int chunkX = SectionPos.blockToSectionCoord(pos.getX());
+        int chunkZ = SectionPos.blockToSectionCoord(pos.getZ());
+        return level.getChunkSource().hasChunk(chunkX, chunkZ);
     }
 
     private static void levelUnloaded(LevelEvent.Unload event) {
@@ -112,6 +119,7 @@ public final class TrackBlockManager {
         prepareVolumes(segments);
     }
 
+    @SuppressWarnings("null") // Each prepared segment contributes cells to the batch bounds.
     private Map<UUID, Map<BlockPos, Integer>> prepareVolumes(List<TrackSegment> segments) {
         var batch = new HashMap<UUID, Map<BlockPos, Integer>>();
         for (var segment : segments) batch.put(segment.id(), prepareVolume(segment));
@@ -140,7 +148,7 @@ public final class TrackBlockManager {
             if (level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) {
                 throw new TrackGraphException(TrackGraphException.Reason.INVALID_POSITION);
             }
-            if (!level.hasChunkAt(pos)) throw new TrackGraphException(TrackGraphException.Reason.UNLOADED_VOLUME);
+            if (!hasLoadedChunk(level, pos)) throw new TrackGraphException(TrackGraphException.Reason.UNLOADED_VOLUME);
         }
         // Shared cells remain in each segment's volume so either segment can be removed independently.
         return volume;

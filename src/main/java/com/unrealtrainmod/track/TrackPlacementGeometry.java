@@ -49,6 +49,7 @@ public final class TrackPlacementGeometry {
         return new VerticalTrackGeometry(horizontal, startHeight, endHeight, controls.get(0), controls.get(1));
     }
 
+    @SuppressWarnings("null") // The early return handles the case where both endpoints are automatic.
     public static List<TrackPoint> verticalControls(TrackGeometry horizontal, double startHeight, double endHeight,
                                                     TrackVerticalCurveParameters startVertical,
                                                     TrackVerticalCurveParameters endVertical) {

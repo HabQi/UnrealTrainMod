@@ -83,6 +83,7 @@ public record RtmVehicleSounds(VehicleSoundSequence doorOpen, VehicleSoundSequen
         }
     }
 
+    @SuppressWarnings("null") // GsonHelper uses the empty string for an absent event.
     private static String doorEvent(JsonObject json, String field) {
         String id = GsonHelper.getAsString(json, field, "");
         return id.equals("rtm:train.door") ? "sounds:train.door" : id;

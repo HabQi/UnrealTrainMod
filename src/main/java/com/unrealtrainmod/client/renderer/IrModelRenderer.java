@@ -85,6 +85,7 @@ public final class IrModelRenderer {
                 + (entity.level().tickRateManager().runsNormally() ? partialTick : 1);
         double distance = 0;
         if (cached != null && !distant) {
+            @SuppressWarnings("null") // Only an entity can have a cached render state.
             var railPose = vehiclePose != null ? vehiclePose : entity.renderPose(partialTick);
             if (railPose != null) distance = cached.travel.sample(entity, railPose, partialTick);
         }
@@ -148,6 +149,7 @@ public final class IrModelRenderer {
             float amount = frame.lightStrength(rule);
             var flare = rule.flare();
             boolean on = flare == null || flare.on(frame.time());
+            @SuppressWarnings("null") // Only an existing flare can be off.
             float surface = !on && flare.blinkFullBright() ? 0 : amount;
             lighting = frame.surfaceLighting(rule, surface);
             if (sink.worldView() && flare != null && part.flareTexture() != null && on && amount > 0) {

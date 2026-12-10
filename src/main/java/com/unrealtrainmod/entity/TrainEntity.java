@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Comparator;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
@@ -559,10 +560,11 @@ public final class TrainEntity extends Entity {
         doorStateLoaded = false;
         doorOpenSounds = doorCloseSounds = 0;
         entityData.set(RTM_ANNOUNCEMENT, new CompoundTag());
-        if (tag.contains("TrainId")) {
+        var storedTrainId = tag.get("TrainId");
+        if (storedTrainId != null) {
             if (tag.hasUUID("TrainId")) trainId = tag.getUUID("TrainId");
             else {
-                invalidTrainId = tag.get("TrainId").copy();
+                invalidTrainId = storedTrainId.copy();
                 LOGGER.warn("Invalid train ID for vehicle {}", getUUID());
             }
         }
@@ -777,12 +779,16 @@ public final class TrainEntity extends Entity {
         var seat = getPassengerRidingPosition(passenger);
         var local = VehiclePose.worldToLocal(body, new TrackVector(seat.x, seat.y, seat.z));
         int nearerSide = local.x() >= bounds.centerX() ? 1 : -1;
+        var level = level();
         for (int sign : new int[] {nearerSide, -nearerSide}) {
             double x = sign > 0 ? bounds.maxX() + 1 : bounds.minX() - 1;
             var point = VehiclePose.localToWorld(body, new TrackVector(x, local.y(), local.z()));
             var target = new Vec3(point.x(), point.y(), point.z());
             var area = passenger.getBoundingBox().move(target.subtract(passenger.position()));
-            if (level().hasChunkAt(BlockPos.containing(target)) && level().noCollision(passenger, area)) return target;
+            var pos = BlockPos.containing(target);
+            int chunkX = SectionPos.blockToSectionCoord(pos.getX());
+            int chunkZ = SectionPos.blockToSectionCoord(pos.getZ());
+            if (level.getChunkSource().hasChunk(chunkX, chunkZ) && level.noCollision(passenger, area)) return target;
         }
         return super.getDismountLocationForPassenger(passenger);
     }

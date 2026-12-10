@@ -42,18 +42,19 @@ public final class VehicleSoundManager implements ResourceManagerReloadListener 
 
     public void onTick(ClientTickEvent.Post event) {
         var mc = Minecraft.getInstance();
-        if (level != mc.level || generation != PackageSoundLibrary.generation()) {
+        var world = mc.level;
+        if (level != world || generation != PackageSoundLibrary.generation()) {
             clear();
-            level = mc.level;
+            level = world;
             generation = PackageSoundLibrary.generation();
         }
-        if (mc.level == null || mc.isPaused() || !mc.level.tickRateManager().runsNormally()) return;
+        if (world == null || mc.isPaused() || !world.tickRateManager().runsNormally()) return;
         var iterator = vehicles.values().iterator();
         while (iterator.hasNext()) {
             var controller = iterator.next();
             var entity = controller.entity;
             var model = VehicleCatalog.find(entity.getModelId());
-            if (entity.isRemoved() || mc.level.getEntity(entity.getId()) != entity
+            if (entity.isRemoved() || world.getEntity(entity.getId()) != entity
                     || model == null || model.ir() != controller.definition) {
                 controller.close();
                 iterator.remove();
@@ -62,7 +63,7 @@ public final class VehicleSoundManager implements ResourceManagerReloadListener 
         rtmVehicles.values().removeIf(controller -> {
             var entity = controller.entity;
             var model = VehicleCatalog.find(entity.getModelId());
-            if (!entity.isRemoved() && mc.level.getEntity(entity.getId()) == entity
+            if (!entity.isRemoved() && world.getEntity(entity.getId()) == entity
                     && model != null && model.rtmSounds() == controller.definition) return false;
             controller.close();
             return true;
@@ -70,7 +71,7 @@ public final class VehicleSoundManager implements ResourceManagerReloadListener 
         boolean enabled = mc.options.getSoundSourceVolume(SoundSource.MASTER) > 0
                 && mc.options.getSoundSourceVolume(SoundSource.NEUTRAL) > 0;
         Vec3 listener = mc.gameRenderer.getMainCamera().getPosition();
-        for (var tracked : mc.level.entitiesForRendering()) {
+        for (var tracked : world.entitiesForRendering()) {
             if (!(tracked instanceof TrainEntity entity) || entity.isRemoved()) continue;
             var model = VehicleCatalog.find(entity.getModelId());
             if (model == null) continue;

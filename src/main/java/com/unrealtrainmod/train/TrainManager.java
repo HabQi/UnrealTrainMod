@@ -731,10 +731,6 @@ public final class TrainManager {
         }
     }
 
-    private CarCandidate solveCar(TrainConsist train, TrainCarState car, TrainEntity entity, double progress) {
-        return solveCar(train, car, entity, progress, VehicleCatalog.find(car.modelId()));
-    }
-
     private CarCandidate solveCar(TrainConsist train, TrainCarState car, TrainEntity entity, double progress,
                                   VehicleDefinition model) {
         var spec = model.motionSpec();
@@ -1249,7 +1245,9 @@ public final class TrainManager {
             var selected = new TrainCoupling.End(member.getUUID(), end);
             var peer = train.peer(member.getUUID(), end);
             if (peer == null) return StopReason.NOT_COUPLED;
-            stoppedMembers(train);
+            var members = stoppedMembers(train);
+            var peerEntity = members.stream().filter(entity -> entity.getUUID().equals(peer.vehicle())).findFirst()
+                    .orElseThrow(() -> new StateException(StopReason.CONSIST_NOT_READY));
             var links = train.couplings().stream().filter(link -> link.peer(selected) == null).toList();
             var parts = partition(train, train.cars(), links, train.window());
             // Validate both new coordinate frames before changing identity or driver ownership.
@@ -1262,7 +1260,7 @@ public final class TrainManager {
             installParts(train, parts, true);
             reservations.refreshLoaded();
             member.setCouplingEnabled(end, false);
-            ((TrainEntity) level.getEntity(peer.vehicle())).setCouplingEnabled(peer.end(), false);
+            peerEntity.setCouplingEnabled(peer.end(), false);
             drivers.split(train, parts);
             return null;
         } catch (StateException exception) {
@@ -1451,6 +1449,7 @@ public final class TrainManager {
     }
 
     /** Publish the final complete-tick controls, including stationary and command-driven consists. */
+    @SuppressWarnings("null") // A matching car belongs to a train, and only a matching car gets a formation index.
     private void publishRuntimeStates() {
         for (UUID id : loadedVehicles) {
             if (!(level.getEntity(id) instanceof TrainEntity entity) || entity.isRemoved()) continue;

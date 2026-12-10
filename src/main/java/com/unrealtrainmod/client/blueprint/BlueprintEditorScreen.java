@@ -28,6 +28,7 @@ import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 import org.lwjgl.glfw.GLFW;
@@ -55,10 +56,12 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
     private Component feedback = Component.empty();
     private final java.util.Set<EditBox> invalidFields = new java.util.HashSet<>();
 
-    BlueprintEditorScreen() {
+    BlueprintEditorScreen(ItemStack stack, int slot, ResourceKey<Level> dimension) {
         super(Component.translatable("blueprint.editor"));
-        var mc = Minecraft.getInstance(); original = BlueprintItem.definition(mc.player.getMainHandItem()); draft = original;
-        slot = mc.player.getInventory().selected; dimension = mc.level.dimension();
+        original = BlueprintItem.definition(stack);
+        draft = original;
+        this.slot = slot;
+        this.dimension = dimension;
     }
     BlueprintDefinition.Section section() { return variant == 1 && draft.alternating() ? draft.b() : draft.a(); }
     BlueprintDefinition.Section next() { return draft.alternating() ? (variant == 0 ? draft.b() : draft.a()) : draft.a(); }
@@ -376,7 +379,9 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
         if (!choosing && endpointList != null) setInitialFocus(endpointList);
         return handled;
     }
-    @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
+    @Override
+    @SuppressWarnings("null") // Wrapping a non-null child path produces a non-null path.
+    public boolean keyPressed(int key, int scanCode, int modifiers) {
         if (endpointList == null) return super.keyPressed(key, scanCode, modifiers);
         if (key == GLFW.GLFW_KEY_ESCAPE) {
             dismissEndpointChoices();
@@ -397,8 +402,11 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
     }
     @Override public void mouseMoved(double x, double y) { super.mouseMoved(x / uiScale, y / uiScale); }
     @Override public void tick() {
-        if (minecraft.player == null || minecraft.level == null || !minecraft.level.dimension().equals(dimension) || !minecraft.player.isAlive()
-                || !minecraft.player.mayBuild() || minecraft.player.getInventory().selected != slot || !minecraft.player.getMainHandItem().is(UnrealTrainMod.BLUEPRINT.get())) onClose();
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
+        if (player == null || level == null || !level.dimension().equals(dimension) || !player.isAlive()
+                || !player.mayBuild() || player.getInventory().selected != slot || !player.getMainHandItem().is(UnrealTrainMod.BLUEPRINT.get())) onClose();
     }
     @Override public boolean isPauseScreen() { return false; }
     @Override public void renderBackground(GuiGraphics g, int mx, int my, float partial) { }

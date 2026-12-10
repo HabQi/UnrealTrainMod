@@ -33,6 +33,7 @@ public final class ModConfigScreen extends OptionsSubScreen {
     }
 
     @Override
+    @SuppressWarnings("null") // Screen initialization sets minecraft and creates the options list before this callback.
     protected void addOptions() {
         for (Category category : Category.values()) {
             Button button = Button.builder(category.title(),

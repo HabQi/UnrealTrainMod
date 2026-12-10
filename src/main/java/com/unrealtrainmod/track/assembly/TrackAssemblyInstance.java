@@ -355,8 +355,7 @@ public final class TrackAssemblyInstance {
     }
 
     private static ListTag readList(CompoundTag tag, String key) {
-        if (!tag.contains(key, Tag.TAG_LIST)) throw new IllegalArgumentException("Missing assembly list: " + key);
-        var list = (ListTag)tag.get(key);
+        if (!(tag.get(key) instanceof ListTag list)) throw new IllegalArgumentException("Missing assembly list: " + key);
         if (!list.isEmpty() && list.getElementType() != Tag.TAG_COMPOUND) throw new IllegalArgumentException("Invalid assembly list: " + key);
         return list;
     }

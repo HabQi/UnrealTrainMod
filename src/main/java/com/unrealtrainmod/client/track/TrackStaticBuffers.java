@@ -83,7 +83,6 @@ final class TrackStaticBuffers implements AutoCloseable {
         final IndexedMesh rail;
         final TrackMeshData nativeData;
         List<Range> ranges = List.of();
-        long requested;
         private int normalFace = -1;
         private float nx, ny, nz;
         Part(TrackStaticMesh owner, Group group, IndexedMesh rail, TrackMeshData nativeData) {
@@ -295,8 +294,10 @@ final class TrackStaticBuffers implements AutoCloseable {
                      var bytes = new ByteBufferBuilder(stride * 3)) {
                     var slice = MemoryUtil.memByteBuffer(bytes.reserve(stride * 3), stride * 3);
                     slice.put(prepared.nativeVertices.duplicate().limit(stride * 3));
-                    buffer.allocate(new MeshData(bytes.build(), new MeshData.DrawState(format, 3, 3,
-                            VertexFormat.Mode.TRIANGLES, VertexFormat.IndexType.INT)), vertexBytes);
+                    @SuppressWarnings("null") // The three reserved vertices guarantee a nonempty buffer.
+                    var mesh = new MeshData(bytes.build(), new MeshData.DrawState(format, 3, 3,
+                            VertexFormat.Mode.TRIANGLES, VertexFormat.IndexType.INT));
+                    buffer.allocate(mesh, vertexBytes);
                 }
                 buffer.allocateIndices(prepared.indices.capacity(), prepared.colors.length);
             }
@@ -399,7 +400,6 @@ final class TrackStaticBuffers implements AutoCloseable {
             if (ready(mesh)) NativeTurnoutLoading.ready(mesh); else NativeTurnoutLoading.pending(mesh);
         }
         for (var part : sources.get(mesh)) {
-            part.requested = view;
             var group = part.group;
             if (group.requested != view) {
                 group.requested = view;

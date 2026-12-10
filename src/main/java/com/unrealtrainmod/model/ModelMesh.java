@@ -78,7 +78,11 @@ public record ModelMesh(List<Part> parts, int triangleCount, int fanFallbackCoun
                         nz = face.normals()[corner * 3 + 2];
                     } else if (smooth) {
                         nx = 0; ny = 0; nz = 0;
-                        for (int j = offsets[index]; j < offsets[index + 1]; j++) {
+                        // The smoothing path uses the adjacency arrays built above.
+                        @SuppressWarnings("null")
+                        int start = offsets[index], end = offsets[index + 1];
+                        for (int j = start; j < end; j++) {
+                            @SuppressWarnings("null")
                             float[] n = normals[neighbors[j]];
                             if (dot(normals[f], n) >= threshold) { nx += n[0]; ny += n[1]; nz += n[2]; }
                         }

@@ -141,7 +141,10 @@ final class TrackDrawQueue implements AutoCloseable {
                         IrisRenderStats.gpu(triangles);
                         if (stats != null) { if (changed) stats.renderTypeSetup(); stats.irisShaderBind(); }
                     } else {
-                        state.prepareParts(draw.type(), draw.modelView(), projection);
+                        if (!state.prepareParts(draw.type(), draw.modelView(), projection)) {
+                            i = end;
+                            continue;
+                        }
                         draw.buffer().bind();
                         draw.range().page().buffer.drawRanges(first, counts, offsets, ranges);
                     }
@@ -157,6 +160,7 @@ final class TrackDrawQueue implements AutoCloseable {
                 i = end;
                 continue;
             }
+            i++;
             try (var operation = NativeTurnoutLoading.firstDraw(draw.loading())) {
                 if (iris) {
                     boolean changed = draw.cached() != null
@@ -165,8 +169,10 @@ final class TrackDrawQueue implements AutoCloseable {
                     IrisRenderStats.gpu(draw.triangles());
                     if (stats != null) { if (changed) stats.renderTypeSetup(); stats.irisShaderBind(); }
                 } else {
-                    if (!Float.isNaN(draw.movement())) state.drawMorph(draw.buffer(), draw.modelView(), projection, draw.movement());
-                    else state.drawNative(draw.buffer(), draw.modelView(), projection);
+                    boolean drawn = Float.isNaN(draw.movement())
+                            ? state.drawNative(draw.buffer(), draw.modelView(), projection)
+                            : state.drawMorph(draw.buffer(), draw.modelView(), projection, draw.movement());
+                    if (!drawn) continue;
                 }
             }
             NativeTurnoutLoading.submitted(draw.loading());
@@ -174,7 +180,6 @@ final class TrackDrawQueue implements AutoCloseable {
                 stats.ranges(1, 1, 0);
                 stats.drawn(draw.source(), draw.structure(), 1, draw.vertices(), draw.triangles(), draw.storedVertices(), 0);
             }
-            i++;
         }
     }
 

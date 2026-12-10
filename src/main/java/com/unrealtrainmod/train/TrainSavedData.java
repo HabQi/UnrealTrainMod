@@ -157,8 +157,7 @@ public final class TrainSavedData extends SavedData {
     }
 
     private static ListTag list(CompoundTag tag, String key) {
-        if (!tag.contains(key, Tag.TAG_LIST)) throw new IllegalArgumentException("Missing list: " + key);
-        var value = (ListTag) tag.get(key);
+        if (!(tag.get(key) instanceof ListTag value)) throw new IllegalArgumentException("Missing list: " + key);
         if (!value.isEmpty() && value.getElementType() != Tag.TAG_COMPOUND) {
             throw new IllegalArgumentException("Expected compound list: " + key);
         }

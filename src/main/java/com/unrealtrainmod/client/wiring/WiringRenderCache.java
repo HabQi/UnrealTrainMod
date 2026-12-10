@@ -56,6 +56,7 @@ public final class WiringRenderCache {
     private WiringRenderCache() {}
 
     /** offscreen forces the existing native GUI shader scope even while world Iris is active. */
+    @SuppressWarnings("null") // The Iris flag selects which of the draw scope and native queue is present.
     public static void render(List<WiringGeometry.Draw> draws, PoseStack pose, MultiBufferSource buffers,
                               int light, boolean offscreen, boolean preview) {
         boolean iris = IrisCompat.active() && !offscreen;

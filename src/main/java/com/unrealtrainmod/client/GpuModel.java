@@ -68,10 +68,12 @@ public final class GpuModel implements AutoCloseable {
 
     /** Canonical indices and native vertex bytes are produced without touching GL or renderer state. */
     public static Prepared prepare(List<RenderBatch> batches) {
-        var result = new Prepared();
         var groups = new java.util.LinkedHashMap<VertexSource, List<RenderBatch>>();
         for (var batch : batches) groups.computeIfAbsent(new VertexSource(batch.mesh().vertices(), batch.mesh().colors()),
                 ignored -> new ArrayList<>()).add(batch);
+        // The caller owns this result after a successful return.
+        @SuppressWarnings("resource")
+        var result = new Prepared();
         try {
             for (var group : groups.values()) {
                 var original = group.getFirst().mesh();

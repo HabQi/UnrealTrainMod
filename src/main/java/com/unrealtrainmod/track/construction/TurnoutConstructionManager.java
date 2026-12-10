@@ -11,7 +11,6 @@ import com.unrealtrainmod.network.payload.OpenTrackCurvePayload;
 import com.unrealtrainmod.network.payload.OpenTrackCurvePayload.ConstructionKind;
 import com.unrealtrainmod.network.payload.SetTrackCurvePayload;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
-import com.unrealtrainmod.network.payload.TrackCurveResultPayload;
 import com.unrealtrainmod.network.payload.TurnoutConstructionPayload;
 import com.unrealtrainmod.track.AssemblyPlacementGeometry;
 import com.unrealtrainmod.track.TrackCurveParameters;
@@ -91,7 +90,7 @@ public final class TurnoutConstructionManager {
         var hit = context.getClickLocation();
         if (!player.canInteractWithBlock(context.getClickedPos(), 0)
                 || player.getEyePosition().distanceToSqr(hit) > player.blockInteractionRange() * player.blockInteractionRange()
-                || !player.serverLevel().hasChunkAt(context.getClickedPos())) {
+                || !TrackBlockManager.hasLoadedChunk(player.serverLevel(), context.getClickedPos())) {
             publish(player, s, Feedback.INVALID_POINT); return;
         }
         try {
@@ -107,6 +106,7 @@ public final class TurnoutConstructionManager {
             }
             boolean newDraft = s == null;
             if (newDraft) s = new Session(player);
+            @SuppressWarnings("null") // A new draft replaces an absent session.
             int index = Math.min(s.points.size(), 3);
             var retained = s.points.subList(0, index);
             double gauge = RailDefinition.STANDARD_GAUGE;
@@ -329,21 +329,32 @@ public final class TurnoutConstructionManager {
     }
 
     public static void setCurve(ServerPlayer player, SetTrackCurvePayload payload) {
-        var s = SESSIONS.get(player.getUUID());
-        Feedback error = null;
-        if (!player.isAlive() || !player.hasPermissions(2)) error = Feedback.NO_PERMISSION;
-        else if (!player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) error = Feedback.INVALID_ITEM;
-        else if (s == null || !s.matches(player) || s.layout == null || !s.dimension().equals(payload.dimension())
-                || !s.revision.equals(payload.revision()) || !payload.editorId().equals(s.editorId)
-                || payload.endpoint() != s.editPoint) error = Feedback.STALE_EDIT;
-        if (error == null) {
-            validate(player, s);
-            if (!s.revision.equals(payload.revision()) || !payload.editorId().equals(s.editorId)) error = Feedback.STALE_EDIT;
-            else if (s.validation == Feedback.INVALID_NODE || s.validation == Feedback.INVALID_POINT
-                    || s.validation == Feedback.NON_HORIZONTAL || s.validation == Feedback.STORAGE) error = s.validation;
-            else if (!TrackConstructionManager.canEditPoint(player, s.layout.points().get(s.editPoint))) error = Feedback.INVALID_POINT;
-            else if (payload.verticalEdited()) error = Feedback.INVALID_PARAMETERS;
+        if (!player.isAlive() || !player.hasPermissions(2)) {
+            TrackConstructionManager.curveResult(player, payload, false, Feedback.NO_PERMISSION);
+            return;
         }
+        if (!player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) {
+            TrackConstructionManager.curveResult(player, payload, false, Feedback.INVALID_ITEM);
+            return;
+        }
+        var s = SESSIONS.get(player.getUUID());
+        if (s == null || !s.matches(player) || s.layout == null || !s.dimension().equals(payload.dimension())
+                || !s.revision.equals(payload.revision()) || !payload.editorId().equals(s.editorId)
+                || payload.endpoint() != s.editPoint) {
+            TrackConstructionManager.curveResult(player, payload, false, Feedback.STALE_EDIT);
+            return;
+        }
+        validate(player, s);
+        var layout = s.layout;
+        if (layout == null || !s.revision.equals(payload.revision()) || !payload.editorId().equals(s.editorId)) {
+            TrackConstructionManager.curveResult(player, payload, false, Feedback.STALE_EDIT);
+            return;
+        }
+        Feedback error = null;
+        if (s.validation == Feedback.INVALID_NODE || s.validation == Feedback.INVALID_POINT
+                || s.validation == Feedback.NON_HORIZONTAL || s.validation == Feedback.STORAGE) error = s.validation;
+        else if (!TrackConstructionManager.canEditPoint(player, layout.points().get(s.editPoint))) error = Feedback.INVALID_POINT;
+        else if (payload.verticalEdited()) error = Feedback.INVALID_PARAMETERS;
         TrackCurveParameters curve = null;
         if (error == null && payload.horizontalEdited() && !payload.automatic()) {
             try {
@@ -351,21 +362,21 @@ public final class TurnoutConstructionManager {
             } catch (IllegalArgumentException exception) { error = Feedback.INVALID_PARAMETERS; }
         }
         if (error != null) {
-            PacketDistributor.sendToPlayer(player, new TrackCurveResultPayload(payload.editorId(), false, error));
+            TrackConstructionManager.curveResult(player, payload, false, error);
             return;
         }
         if (payload.horizontalEdited()) {
-            var point = s.layout.points().get(s.editPoint);
+            var point = layout.points().get(s.editPoint);
             if (curve == null) s.manual.remove(point);
             else s.manual.put(point, curve);
-            s.preferred = s.layout.points();
+            s.preferred = layout.points();
             s.invalidate();
         } else {
             s.editorId = null;
         }
         var feedback = validate(player, s);
         publish(player, s, feedback);
-        PacketDistributor.sendToPlayer(player, new TrackCurveResultPayload(payload.editorId(), true, feedback));
+        TrackConstructionManager.curveResult(player, payload, true, feedback);
     }
 
     /** Native item interaction handles cancellation and re-sync when no client revision was supplied. */
@@ -383,7 +394,7 @@ public final class TurnoutConstructionManager {
         if (s == null || !s.dimension().equals(payload.dimension())) return;
         if (!s.matches(player)) { clear(player, Feedback.NO_PERMISSION); return; }
         if (!player.getMainHandItem().is(UnrealTrainMod.RAIL_PLACER.get()) || player.isShiftKeyDown()) return;
-        if (!player.canInteractWithBlock(payload.clicked(), 0) || !s.level.hasChunkAt(payload.clicked())) {
+        if (!player.canInteractWithBlock(payload.clicked(), 0) || !TrackBlockManager.hasLoadedChunk(s.level, payload.clicked())) {
             publish(player, s, Feedback.INVALID_POINT); return;
         }
         var feedback = validate(player, s);
@@ -423,7 +434,7 @@ public final class TurnoutConstructionManager {
         if (!player.isAlive() || !player.hasPermissions(2)) { message(player, Feedback.NO_PERMISSION, ""); return; }
         if (!player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get()) || context == null
                 || !player.canInteractWithBlock(context.getClickedPos(), 0)
-                || !player.serverLevel().hasChunkAt(context.getClickedPos())
+                || !TrackBlockManager.hasLoadedChunk(player.serverLevel(), context.getClickedPos())
                 || player.getEyePosition().distanceToSqr(context.getClickLocation())
                     > player.blockInteractionRange() * player.blockInteractionRange()) {
             message(player, Feedback.INVALID_POINT, ""); return;

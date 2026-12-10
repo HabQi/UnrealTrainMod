@@ -5,7 +5,6 @@ import com.unrealtrainmod.client.track.NativeTurnoutMeshes.Corner;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
-import com.unrealtrainmod.track.mesh.NativeDiamondLayout;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipFittings;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipLayout;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder.Source;

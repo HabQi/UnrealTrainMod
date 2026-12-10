@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
@@ -52,14 +53,18 @@ public final class TrainMapScreen extends Screen {
         detailTop = listBottom + 19;
         addRenderableWidget(Button.builder(text("fit"), button -> fit()).bounds(6, 26, 82, 20).build());
         addRenderableWidget(Button.builder(text("player"), button -> {
-            if (minecraft.player != null) { centerX = minecraft.player.getX(); centerZ = minecraft.player.getZ(); }
+            var player = Minecraft.getInstance().player;
+            if (player != null) { centerX = player.getX(); centerZ = player.getZ(); }
         }).bounds(92, 26, 82, 20).build());
         addRenderableWidget(Button.builder(text("close"), button -> onClose()).bounds(width - 70, 26, 64, 20).build());
     }
 
     @Override public void tick() {
-        if (minecraft.level == null || minecraft.player == null || !minecraft.player.isAlive()
-                || !minecraft.player.hasPermissions(2) || !view.dimension.equals(minecraft.level.dimension().location())) {
+        var client = Minecraft.getInstance();
+        var level = client.level;
+        var player = client.player;
+        if (level == null || player == null || !player.isAlive()
+                || !player.hasPermissions(2) || !view.dimension.equals(level.dimension().location())) {
             onClose(); return;
         }
         if (!fitted && view.ready()) { fit(); fitted = true; }
@@ -81,8 +86,9 @@ public final class TrainMapScreen extends Screen {
             minZ = Math.min(minZ, car.position().z()); maxZ = Math.max(maxZ, car.position().z());
         }
         if (minX == Double.POSITIVE_INFINITY) {
-            centerX = minecraft.player == null ? 0 : minecraft.player.getX();
-            centerZ = minecraft.player == null ? 0 : minecraft.player.getZ(); scale = 1;
+            var player = Minecraft.getInstance().player;
+            centerX = player == null ? 0 : player.getX();
+            centerZ = player == null ? 0 : player.getZ(); scale = 1;
         } else {
             centerX = (minX + maxX) / 2; centerZ = (minZ + maxZ) / 2;
             scale = Math.clamp(Math.min((mapRight - mapLeft) / Math.max(32, maxX - minX),
@@ -93,7 +99,7 @@ public final class TrainMapScreen extends Screen {
     private double screenX(double x) { return (mapLeft + mapRight) / 2.0 + (x - centerX) * scale; }
     private double screenY(double z) { return (mapTop + mapBottom) / 2.0 + (z - centerZ) * scale; }
     private boolean inMap(double x, double y) { return x > mapLeft && x < mapRight && y > mapTop && y < mapBottom; }
-    private boolean stale() { return view.stale(minecraft.gui.getGuiTicks()); }
+    private boolean stale() { return view.stale(Minecraft.getInstance().gui.getGuiTicks()); }
 
     @Override public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         graphics.fill(0, 0, width, height, GuiTheme.BACKGROUND);
@@ -169,8 +175,9 @@ public final class TrainMapScreen extends Screen {
                 }
             }
         }
-        if (minecraft.player != null) {
-            double x = screenX(minecraft.player.getX()), y = screenY(minecraft.player.getZ());
+        var player = Minecraft.getInstance().player;
+        if (player != null) {
+            double x = screenX(player.getX()), y = screenY(player.getZ());
             if (inMap(x, y)) {
                 line(graphics, x - 3, y, x + 3, y, 0xFFFFFFFF, 1);
                 line(graphics, x, y - 3, x, y + 3, 0xFFFFFFFF, 1);
@@ -358,7 +365,7 @@ public final class TrainMapScreen extends Screen {
 
     @Override public boolean isPauseScreen() { return false; }
     @Override public void removed() {
-        if (minecraft.getConnection() != null) PacketDistributor.sendToServer(new TrainMapSessionPayload(
+        if (Minecraft.getInstance().getConnection() != null) PacketDistributor.sendToServer(new TrainMapSessionPayload(
                 view.session, view.dimension, TrainMapSessionPayload.Status.CLOSE));
         view.clear();
         super.removed();

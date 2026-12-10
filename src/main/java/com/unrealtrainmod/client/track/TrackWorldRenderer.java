@@ -281,7 +281,7 @@ public final class TrackWorldRenderer {
             uploads = TrackStaticBuffers.WORLD.prepare(level, budget, uploads, stats);
             queue.resolve(TrackStaticBuffers.WORLD, stats);
             TrackStaticBuffers.WORLD.collectStats(stats);
-            if (iris) irisScope.beginTrackBatch();
+            if (irisScope != null) irisScope.beginTrackBatch();
             queue.draw(state, event.getProjectionMatrix(), stats);
             if (!iris) {
                 for (var entry : nativeDynamic) uploads = entry.state.parts.draw(state, entry.snapshot, null, 1,

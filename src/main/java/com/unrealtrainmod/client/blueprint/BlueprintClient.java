@@ -96,14 +96,15 @@ public final class BlueprintClient {
     }
     private static void air(PlayerInteractEvent.RightClickItem e) {
         var mc = Minecraft.getInstance();
-        if (!e.getLevel().isClientSide || e.getEntity() != mc.player || mc.screen != null || e.getHand() != InteractionHand.MAIN_HAND
-                || e.getEntity().isShiftKeyDown() || !e.getEntity().mayBuild()) return;
+        var player = e.getEntity();
+        if (!e.getLevel().isClientSide || player != mc.player || mc.screen != null || e.getHand() != InteractionHand.MAIN_HAND
+                || player.isShiftKeyDown() || !player.mayBuild()) return;
         if (e.getItemStack().is(UnrealTrainMod.BLUEPRINT.get())) {
-            mc.setScreen(new BlueprintEditorScreen());
+            mc.setScreen(new BlueprintEditorScreen(e.getItemStack(), player.getInventory().selected, e.getLevel().dimension()));
         } else if (e.getItemStack().is(UnrealTrainMod.BLUEPRINT_PLACER.get())) {
             var loaded = blueprint();
             if (loaded.isEmpty()) {
-                mc.player.displayClientMessage(feedback("unloaded"), true);
+                player.displayClientMessage(feedback("unloaded"), true);
                 return;
             }
             var screen = new BlueprintPlacementScreen(loaded);
@@ -113,7 +114,9 @@ public final class BlueprintClient {
     }
     private static void message(BlueprintPayloads.ClientEvent event) {
         var mc = Minecraft.getInstance();
-        if (mc.level == null || mc.player == null) return;
+        var level = mc.level;
+        var player = mc.player;
+        if (level == null || player == null) return;
         var message = event.message();
         if (message.view() == BlueprintPayloads.View.RESULT) {
             if (mc.screen instanceof ResponseScreen editor) {
@@ -122,7 +125,7 @@ public final class BlueprintClient {
                 if (message.request().equals(statusRequest)) statusRequest = null;
                 screen.acceptResult(message);
             } else if (mc.screen == null && !message.key().isEmpty()) {
-                mc.player.displayClientMessage(feedback(message.key()), true);
+                player.displayClientMessage(feedback(message.key()), true);
             }
             return;
         }
@@ -130,7 +133,7 @@ public final class BlueprintClient {
         observeTool();
         var data = message.data();
         if (blueprint.isEmpty() || !data.hasUUID("Session") || data.getInt("Slot") != slot || data.getInt("BlueprintHash") != fingerprint
-                || !data.getString("Dimension").equals(mc.level.dimension().location().toString())) return;
+                || !data.getString("Dimension").equals(level.dimension().location().toString())) return;
         UUID session = data.getUUID("Session");
         UUID active = state == null ? null : state.getUUID("Session");
         if (message.view() == BlueprintPayloads.View.PLAN) {
@@ -172,7 +175,7 @@ public final class BlueprintClient {
             Component info = message.key().equals("building")
                     ? Component.translatable("blueprint.placer.progress", data.getInt("Completed"), data.getInt("Stations"))
                     : feedback(message.key());
-            mc.player.displayClientMessage(info, true);
+            player.displayClientMessage(info, true);
         }
     }
 
@@ -186,6 +189,8 @@ public final class BlueprintClient {
         var current = player != null && player.isAlive() && player.mayBuild() ? player.getMainHandItem() : ItemStack.EMPTY;
         if (!current.is(UnrealTrainMod.BLUEPRINT_PLACER.get())) current = ItemStack.EMPTY;
         var loaded = current.get(DataComponents.CONTAINER);
+        // A missing player makes current empty.
+        @SuppressWarnings("null")
         int selected = current.isEmpty() ? -1 : player.getInventory().selected;
         if (current == tool && loaded == contents && selected == slot) return;
         clearSession();

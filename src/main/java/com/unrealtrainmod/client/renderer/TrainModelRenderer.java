@@ -95,6 +95,7 @@ public final class TrainModelRenderer {
         submitReady(queue, model, vehiclePose, entity, partialTick, pose, light);
     }
 
+    @SuppressWarnings("null") // A nonzero script timestamp requires a statistics collector.
     private static void submitReady(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
                                     TrainEntity entity, float partialTick, PoseStack pose, int light) {
         var stats = queue.statistics();
