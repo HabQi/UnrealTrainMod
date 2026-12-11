@@ -185,7 +185,16 @@ public final class TrackGraph {
     public void commitRoute(PreparedRoute route, Runnable installFootprint) {
         for (var node : route.newNodes()) insertNode(node);
         for (var segment : route.segments()) indexSegment(segment);
-        installFootprint.run();
+        try {
+            installFootprint.run();
+        } catch (RuntimeException exception) {
+            for (var segment : route.segments()) unindexSegment(segment, false);
+            for (var node : route.newNodes()) {
+                nodes.remove(node.id());
+                connections.remove(node.id());
+            }
+            throw exception;
+        }
         onChange.run();
         for (var segment : route.segments()) notifySegmentChange(new TrackSegmentChange(TrackSegmentChange.Type.ADDED, segment));
     }
@@ -294,12 +303,16 @@ public final class TrackGraph {
     }
 
     private void unindexSegment(TrackSegment segment) {
+        unindexSegment(segment, true);
+    }
+
+    private void unindexSegment(TrackSegment segment, boolean pruneNodes) {
         UUID id = segment.id();
         segments.remove(id);
         connections.get(segment.startNodeId()).removeIf(connection -> connection.segmentId().equals(id));
         connections.get(segment.endNodeId()).removeIf(connection -> connection.segmentId().equals(id));
         for (UUID nodeId : List.of(segment.startNodeId(), segment.endNodeId())) {
-            if (connections.get(nodeId).isEmpty()) {
+            if (pruneNodes && connections.get(nodeId).isEmpty()) {
                 nodes.remove(nodeId);
                 connections.remove(nodeId);
             }

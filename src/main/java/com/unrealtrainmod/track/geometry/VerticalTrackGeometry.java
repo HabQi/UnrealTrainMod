@@ -45,6 +45,23 @@ public final class VerticalTrackGeometry implements TrackGeometry {
 
     @Override public double getLength() { return profile.getLength(); }
 
+    VerticalTrackGeometry subCurve(double start, double end) {
+        var a = profile.sample(start);
+        var b = profile.sample(end);
+        double s0 = a.position().x(), s1 = b.position().x();
+        var flat = TrackGeometrySplitter.flatSection(horizontal, s0, s1);
+        var part = profile.subCurve(start, end);
+        double h = flat.getLength(), scale = h / (s1 - s0);
+        double x1 = (part.control1().x() - s0) * scale;
+        double x2 = h - (s1 - part.control2().x()) * scale;
+        // Rebuilding the horizontal arc table can change the local mileage by a rounding amount.
+        // Rebase both controls and retain the original derivative dy/ds at each end of the cut.
+        double y0 = a.position().z(), y1 = b.position().z();
+        return new VerticalTrackGeometry(flat, y0, y1,
+                new TrackPoint(x1, y0 + a.tangent().z() / a.tangent().x() * x1),
+                new TrackPoint(x2, y1 - b.tangent().z() / b.tangent().x() * (h - x2)));
+    }
+
     @Override
     public TrackPose sample(double distance) {
         var vertical = profile.sample(distance);
@@ -54,6 +71,11 @@ public final class VerticalTrackGeometry implements TrackGeometry {
         return new TrackPose(new TrackVector(flat.position().x(), vertical.position().z(), flat.position().z()),
                 new TrackVector(t.x() * a, b, t.z() * a), flat.lateral(),
                 new TrackVector(-t.x() * b, a, -t.z() * b), flat.curvature(), flat.gauge());
+    }
+
+    // Used by fitted parallel tracks, whose profile controls are at the two trisection points.
+    TrackPose sampleLinearProfile(double horizontalDistance) {
+        return sample(profile.distanceAtParameter(Math.clamp(horizontalDistance / horizontal.getLength(), 0, 1)));
     }
 
     private List<Double> findHeightExtrema(double y0, double y1, double y2, double y3) {

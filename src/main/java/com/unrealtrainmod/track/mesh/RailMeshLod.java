@@ -24,8 +24,8 @@ public final class RailMeshLod {
 
     public IndexedMesh rigid(IndexedMesh mesh) { return rigid.computeIfAbsent(mesh, source -> simplify(source, false)); }
 
-    IndexedMesh repeated(IndexedMesh mesh, boolean straight) {
-        return straight ? rigid(mesh) : curved.computeIfAbsent(mesh, source -> simplify(source, true));
+    IndexedMesh repeated(IndexedMesh mesh, boolean rigidPlacement) {
+        return rigidPlacement ? rigid(mesh) : curved.computeIfAbsent(mesh, source -> simplify(source, true));
     }
 
     /** Returns reduced indices into the already posed quads, preserving their original shading data. */
@@ -54,22 +54,23 @@ public final class RailMeshLod {
             indices[index++] = first + 2;
             indices[index++] = first + 3;
         }
-        int[] reduced = MeshOptimizer.simplifyRail(vertices, colors, indices, 0, true);
+        int[] reduced = MeshOptimizer.simplifyRail(vertices, colors, indices, 0, true, null);
         return reduced.length > 0 && reduced.length < indices.length ? reduced : null;
     }
 
     private IndexedMesh simplify(IndexedMesh mesh, boolean bent) {
+        byte[] vertexLocks = RailHeadProtection.vertexLocks(mesh, period);
         if (mesh.indices().length / 3 > MIN_NATIVE_TRIANGLES && MeshOptimizer.available()) {
-            int[] indices = MeshOptimizer.simplifyRail(mesh.vertices(), mesh.colors(), mesh.indices(), period, bent);
+            int[] indices = MeshOptimizer.simplifyRail(mesh.vertices(), mesh.colors(), mesh.indices(), period, bent, vertexLocks);
             if (indices.length > 0 && indices.length < mesh.indices().length) {
                 return new IndexedMesh(mesh.vertices(), mesh.colors(), indices);
             }
         }
-        return reduce(mesh, bent);
+        return reduce(mesh, bent, vertexLocks);
     }
 
     // Exact fallback for platforms without meshoptimizer and batches that it cannot simplify.
-    private static IndexedMesh reduce(IndexedMesh mesh, boolean crossSectionOnly) {
+    private static IndexedMesh reduce(IndexedMesh mesh, boolean crossSectionOnly, byte[] vertexLocks) {
         int[] indices = mesh.indices();
         if (indices.length < 9) return mesh;
         var incident = new int[mesh.colors().length];
@@ -87,6 +88,7 @@ public final class RailMeshLod {
         var sides = new Int2IntOpenHashMap();
         sides.defaultReturnValue(-1);
         for (int center = 0; center < incident.length; center++) {
+            if (vertexLocks != null && vertexLocks[center] != 0) continue;
             int first = incident[center];
             if (first < 0 || next[first] < 0 || next[next[first]] < 0) continue;
             if (!collectRing(center, first, indices, next, removed, sides, ring)

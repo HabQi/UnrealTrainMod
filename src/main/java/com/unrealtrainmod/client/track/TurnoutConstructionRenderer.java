@@ -4,15 +4,16 @@
  */
 package com.unrealtrainmod.client.track;
 
+import static com.unrealtrainmod.client.track.TrackConstructionLines.WHITE;
+import static com.unrealtrainmod.client.track.TrackConstructionLines.line;
+
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.geometry.BezierTrackGeometry;
-import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipSolver;
@@ -21,13 +22,14 @@ import java.util.Locale;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
 /** Construction paths, union footprint and station annotations; no rail model preparation. */
 public final class TurnoutConstructionRenderer {
+    private static final int RAIL_BLUE = 0xFF3388FF;
+
     private TurnoutConstructionRenderer() {}
 
     public static void render(RenderLevelStageEvent event) {
@@ -55,11 +57,10 @@ public final class TurnoutConstructionRenderer {
             TotalStationRenderer.render(stations, camera, buffers);
             var lines = buffers.getBuffer(TrackRenderTypes.PREVIEW);
             for (var station : stations) TotalStationRenderer.beam(station, camera, lines, color);
-            double railOffset = draft.kind() == TrackConstructionType.DOUBLE_SLIP
-                    ? NativeDoubleSlipSolver.workingOffset(draft.gauge()) : draft.gauge() / 2;
+            for (var path : state.wireframes()) path.render(lines, camera, RAIL_BLUE, WHITE);
+            for (var edge : state.outline()) edge.render(lines, camera, WHITE);
             if (geometry != null) for (var parts : geometry.paths().values()) {
                 for (var part : parts) {
-                    path(lines, part, railOffset, camera, color);
                     if (part instanceof BezierTrackGeometry bezier) {
                         var start = part.sample(0).position(); var end = part.sample(part.getLength()).position();
                         line(lines, start, new TrackVector(bezier.control1().x(), start.y(), bezier.control1().z()), camera, 0xFF70C8FF);
@@ -68,6 +69,7 @@ public final class TurnoutConstructionRenderer {
                 }
                 if (draft.kind() == TrackConstructionType.DOUBLE_SLIP && parts.size() == 3) {
                     // The inner working edge meets both acute diamond vertices at the bend's ends.
+                    double railOffset = NativeDoubleSlipSolver.workingOffset(draft.gauge());
                     double innerOffset = -Math.signum(parts.get(1).sample(parts.get(1).getLength() / 2).curvature()) * railOffset;
                     double half = 0.15 * draft.gauge() / 1.435;
                     for (int i = 0; i <= 1; i++) {
@@ -78,19 +80,6 @@ public final class TurnoutConstructionRenderer {
                                 new TrackVector(contact.x() + pose.tangent().x() * half, contact.y(), contact.z() + pose.tangent().z() * half), camera, 0xFF70C8FF);
                     }
                 }
-            }
-            var volume = state.volume();
-            for (var entry : volume.entrySet()) {
-                BlockPos p = entry.getKey();
-                double y = p.getY() + entry.getValue() / 16.0 + 0.015;
-                var a = new TrackVector(p.getX(), y, p.getZ());
-                var b = new TrackVector(p.getX() + 1, y, p.getZ());
-                var c = new TrackVector(p.getX() + 1, y, p.getZ() + 1);
-                var d = new TrackVector(p.getX(), y, p.getZ() + 1);
-                if (!volume.containsKey(p.north())) line(lines, a, b, camera, color);
-                if (!volume.containsKey(p.east())) line(lines, b, c, camera, color);
-                if (!volume.containsKey(p.south())) line(lines, c, d, camera, color);
-                if (!volume.containsKey(p.west())) line(lines, d, a, camera, color);
             }
             buffers.endBatch(TrackRenderTypes.PREVIEW);
             var font = Minecraft.getInstance().font;
@@ -128,29 +117,8 @@ public final class TurnoutConstructionRenderer {
             RenderSystem.setShaderColor(previousColor[0], previousColor[1], previousColor[2], previousColor[3]);
         }
     }
-    private static void path(VertexConsumer lines, TrackGeometry geometry, double railOffset, Vec3 camera, int color) {
-        int steps = Math.max(1, (int)Math.ceil(geometry.getLength() / 0.5));
-        TrackPose a = geometry.sample(0);
-        for (int i = 1; i <= steps; i++) {
-            var b = geometry.sample(geometry.getLength() * i / steps);
-            line(lines, a.position(), b.position(), camera, color);
-            line(lines, offset(a, -railOffset), offset(b, -railOffset), camera, color);
-            line(lines, offset(a, railOffset), offset(b, railOffset), camera, color);
-            a = b;
-        }
-    }
     private static TrackVector offset(TrackPose pose, double side) {
         return new TrackVector(pose.position().x() + pose.lateral().x() * side, pose.position().y() + 0.015,
                 pose.position().z() + pose.lateral().z() * side);
-    }
-    private static void line(VertexConsumer lines, TrackVector a, TrackVector b, Vec3 camera, int color) {
-        double dx = b.x() - a.x(), dy = b.y() - a.y(), dz = b.z() - a.z();
-        double length = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (length == 0) return;
-        float nx = (float)(dx / length), ny = (float)(dy / length), nz = (float)(dz / length);
-        lines.addVertex((float)(a.x() - camera.x), (float)(a.y() - camera.y), (float)(a.z() - camera.z))
-                .setColor(color).setNormal(nx, ny, nz);
-        lines.addVertex((float)(b.x() - camera.x), (float)(b.y() - camera.y), (float)(b.z() - camera.z))
-                .setColor(color).setNormal(nx, ny, nz);
     }
 }

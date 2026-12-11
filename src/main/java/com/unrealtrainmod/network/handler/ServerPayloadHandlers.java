@@ -14,10 +14,14 @@ import com.unrealtrainmod.network.payload.SelectRailModelPayload;
 import com.unrealtrainmod.network.payload.RailModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectTrainModelPayload;
+import com.unrealtrainmod.network.payload.TurnoutSettingsPayload;
+import com.unrealtrainmod.network.payload.TurnoutSettingsResultPayload;
 import com.unrealtrainmod.registry.ModDataComponents;
+import com.unrealtrainmod.registry.ModAttachments;
 import com.unrealtrainmod.network.payload.SetTrackCurvePayload;
 import com.unrealtrainmod.track.construction.TrackConstructionManager;
 import com.unrealtrainmod.track.construction.QuickTrackConstructionManager;
+import com.unrealtrainmod.track.construction.TurnoutConstructionManager;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
@@ -42,23 +46,30 @@ public final class ServerPayloadHandlers {
         if (context.player() instanceof ServerPlayer player) QuickTrackConstructionManager.edit(player, payload);
     }
 
+    public static void changeTurnoutSettings(TurnoutSettingsPayload payload, IPayloadContext context) {
+        if (context.player() instanceof ServerPlayer player) {
+            context.reply(new TurnoutSettingsResultPayload(payload.requestId(),
+                    TurnoutConstructionManager.changeSettings(player, payload)));
+        }
+    }
+
     public static void selectRailModel(SelectRailModelPayload payload, IPayloadContext context) {
         var player = context.player();
         var stack = player.getMainHandItem();
         var item = payload.quick() ? UnrealTrainMod.QUICK_TRACK_BUILDER.get() : UnrealTrainMod.RAIL_PLACER.get();
-        var selection = new RailCatalog.Selection(payload.modelId(), payload.variant());
         var result = ModelSelectionResultPayload.Result.SUCCESS;
-        if (!player.isAlive() || !player.hasPermissions(2)) {
+        if (!player.isAlive() || player.isSpectator() || !player.hasPermissions(2)) {
             result = ModelSelectionResultPayload.Result.NO_PERMISSION;
         } else if (payload.hotbarSlot() < 0 || payload.hotbarSlot() > 8
                 || player.getInventory().selected != payload.hotbarSlot() || !stack.is(item)) {
             result = ModelSelectionResultPayload.Result.INVALID_ITEM;
-        } else if (selection.constructionType() == null || (payload.quick() && !selection.forOrdinaryTrack())) {
+        } else if (!RailCatalog.contains(payload.modelId()) || (payload.quick() && RailCatalog.find(payload.modelId()) == null)) {
             result = ModelSelectionResultPayload.Result.UNKNOWN_MODEL;
+        } else if (!payload.quick() && !RailCatalog.supportsTurnout(payload.modelId(), ModAttachments.chosenTurnoutType(player))) {
+            result = ModelSelectionResultPayload.Result.WRONG_TURNOUT_TYPE;
         } else {
             stack.set(ModDataComponents.SELECTED_RAIL_MODEL.get(), payload.modelId());
-            if (payload.variant() == null) stack.remove(ModDataComponents.SELECTED_RAIL_VARIANT.get());
-            else stack.set(ModDataComponents.SELECTED_RAIL_VARIANT.get(), payload.variant());
+            stack.remove(ModDataComponents.SELECTED_RAIL_VARIANT.get());
             player.inventoryMenu.broadcastChanges();
         }
         context.reply(new RailModelSelectionResultPayload(payload.requestId(), result));

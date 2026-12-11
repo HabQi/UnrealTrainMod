@@ -8,7 +8,7 @@ import com.mojang.serialization.Codec;
 import java.util.Locale;
 import net.minecraft.util.StringRepresentable;
 
-/** Structure topology selected by a track entry. */
+/** Structure topology chosen with the turnout builder. */
 public enum TrackConstructionType implements StringRepresentable {
     SIMPLE_TURNOUT(3), DIAMOND_CROSSING(4), SINGLE_CROSSOVER(4), SCISSORS_CROSSOVER(4), DOUBLE_SLIP(4);
 
@@ -17,5 +17,6 @@ public enum TrackConstructionType implements StringRepresentable {
 
     TrackConstructionType(int pointCount) { this.pointCount = pointCount; }
     public int pointCount() { return pointCount; }
+    public String translationKey() { return "gui.unrealtrainmod.turnout_types." + getSerializedName(); }
     @Override public String getSerializedName() { return name().toLowerCase(Locale.ROOT); }
 }

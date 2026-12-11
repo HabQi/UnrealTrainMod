@@ -176,7 +176,7 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(TrainMapClient::onClone);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::openModelSelector);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::modelSelectionResult);
-        NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::railSelectionResult);
+        NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::trackSelectionResult);
         NeoForge.EVENT_BUS.addListener(com.unrealtrainmod.client.compat.iris.IrisCompat::onFramePre);
         NeoForge.EVENT_BUS.addListener(com.unrealtrainmod.client.compat.iris.IrisCompat::onFramePost);
         NeoForge.EVENT_BUS.addListener(TrainModelRenderer::onFramePre);
@@ -204,6 +204,7 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(ClientTrackConstruction.INSTANCE::onLogout);
         NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onSync);
         NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onUse);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onHandleMouse);
         NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onMouseRelease);
         NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onKeyRelease);
         NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onTick);

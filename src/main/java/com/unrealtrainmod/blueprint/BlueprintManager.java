@@ -10,6 +10,7 @@ import com.unrealtrainmod.track.TrackConnection;
 import com.unrealtrainmod.track.TrackGraph;
 import com.unrealtrainmod.track.TrackSegment;
 import com.unrealtrainmod.track.block.TrackBlockManager;
+import com.unrealtrainmod.track.construction.QuickTrackConstructionManager;
 import com.unrealtrainmod.track.persistence.TrackSavedData;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WireData;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
@@ -48,7 +50,7 @@ public final class BlueprintManager {
     private static final Map<UUID, Session> SESSIONS = new HashMap<>();
     private static final Set<UUID> OWNED = new HashSet<>();
     private static final TicketType<UUID> TICKET = TicketType.create("unrealtrainmod_blueprint", UUID::compareTo);
-    private static final double DEFAULT_SPACING = 32;
+    public static final double DEFAULT_SPACING = 32;
 
     private record RouteSegment(TrackSegment segment, UUID assemblyId, long assemblyRevision) {
         static RouteSegment capture(TrackGraph graph, TrackSegment segment) {
@@ -169,6 +171,10 @@ public final class BlueprintManager {
         var stack = player.getMainHandItem();
         Session s = null;
         try {
+            if (action == BlueprintPayloads.Action.QUICK_OPTIONS) {
+                QuickTrackConstructionManager.configureBlueprint(player, tag);
+                return;
+            }
             if (action == BlueprintPayloads.Action.SAVE) {
                 if (!stack.is(UnrealTrainMod.BLUEPRINT.get())) return;
                 if (player.getInventory().selected != tag.getInt("Slot")
@@ -218,7 +224,7 @@ public final class BlueprintManager {
                     state(s, request, "ready");
                 }
                 case BUILD -> build(s, request, tag);
-                case SAVE -> throw new IllegalStateException("Blueprint save must be handled before placement");
+                case SAVE, QUICK_OPTIONS -> throw new IllegalStateException("Blueprint command already handled");
             }
         } catch (IllegalArgumentException e) {
             if (s == null) result(player, request, error(e));
@@ -300,14 +306,66 @@ public final class BlueprintManager {
         for (var station : plan.stations()) validateStation(s, station);
     }
     private static void validateStation(Session s, BlueprintPlacementPlan.Station station) {
-        var existing = WiringSavedData.get(s.level);
+        validateStation(s.player, s.tool, station, s.placed, false);
+    }
+
+    public static void validateQuickPlan(ServerPlayer player, BlueprintPlacementPlan plan) {
+        var tool = player.getMainHandItem();
+        for (var station : plan.stations()) validateStation(player, tool, station, Set.of(), true);
+    }
+
+    private static void validateStation(ServerPlayer player, ItemStack tool, BlueprintPlacementPlan.Station station,
+                                        Set<UUID> placed, boolean requireLoaded) {
+        var level = player.serverLevel();
+        var existing = WiringSavedData.get(level);
         for (var node : station.nodes()) {
             var pos = BlockPos.containing(node.origin());
-            if (s.level.isOutsideBuildHeight(pos) || !s.level.getWorldBorder().isWithinBounds(pos)) throw new IllegalArgumentException("bounds@" + station.index());
-            if (!s.level.mayInteract(s.player, pos) || !s.player.mayUseItemAt(pos, node.face(), s.tool)) throw new IllegalArgumentException("permission@" + station.index());
-            for (var near : existing.nearOrigin(node.origin())) if (!s.placed.contains(near.id()) && near.model().equals(node.model())
+            if (level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) throw new IllegalArgumentException("bounds@" + station.index());
+            if (requireLoaded && !TrackBlockManager.hasLoadedChunk(level, pos)) throw new IllegalArgumentException("quick_unloaded@" + station.index());
+            if (!level.mayInteract(player, pos) || !player.mayUseItemAt(pos, node.face(), tool)) throw new IllegalArgumentException("permission@" + station.index());
+            for (var near : existing.nearOrigin(node.origin())) if (!placed.contains(near.id()) && near.model().equals(node.model())
                     && near.origin().distanceToSqr(node.origin()) < .0001) throw new IllegalArgumentException("overlap@" + station.index());
         }
+    }
+
+    /** Writes the reversible structure before the checked track footprint replaces terrain. */
+    public static void commitQuickPlan(ServerLevel level, BlueprintPlacementPlan plan, Runnable commitTrack) {
+        var graph = WiringSavedData.get(level);
+        var entities = new ArrayList<ConnectorEntity>();
+        var nodes = new ArrayList<UUID>();
+        var wires = new ArrayList<UUID>();
+        try {
+            for (var station : plan.stations()) {
+                for (var node : station.nodes()) {
+                    if (graph.connector(node.id()) != null || level.getEntity(node.id()) != null) throw new IllegalArgumentException("entity");
+                    var entity = connector(level, node);
+                    if (!level.addFreshEntity(entity)) throw new IllegalArgumentException("entity");
+                    entities.add(entity);
+                    nodes.add(node.id());
+                    graph.put(node);
+                }
+                for (var wire : station.wires()) {
+                    if (graph.wire(wire.id()) != null) throw new IllegalArgumentException("entity");
+                    wires.add(wire.id());
+                    graph.put(wire);
+                }
+            }
+            commitTrack.run();
+        } catch (RuntimeException exception) {
+            for (var id : wires.reversed()) graph.removeWire(id);
+            for (var id : nodes.reversed()) graph.removeConnector(id);
+            for (var entity : entities.reversed()) entity.discard();
+            WiringSync.changed(level);
+            throw exception;
+        }
+        if (!nodes.isEmpty() || !wires.isEmpty()) WiringSync.changed(level);
+    }
+
+    private static ConnectorEntity connector(ServerLevel level, ConnectorData node) {
+        var entity = new ConnectorEntity(UnrealTrainMod.CONNECTOR.get(), level);
+        entity.setUUID(node.id());
+        entity.apply(node);
+        return entity;
     }
     private static void tick(PlayerTickEvent.Post event) {
         if (!(event.getEntity() instanceof ServerPlayer player)) return;
@@ -325,7 +383,7 @@ public final class BlueprintManager {
                     for (var chunk : tickets) { s.level.getChunkSource().addRegionTicket(TICKET, chunk, 2, player.getUUID()); s.level.getChunk(chunk.x, chunk.z); }
                     for (var node : station.nodes()) {
                         graph.put(node); s.placed.add(node.id());
-                        var entity = new ConnectorEntity(UnrealTrainMod.CONNECTOR.get(), s.level); entity.setUUID(node.id()); entity.apply(node);
+                        var entity = connector(s.level, node);
                         if (!s.level.addFreshEntity(entity)) throw new IllegalArgumentException("entity");
                     }
                     for (var wire : station.wires()) { graph.put(wire); s.placedWires.add(wire.id()); }
@@ -401,12 +459,19 @@ public final class BlueprintManager {
         send(s.player, new BlueprintPayloads.Message(request, BlueprintPayloads.View.STATE, key, tag));
     }
     private static void sendPlan(Session s, UUID request) {
+        sendPlan(s.player, s.plan, request, s.token, BlueprintPayloads.View.PLAN, () -> sessionTag(s));
+    }
+    public static void sendQuickPlan(ServerPlayer player, BlueprintPlacementPlan plan, UUID revision) {
+        sendPlan(player, plan, revision, revision, BlueprintPayloads.View.QUICK_PLAN, CompoundTag::new);
+    }
+    private static void sendPlan(ServerPlayer player, BlueprintPlacementPlan plan, UUID request, UUID token,
+                                 BlueprintPayloads.View view, Supplier<CompoundTag> baseTag) {
         var nodes = new ArrayList<ConnectorData>(); var wires = new ArrayList<WireData>();
-        s.plan.stations().forEach(station -> { nodes.addAll(station.nodes()); wires.addAll(station.wires()); });
+        plan.stations().forEach(station -> { nodes.addAll(station.nodes()); wires.addAll(station.wires()); });
         int count = Math.max(nodes.size(), wires.size());
         for (int start = 0; start < count; start += BlueprintPayloads.PLAN_BATCH) {
-            var tag = sessionTag(s);
-            tag.putUUID("Token", s.token);
+            var tag = baseTag.get();
+            tag.putUUID("Token", token);
             tag.putInt("Offset", start);
             int end = start + BlueprintPayloads.PLAN_BATCH;
             var ns = new ListTag(); var ws = new ListTag();
@@ -414,7 +479,7 @@ public final class BlueprintManager {
             for (int i = start; i < Math.min(end, wires.size()); i++) ws.add(wires.get(i).save());
             tag.put("Nodes", ns);
             tag.put("Wires", ws);
-            send(s.player, new BlueprintPayloads.Message(request, BlueprintPayloads.View.PLAN, "", tag));
+            send(player, new BlueprintPayloads.Message(request, view, "", tag));
         }
     }
     private static void result(ServerPlayer player, UUID id, String key) { send(player, new BlueprintPayloads.Message(id, BlueprintPayloads.View.RESULT, key, new CompoundTag())); }

@@ -5,6 +5,10 @@
 package com.unrealtrainmod.track.construction;
 
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.blueprint.BlueprintDefinition;
+import com.unrealtrainmod.blueprint.BlueprintManager;
+import com.unrealtrainmod.item.BlueprintItem;
+import com.unrealtrainmod.item.BlueprintPlacerItem;
 import com.unrealtrainmod.item.RailPlacerItem;
 import com.unrealtrainmod.network.payload.ConfirmQuickTrackPayload;
 import com.unrealtrainmod.network.payload.EditQuickTrackPayload;
@@ -12,6 +16,7 @@ import com.unrealtrainmod.network.payload.QuickTrackDraftPayload;
 import com.unrealtrainmod.network.payload.QuickTrackDraftPayload.Anchor;
 import com.unrealtrainmod.network.payload.QuickTrackDraftPayload.Span;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
+import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackGeometryDefinition;
 import com.unrealtrainmod.track.TrackGraph;
 import com.unrealtrainmod.track.TrackGraphException;
@@ -21,6 +26,7 @@ import com.unrealtrainmod.track.block.TrackBlockManager;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.model.RailCatalog;
+import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -29,10 +35,14 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 import net.minecraft.core.Direction;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.util.Mth;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.AABB;
@@ -51,11 +61,10 @@ import org.slf4j.LoggerFactory;
 /** Server-owned open route drafts. All editing and placement take place on the server thread. */
 public final class QuickTrackConstructionManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(QuickTrackConstructionManager.class);
-    private static final double REACH = 64;
-    private static final double MAX_LENGTH = 1024;
+    private static final double REACH = QuickTrackGeometry.HANDLE_REACH;
     private static final double DEFAULT_GAUGE = 1.435;
     private static final int MAX_HISTORY = 32;
-    private static final Preview EMPTY = new Preview(List.of(), List.of(), DEFAULT_GAUGE, 0);
+    private static final Preview EMPTY = new Preview(List.of(), List.of(), DEFAULT_GAUGE, 0, Double.NaN, Double.NaN);
     private static final Map<UUID, Session> SESSIONS = new HashMap<>();
 
     private QuickTrackConstructionManager() {}
@@ -71,7 +80,7 @@ public final class QuickTrackConstructionManager {
 
     static boolean hasDraft(ServerPlayer player) {
         var session = SESSIONS.get(player.getUUID());
-        return session != null && session.matches(player);
+        return session != null && !session.points.isEmpty() && session.matches(player);
     }
 
     static void cancel(ServerPlayer player) {
@@ -103,16 +112,39 @@ public final class QuickTrackConstructionManager {
                 publish(player, session, Feedback.INVALID_POINT);
                 return;
             }
-        }
-        if (session == null) {
             TrackConstructionManager.cancel(player);
             TurnoutConstructionManager.cancel(player);
+        }
+        if (session == null) {
             session = new Session(player);
             SESSIONS.put(player.getUUID(), session);
         }
         var next = new ArrayList<>(session.points);
-        next.add(new Point(UUID.randomUUID(), target));
+        next.add(new Point(UUID.randomUUID(), target, QuickTrackGeometry.Manual.AUTOMATIC));
         change(player, blocks, session, next, session.selected);
+    }
+
+    public static void configureBlueprint(ServerPlayer player, CompoundTag options) {
+        if (!canUse(player)) return;
+        var loaded = BlueprintPlacerItem.blueprint(player.getMainHandItem());
+        if (loaded.isEmpty() || player.getInventory().selected != options.getInt("Slot")
+                || BlueprintItem.definition(loaded).save().hashCode() != options.getInt("BlueprintHash")) {
+            publish(player, session(player), Feedback.QUICK_STALE_DRAFT);
+            return;
+        }
+        double spacing = options.getDouble("Spacing");
+        if (!Double.isFinite(spacing) || spacing < .01 || spacing > 256) throw new IllegalArgumentException("spacing");
+        var session = session(player);
+        var blocks = blocks(player, session);
+        if (blocks == null) return;
+        if (session == null) {
+            session = new Session(player);
+            SESSIONS.put(player.getUUID(), session);
+        }
+        session.spacing = spacing;
+        session.startB = session.blueprint.alternating() && options.getBoolean("StartB");
+        session.revision = UUID.randomUUID();
+        refresh(player, blocks, session);
     }
 
     public static void edit(ServerPlayer player, EditQuickTrackPayload payload) {
@@ -124,6 +156,7 @@ public final class QuickTrackConstructionManager {
         }
         switch (payload.action()) {
             case AIM -> aim(player, session, payload);
+            case HANDLE -> editHandle(player, session, payload);
             case DELETE -> {
                 int index = selectedIndex(session, payload.selected());
                 if (index < 0) {
@@ -171,8 +204,47 @@ public final class QuickTrackConstructionManager {
         var blocks = blocks(player, session);
         if (blocks == null) return;
         var next = new ArrayList<>(session.points);
-        next.set(index, new Point(previous.id(), target));
+        next.set(index, new Point(previous.id(), target, previous.manual()));
         change(player, blocks, session, next, previous.id());
+    }
+
+    private static void editHandle(ServerPlayer player, Session session, EditQuickTrackPayload payload) {
+        int index = selectedIndex(session, payload.selected());
+        if (index < 0) {
+            publish(player, session, Feedback.QUICK_SELECT_ANCHOR);
+            return;
+        }
+        var anchor = session.preview.anchors().get(index);
+        var current = anchor.controls();
+        var edit = payload.handle();
+        TrackCurveParameters curve;
+        try {
+            curve = new TrackCurveParameters(edit.yaw(), edit.length());
+        } catch (IllegalArgumentException exception) {
+            publish(player, session, Feedback.QUICK_HANDLE_INVALID);
+            return;
+        }
+        if (current == null || current.length(edit.side()) == 0) {
+            publish(player, session, Feedback.QUICK_HANDLE_INVALID);
+            return;
+        }
+        var proposed = current.edit(edit.side(), curve.angle(), curve.length());
+        var point = proposed.displayPoint(anchor.endpoint().position(), edit.side());
+        if (player.getEyePosition().distanceToSqr(point.x(), point.y(), point.z()) > REACH * REACH) {
+            publish(player, session, Feedback.QUICK_HANDLE_INVALID);
+            return;
+        }
+        if (proposed.equals(current)) {
+            publish(player, session, Feedback.QUICK_SELECTED);
+            return;
+        }
+        var blocks = blocks(player, session);
+        if (blocks == null) return;
+        var next = new ArrayList<>(session.points);
+        var before = next.get(index);
+        var manual = before.manual().edit(edit.side(), current.locked() ? before.manual().yaw() : curve.angle(), curve.length());
+        next.set(index, new Point(before.id(), before.raw(), manual));
+        change(player, blocks, session, next, before.id());
     }
 
     public static void confirm(ServerPlayer player, ConfirmQuickTrackPayload payload) {
@@ -188,37 +260,70 @@ public final class QuickTrackConstructionManager {
         }
         var blocks = blocks(player, session);
         if (blocks == null) return;
-        var evaluated = evaluate(blocks, session.points);
+        var evaluated = evaluate(blocks, session);
         var previous = session.preview;
         session.preview = evaluated.preview();
         if (!previous.sameGeometry(session.preview)) {
             session.revision = UUID.randomUUID();
-            publish(player, session, session.preview.feedback() == Feedback.QUICK_READY
-                    ? Feedback.QUICK_STALE_DRAFT : session.preview.feedback());
+            updatePlan(player, blocks, session, evaluated, Feedback.QUICK_STALE_DRAFT);
             return;
         }
         if (session.preview.feedback() != Feedback.QUICK_READY) {
             publish(player, session, session.preview.feedback());
             return;
         }
-        var selection = RailPlacerItem.selection(player.getMainHandItem());
-        if (!selection.forOrdinaryTrack()) {
+        if (session.blueprint != null) {
+            confirmBlueprint(player, blocks, session, evaluated);
+            return;
+        }
+        var modelId = RailPlacerItem.selectedModel(player.getMainHandItem());
+        if (NativeTurnoutCatalog.contains(modelId)) {
             publish(player, session, Feedback.MODEL_UNSUPPORTED);
             return;
         }
-        if (RailCatalog.find(selection.modelId()) == null) {
-            publish(player, session, selection.modelId() == null ? Feedback.QUICK_SELECT_MODEL : Feedback.MISSING_MODEL);
+        if (RailCatalog.find(modelId) == null) {
+            publish(player, session, modelId == null ? Feedback.QUICK_SELECT_MODEL : Feedback.MISSING_MODEL);
             return;
         }
         TrackGraph.PreparedRoute route;
         try {
-            route = blocks.graph().prepareRoute(session.preview.anchors().stream().map(Anchor::endpoint).toList(),
-                    evaluated.geometries(), session.preview.gauge(), selection.modelId().toString());
+            route = blocks.graph().prepareRoute(evaluated.endpoints(),
+                    evaluated.geometries(), session.preview.gauge(), modelId.toString());
         } catch (IllegalArgumentException exception) {
             publish(player, session, Feedback.INVALID_GEOMETRY);
             return;
         }
         blocks.commitRoute(route, evaluated.footprint());
+        clear(player, Feedback.QUICK_CREATED);
+    }
+
+    private static void confirmBlueprint(ServerPlayer player, TrackBlockManager blocks, Session session, Evaluation evaluated) {
+        var refreshed = blueprintPlan(player, blocks, session, evaluated);
+        var old = session.plan;
+        boolean unchanged = old != null && refreshed.issue().equals(old.issue()) && refreshed.samePlan(old);
+        if (!unchanged) {
+            session.revision = UUID.randomUUID();
+            updatePlan(player, blocks, session, evaluated, Feedback.QUICK_STALE_DRAFT);
+            return;
+        }
+        if (!refreshed.issue().isEmpty()) {
+            publish(player, session, Feedback.QUICK_BLUEPRINT_FAILED);
+            return;
+        }
+        try {
+            var route = refreshed.prepareRoute(blocks.graph());
+            BlueprintManager.commitQuickPlan(player.serverLevel(), refreshed.structure(),
+                    () -> blocks.commitBlueprintRoute(route, refreshed.footprint()));
+        } catch (IllegalArgumentException exception) {
+            session.plan = refreshed.failedCommit("entity".equals(exception.getMessage()) ? "entity" : "path");
+            session.revision = UUID.randomUUID();
+            publish(player, session, Feedback.QUICK_BLUEPRINT_FAILED);
+            return;
+        } catch (RuntimeException exception) {
+            LOGGER.warn("Quick blueprint construction failed", exception);
+            clear(player, Feedback.STORAGE);
+            return;
+        }
         clear(player, Feedback.QUICK_CREATED);
     }
 
@@ -231,64 +336,121 @@ public final class QuickTrackConstructionManager {
     }
 
     private static void refresh(ServerPlayer player, TrackBlockManager blocks, Session session) {
-        session.preview = evaluate(blocks, session.points).preview();
-        publish(player, session, session.preview.feedback());
+        var evaluated = evaluate(blocks, session);
+        session.preview = evaluated.preview();
+        updatePlan(player, blocks, session, evaluated, session.preview.feedback());
     }
 
-    private static Evaluation evaluate(TrackBlockManager blocks, List<Point> points) {
+    private static void updatePlan(ServerPlayer player, TrackBlockManager blocks, Session session, Evaluation evaluated,
+                                   Feedback feedback) {
+        session.plan = null;
+        if (session.preview.feedback() != Feedback.QUICK_READY) feedback = session.preview.feedback();
+        else if (session.blueprint != null) {
+            session.plan = blueprintPlan(player, blocks, session, evaluated);
+            if (!session.plan.issue().isEmpty()) feedback = Feedback.QUICK_BLUEPRINT_FAILED;
+        }
+        publish(player, session, feedback);
+        if (session.plan != null && session.plan.structure() != null) {
+            BlueprintManager.sendQuickPlan(player, session.plan.structure(), session.revision);
+        }
+    }
+
+    private static QuickTrackBlueprint.Result blueprintPlan(ServerPlayer player, TrackBlockManager blocks, Session session,
+                                                             Evaluation evaluated) {
+        return QuickTrackBlueprint.plan(player, blocks, session.blueprint, evaluated.endpoints(), evaluated.geometries(),
+                session.spacing, session.startB, session.revision);
+    }
+
+    private static Evaluation evaluate(TrackBlockManager blocks, Session session) {
+        var points = session.points;
         var graph = blocks.graph();
         var anchors = new ArrayList<Anchor>(points.size());
         for (int i = 0; i < points.size(); i++) {
             var point = points.get(i);
             var endpoint = i == 0 || i == points.size() - 1 ? TrackConstructionManager.snap(graph, point.raw())
                     : new TrackPlacementEndpoint(null, point.raw());
-            anchors.add(new Anchor(point.id(), endpoint));
+            anchors.add(new Anchor(point.id(), endpoint, null));
         }
-        if (anchors.isEmpty()) return new Evaluation(EMPTY, List.of(), null);
+        if (anchors.isEmpty()) return new Evaluation(EMPTY, List.of(), List.of(), null);
         var first = anchors.getFirst().endpoint();
         var last = anchors.getLast().endpoint();
-        double gauge = first.nodeId() != null ? graph.node(first.nodeId()).gauge()
+        double gauge = session.blueprint != null ? session.blueprint.tracks().getFirst().gauge()
+                : first.nodeId() != null ? graph.node(first.nodeId()).gauge()
                 : last.nodeId() != null ? graph.node(last.nodeId()).gauge() : DEFAULT_GAUGE;
-        if (anchors.size() == 1) return new Evaluation(new Preview(List.copyOf(anchors), List.of(), gauge, 0), List.of(), null);
-        var solution = QuickTrackGeometry.solve(anchors.stream().map(anchor -> anchor.endpoint().position()).toList(),
-                gauge, continuation(graph, first, true), continuation(graph, last, false));
+        var start = continuation(graph, first, true);
+        var end = continuation(graph, last, false);
+        if (anchors.size() == 1) {
+            return new Evaluation(new Preview(List.copyOf(anchors), List.of(), gauge, 0, start.grade(), end.grade()),
+                    List.of(), List.of(), null);
+        }
+        var positions = anchors.stream().map(anchor -> anchor.endpoint().position()).toList();
+        var controls = QuickTrackGeometry.resolveControls(positions, points.stream().map(Point::manual).toList(), start, end);
+        for (int i = 0; i < anchors.size(); i++) {
+            var anchor = anchors.get(i);
+            anchors.set(i, new Anchor(anchor.id(), anchor.endpoint(), controls.get(i)));
+        }
+        var solution = QuickTrackGeometry.solve(positions, gauge, start.grade(), end.grade(), controls);
         var spans = new ArrayList<Span>(solution.size());
-        var geometries = new ArrayList<TrackGeometry>(solution.size());
-        var checked = new ArrayList<TrackGeometry>(solution.size());
+        var geometries = new ArrayList<TrackGeometry>();
+        var endpoints = new ArrayList<TrackPlacementEndpoint>();
+        var authoredSpanByPiece = new ArrayList<Integer>();
+        endpoints.add(first);
         double length = 0;
         for (int i = 0; i < solution.size(); i++) {
             var span = solution.get(i);
             var geometry = span.geometry();
             if (geometry != null) length += geometry.getLength();
-            Feedback status = span.tooLong() ? Feedback.QUICK_SPAN_TOO_LONG
+            Feedback status = span.tooLong() ? Feedback.QUICK_ROUTE_TOO_LONG
                     : geometry == null ? Feedback.INVALID_GEOMETRY : Feedback.READY;
-            if (i == 0 && internal(graph, first)) status = Feedback.QUICK_INVALID_NODE;
+            if (i == 0 && first.nodeId() != null) {
+                if (internal(graph, first)) status = Feedback.QUICK_INVALID_NODE;
+                else if (graph.node(first.nodeId()).gauge() != gauge) status = Feedback.GAUGE_MISMATCH;
+            }
             if (i == solution.size() - 1 && last.nodeId() != null) {
                 if (internal(graph, last)) status = Feedback.QUICK_INVALID_NODE;
                 else if (last.nodeId().equals(first.nodeId())) status = Feedback.SAME_NODE;
                 else if (graph.node(last.nodeId()).gauge() != gauge) status = Feedback.GAUGE_MISMATCH;
             }
-            if (status == Feedback.READY && length > MAX_LENGTH) status = Feedback.QUICK_ROUTE_TOO_LONG;
+            if (status == Feedback.READY && length > QuickTrackGeometry.MAX_ROUTE_LENGTH) status = Feedback.QUICK_ROUTE_TOO_LONG;
+            if (status == Feedback.READY) {
+                try {
+                    var pieces = QuickTrackGeometry.constructionPieces(geometry);
+                    for (int j = 0; j < pieces.size(); j++) {
+                        var piece = pieces.get(j);
+                        geometries.add(piece);
+                        authoredSpanByPiece.add(i);
+                        endpoints.add(j == pieces.size() - 1 ? anchors.get(i + 1).endpoint()
+                                : new TrackPlacementEndpoint(null, piece.sample(piece.getLength()).position()));
+                    }
+                } catch (IllegalArgumentException exception) {
+                    status = Feedback.QUICK_SPLIT_FAILED;
+                }
+            }
             spans.add(new Span(geometry == null ? null : TrackGeometryDefinition.from(geometry), status));
-            geometries.add(geometry);
-            checked.add(status == Feedback.READY ? geometry : null);
         }
-        var footprint = blocks.checkRoute(checked);
-        footprint.failures().forEach((i, reason) -> spans.set(i, new Span(spans.get(i).geometry(), switch (reason) {
-            case UNLOADED_VOLUME -> Feedback.UNLOADED_VOLUME;
-            case VOLUME_TOO_LARGE -> Feedback.QUICK_FOOTPRINT_LIMIT;
-            case VEHICLE_PRESENT -> Feedback.VEHICLE_PRESENT;
-            case INVALID_POSITION -> Feedback.INVALID_POINT;
-            default -> Feedback.INVALID_GEOMETRY;
-        })));
-        return new Evaluation(new Preview(List.copyOf(anchors), List.copyOf(spans), gauge, length), geometries, footprint);
+        var footprint = session.blueprint == null ? blocks.checkRoute(geometries) : null;
+        for (int i = 0; footprint != null && i < geometries.size(); i++) {
+            var reason = footprint.failures().get(i);
+            int spanIndex = authoredSpanByPiece.get(i);
+            var span = spans.get(spanIndex);
+            if (reason == null || span.status() != Feedback.READY) continue;
+            spans.set(spanIndex, new Span(span.geometry(), switch (reason) {
+                case UNLOADED_VOLUME -> Feedback.UNLOADED_VOLUME;
+                case VOLUME_TOO_LARGE -> Feedback.QUICK_FOOTPRINT_LIMIT;
+                case VEHICLE_PRESENT -> Feedback.VEHICLE_PRESENT;
+                case INVALID_POSITION -> Feedback.INVALID_POINT;
+                default -> Feedback.INVALID_GEOMETRY;
+            }));
+        }
+        return new Evaluation(new Preview(List.copyOf(anchors), List.copyOf(spans), gauge, length, start.grade(), end.grade()),
+                List.copyOf(endpoints), List.copyOf(geometries), footprint);
     }
 
     private static boolean internal(TrackGraph graph, TrackPlacementEndpoint endpoint) {
         return endpoint.nodeId() != null && graph.isAssemblyInternalNode(endpoint.nodeId());
     }
 
-    private static QuickTrackGeometry.End continuation(TrackGraph graph, TrackPlacementEndpoint endpoint, boolean start) {
+    static QuickTrackGeometry.End continuation(TrackGraph graph, TrackPlacementEndpoint endpoint, boolean start) {
         if (endpoint.nodeId() == null || internal(graph, endpoint)) return QuickTrackGeometry.End.AUTOMATIC;
         var outward = TrackConstructionManager.outwardHorizontal(graph, endpoint);
         var direction = outward == null || start ? outward : new TrackVector(-outward.x(), 0, -outward.z());
@@ -386,10 +548,18 @@ public final class QuickTrackConstructionManager {
 
     private static void publish(ServerPlayer player, Session session, Feedback feedback) {
         var preview = session == null ? EMPTY : session.preview;
+        QuickTrackDraftPayload.BlueprintPreview blueprint = null;
+        if (session != null && session.blueprint != null) {
+            var plan = session.plan;
+            var structure = plan == null ? null : plan.structure();
+            blueprint = new QuickTrackDraftPayload.BlueprintPreview(session.spacing, session.startB,
+                    plan == null ? List.of() : plan.preview(), structure == null ? 0 : structure.nodeCount(),
+                    structure == null ? 0 : structure.wireCount(), plan == null ? "" : plan.issue());
+        }
         PacketDistributor.sendToPlayer(player, new QuickTrackDraftPayload(player.serverLevel().dimension().location(),
                 session == null ? QuickTrackDraftPayload.EMPTY_REVISION : session.revision,
                 session == null ? null : session.selected, preview.anchors(), preview.spans(), preview.gauge(),
-                preview.length(), feedback));
+                preview.length(), preview.startGrade(), preview.endGrade(), feedback, blueprint));
     }
 
     private static void clear(ServerPlayer player, Feedback feedback) {
@@ -422,12 +592,14 @@ public final class QuickTrackConstructionManager {
 
     private static void serverStopped(ServerStoppedEvent event) { SESSIONS.clear(); }
 
-    private record Point(UUID id, TrackVector raw) {}
+    private record Point(UUID id, TrackVector raw, QuickTrackGeometry.Manual manual) {}
     private record Ray(Vec3 eye, Vec3 end, BlockHitResult hit) {}
     private record Edit(List<Point> points, UUID selected) {}
-    private record Evaluation(Preview preview, List<TrackGeometry> geometries, TrackBlockManager.RouteFootprint footprint) {}
+    private record Evaluation(Preview preview, List<TrackPlacementEndpoint> endpoints, List<TrackGeometry> geometries,
+                              TrackBlockManager.RouteFootprint footprint) {}
 
-    private record Preview(List<Anchor> anchors, List<Span> spans, double gauge, double length) {
+    private record Preview(List<Anchor> anchors, List<Span> spans, double gauge, double length, double startGrade,
+                           double endGrade) {
         Feedback feedback() {
             if (anchors.size() < 2) return Feedback.QUICK_ADDED;
             return spans.stream().allMatch(span -> span.status() == Feedback.READY)
@@ -435,7 +607,8 @@ public final class QuickTrackConstructionManager {
         }
 
         boolean sameGeometry(Preview other) {
-            if (gauge != other.gauge || !anchors.equals(other.anchors)) return false;
+            if (gauge != other.gauge || !anchors.equals(other.anchors)
+                    || Double.compare(startGrade, other.startGrade) != 0 || Double.compare(endGrade, other.endGrade) != 0) return false;
             for (int i = 0; i < spans.size(); i++) {
                 if (!Objects.equals(spans.get(i).geometry(), other.spans.get(i).geometry())) return false;
             }
@@ -446,15 +619,25 @@ public final class QuickTrackConstructionManager {
     private static final class Session {
         final ServerPlayer player;
         final ServerLevel level;
+        final ItemStack tool;
+        final ItemContainerContents contents;
+        final BlueprintDefinition blueprint;
         final ArrayDeque<Edit> undo = new ArrayDeque<>();
         List<Point> points = List.of();
-        UUID revision;
+        UUID revision = UUID.randomUUID();
         UUID selected;
         Preview preview = EMPTY;
+        QuickTrackBlueprint.Result plan;
+        double spacing = BlueprintManager.DEFAULT_SPACING;
+        boolean startB;
 
         Session(ServerPlayer player) {
             this.player = player;
             this.level = player.serverLevel();
+            tool = player.getMainHandItem();
+            contents = tool.get(DataComponents.CONTAINER);
+            var loaded = BlueprintPlacerItem.blueprint(tool);
+            blueprint = loaded.isEmpty() ? null : BlueprintItem.definition(loaded);
         }
 
         void update(List<Point> points, UUID selected) {
@@ -464,8 +647,11 @@ public final class QuickTrackConstructionManager {
         }
 
         boolean matches(ServerPlayer current) {
-            return player == current && level == current.serverLevel() && current.isAlive()
-                    && !current.isSpectator() && current.hasPermissions(2);
+            if (player != current || level != current.serverLevel() || !current.isAlive()
+                    || current.isSpectator() || !current.hasPermissions(2)) return false;
+            var held = current.getMainHandItem();
+            if (blueprint != null) return held == tool && held.get(DataComponents.CONTAINER) == contents;
+            return !held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) || held.get(DataComponents.CONTAINER) == contents;
         }
     }
 }

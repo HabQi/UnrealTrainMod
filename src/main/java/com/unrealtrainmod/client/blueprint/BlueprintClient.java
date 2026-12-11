@@ -8,9 +8,11 @@ import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.blueprint.BlueprintPayloads;
 import com.unrealtrainmod.blueprint.BlueprintPayloads.Action;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
+import com.unrealtrainmod.client.track.ClientQuickTrackConstruction;
 import com.unrealtrainmod.client.wiring.WiringRenderCache;
 import com.unrealtrainmod.item.BlueprintItem;
 import com.unrealtrainmod.item.BlueprintPlacerItem;
+import com.unrealtrainmod.network.payload.QuickTrackDraftPayload;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WireData;
 import java.util.ArrayList;
@@ -21,6 +23,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
@@ -36,6 +39,7 @@ public final class BlueprintClient {
     interface ResponseScreen { void accept(BlueprintPayloads.Message message); }
 
     private static final BlueprintScene SCENE = new BlueprintScene();
+    private static final BlueprintScene QUICK_SCENE = new BlueprintScene();
     private static ItemStack tool = ItemStack.EMPTY;
     private static ItemContainerContents contents;
     private static ItemStack blueprint = ItemStack.EMPTY;
@@ -43,6 +47,9 @@ public final class BlueprintClient {
     private static CompoundTag state;
     private static UUID statusRequest, previewRequest, renderedToken;
     private static PreviewPackets previewPackets;
+    private static QuickTrackDraftPayload quickDraft;
+    private static PreviewPackets quickPackets;
+    private static UUID quickRendered;
 
     private static final class PreviewPackets {
         final UUID token;
@@ -118,6 +125,10 @@ public final class BlueprintClient {
         var player = mc.player;
         if (level == null || player == null) return;
         var message = event.message();
+        if (message.view() == BlueprintPayloads.View.QUICK_PLAN) {
+            collectQuick(message);
+            return;
+        }
         if (message.view() == BlueprintPayloads.View.RESULT) {
             if (mc.screen instanceof ResponseScreen editor) {
                 editor.accept(message);
@@ -179,6 +190,40 @@ public final class BlueprintClient {
         }
     }
 
+    public static void quickDraft(QuickTrackDraftPayload draft) {
+        if (quickDraft != null && draft != null && quickDraft.revision().equals(draft.revision())) return;
+        if (quickRendered != null) QUICK_SCENE.close();
+        quickRendered = null;
+        quickPackets = null;
+        quickDraft = draft != null && draft.blueprint() != null ? draft : null;
+    }
+
+    public static boolean quickReady(QuickTrackDraftPayload draft) {
+        var blueprint = draft.blueprint();
+        return blueprint == null || (blueprint.nodes() == 0 && blueprint.wires() == 0)
+                || draft.revision().equals(quickRendered);
+    }
+
+    public static void openQuickOptions(ItemStack tool, ItemStack loaded, QuickTrackDraftPayload.BlueprintPreview preview) {
+        Minecraft.getInstance().setScreen(new QuickBlueprintOptionsScreen(tool, loaded, preview));
+    }
+
+    private static void collectQuick(BlueprintPayloads.Message message) {
+        if (quickDraft == null || !quickDraft.revision().equals(message.request())) return;
+        var data = message.data();
+        if (data.getInt("Offset") == 0) quickPackets = new PreviewPackets(quickDraft.revision());
+        if (quickPackets == null || !quickPackets.add(data)) {
+            quickPackets = null;
+            return;
+        }
+        var blueprint = quickDraft.blueprint();
+        if (quickPackets.nodes.size() == blueprint.nodes() && quickPackets.wires.size() == blueprint.wires()) {
+            QUICK_SCENE.set(quickPackets.nodes, quickPackets.wires);
+            quickRendered = quickDraft.revision();
+            quickPackets = null;
+        }
+    }
+
     private static void collect(CompoundTag data) {
         if (data.getInt("Offset") == 0) previewPackets = new PreviewPackets(data.getUUID("Token"));
         if (previewPackets != null && !previewPackets.add(data)) previewPackets = null;
@@ -202,9 +247,16 @@ public final class BlueprintClient {
     }
 
     private static void render(RenderLevelStageEvent event) {
-        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES || renderedToken == null || IrisCompat.shadowPass()) return;
-        observeTool();
-        if (!ready()) return;
+        if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_ENTITIES || IrisCompat.shadowPass()) return;
+        BlueprintScene visible;
+        if (quickRendered != null && ClientQuickTrackConstruction.INSTANCE.showsBlueprint(quickRendered)) {
+            visible = QUICK_SCENE;
+        } else {
+            if (renderedToken == null) return;
+            observeTool();
+            if (!ready()) return;
+            visible = SCENE;
+        }
         var shader = RenderSystem.getShader();
         var color = RenderSystem.getShaderColor().clone();
         var modelView = RenderSystem.getModelViewStack();
@@ -214,7 +266,7 @@ public final class BlueprintClient {
         try (var bytes = new ByteBufferBuilder(65536)) {
             RenderSystem.setShaderColor(1, 1, 1, 1);
             var buffers = MultiBufferSource.immediate(bytes);
-            SCENE.render(new PoseStack(), buffers, false, event.getCamera().getPosition(), event.getFrustum(),
+            visible.render(new PoseStack(), buffers, false, event.getCamera().getPosition(), event.getFrustum(),
                     event.getPartialTick().getGameTimeDeltaPartialTick(false));
             WiringRenderCache.flushWorld();
             buffers.endBatch();
@@ -238,6 +290,7 @@ public final class BlueprintClient {
         previewPackets = null;
     }
     private static void clear() {
+        quickDraft(null);
         clearSession();
         tool = ItemStack.EMPTY;
         contents = null;
@@ -248,9 +301,10 @@ public final class BlueprintClient {
     private static void unload(LevelEvent.Unload event) { if (event.getLevel().isClientSide()) clear(); }
     private static void logout(ClientPlayerNetworkEvent.LoggingOut event) { clear(); }
 
-    static Component feedback(String key) {
+    public static MutableComponent feedback(String key) {
         var parts = key.split("@", 2);
         var message = Component.translatable("blueprint.message." + parts[0]);
-        return parts.length == 2 ? message.append(Component.translatable("blueprint.station_number", Integer.parseInt(parts[1]) + 1)) : message;
+        var label = parts[0].startsWith("line_") ? "blueprint.line_number" : "blueprint.station_number";
+        return parts.length == 2 ? message.append(Component.translatable(label, Integer.parseInt(parts[1]) + 1)) : message;
     }
 }

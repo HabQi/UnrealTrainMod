@@ -19,12 +19,15 @@ public final class RtmScriptProfiles {
         PER_MATERIAL, WHOLE_MODEL, STATIC_BODY, STATIC_BOGIE, E353_BOGIE, PANTOGRAPH_FRONT, PANTOGRAPHS;
 
         public boolean wholeModel() { return this != PER_MATERIAL; }
-        public boolean capturesLod() { return this != PER_MATERIAL && this != WHOLE_MODEL; }
+        public boolean capturesLod(VehiclePartRole role) {
+            return switch (this) {
+                case PER_MATERIAL, WHOLE_MODEL -> true;
+                case STATIC_BODY, PANTOGRAPH_FRONT, PANTOGRAPHS -> role == VehiclePartRole.BODY;
+                case STATIC_BOGIE, E353_BOGIE -> role != VehiclePartRole.BODY;
+            };
+        }
         public boolean hasPantograph() { return this == PANTOGRAPH_FRONT || this == PANTOGRAPHS; }
         public boolean usesE353Ranges() { return hasPantograph() || this == E353_BOGIE; }
-        public VehiclePartRole captureRole() {
-            return this == STATIC_BODY || hasPantograph() ? VehiclePartRole.BODY : VehiclePartRole.FRONT_BOGIE;
-        }
     }
 
     public enum State9Mode { ANNOUNCEMENT, FAN_RUNNING }

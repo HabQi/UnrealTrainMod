@@ -15,7 +15,7 @@ import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.List;
 import net.minecraft.resources.ResourceLocation;
 
-/** Rail-only static repetition with endpoint tangent extension. No GPU resources; textures are identifiers only. */
+/** Static rail modules with chord placement or per-vertex sweep and endpoint tangent extension. */
 public final class RailTrackMeshBuilder {
     private static final double SHARED_ROUTE_TOLERANCE = 0.0001;
     private static final double SECONDARY_SURFACE_OFFSET = 0.002;
@@ -34,7 +34,6 @@ public final class RailTrackMeshBuilder {
     private final double scale, period;
     private final long count;
     private final TrackVector origin;
-    private final Long2ObjectOpenHashMap<TrackPose> poses = new Long2ObjectOpenHashMap<>();
 
     private RailTrackMeshBuilder(TrackGeometry geometry, int chunkX, int chunkZ, double scale, double referencePeriod) {
         this.geometry = geometry;
@@ -58,9 +57,20 @@ public final class RailTrackMeshBuilder {
 
     public static RailTrackMeshData build(TrackGeometry geometry, List<Source> sources, int chunkX, int chunkZ,
                                           double scale, double referencePeriod, Filter filter, RailMeshLod lod) {
+        return build(geometry, sources, chunkX, chunkZ, scale, referencePeriod, filter, lod, false);
+    }
+
+    public static RailTrackMeshData buildChords(TrackGeometry geometry, List<Source> sources, int chunkX, int chunkZ,
+                                                double scale, double referencePeriod, Filter filter, RailMeshLod lod) {
+        return build(geometry, sources, chunkX, chunkZ, scale, referencePeriod, filter, lod, true);
+    }
+
+    private static RailTrackMeshData build(TrackGeometry geometry, List<Source> sources, int chunkX, int chunkZ,
+                                           double scale, double referencePeriod, Filter filter, RailMeshLod lod,
+                                           boolean chordModules) {
         var builder = new RailTrackMeshBuilder(geometry, chunkX, chunkZ, scale, referencePeriod);
         var output = new RailMeshAccumulator(builder.origin);
-        builder.append(output, builder.origin, sources, filter, lod, null);
+        builder.append(output, builder.origin, sources, filter, lod, null, chordModules);
         return output.finish();
     }
 
@@ -70,26 +80,41 @@ public final class RailTrackMeshBuilder {
         var first = new RailTrackMeshBuilder(main, chunkX, chunkZ, scale, referencePeriod);
         var second = new RailTrackMeshBuilder(branch, chunkX, chunkZ, scale, referencePeriod);
         var output = new RailMeshAccumulator(first.origin);
-        first.append(output, first.origin, sources, Filter.ALL, lod, null);
-        second.append(output, first.origin, sources, Filter.ALL, lod, main);
+        first.append(output, first.origin, sources, Filter.ALL, lod, null, true);
+        second.append(output, first.origin, sources, Filter.ALL, lod, main, true);
         return output.finish();
     }
 
     private void append(RailMeshAccumulator output, TrackVector outputOrigin, List<Source> sources, Filter filter,
-                        RailMeshLod lod, TrackGeometry shared) {
+                        RailMeshLod lod, TrackGeometry shared, boolean chordModules) {
         var modules = new LongArrayList();
         if (!sources.isEmpty()) collectModules(0, count, modules, shared);
         if (modules.isEmpty()) return;
-        boolean straight = geometry instanceof StraightTrackGeometry;
+        TrackPose[] chords = chordModules ? new TrackPose[modules.size()] : null;
+        var sweepPoses = chordModules ? null : new Long2ObjectOpenHashMap<TrackPose>();
+        if (chords != null) {
+            for (int i = 0; i < chords.length; i++) chords[i] = chord(modules.getLong(i), shared != null);
+        }
+        boolean rigid = chordModules || geometry instanceof StraightTrackGeometry;
         // Keep source/module invocation order even when nonadjacent sources share an output material.
         for (var source : sources) {
-            var mesh = lod == null ? source.mesh() : lod.repeated(source.mesh(), straight);
+            var mesh = lod == null ? source.mesh() : lod.repeated(source.mesh(), rigid);
+            var data = mesh.vertices();
             for (int i = 0; i < modules.size(); i++) {
                 long module = modules.getLong(i);
                 if (!filter.shouldRender(source.part(), module, count)) continue;
-                double center = module * period + period / 2;
-                output.append(source.texture(), source.doubleSided(), mesh,
-                        (index, vertices) -> emit(mesh, index, center, outputOrigin, shared != null, vertices));
+                RailMeshAccumulator.VertexWriter writer;
+                if (chords != null) {
+                    var pose = chords[i];
+                    writer = (index, vertices) -> {
+                        int offset = index * 8;
+                        emitAt(data, offset, pose, data[offset + 2] * scale, outputOrigin, vertices);
+                    };
+                } else {
+                    double center = module * period + period / 2;
+                    writer = (index, vertices) -> emit(data, index, center, sweepPoses, outputOrigin, vertices);
+                }
+                output.append(source.texture(), source.doubleSided(), mesh, writer);
             }
         }
     }
@@ -124,9 +149,34 @@ public final class RailTrackMeshBuilder {
         return x * x + y * y + z * z <= SHARED_ROUTE_TOLERANCE * SHARED_ROUTE_TOLERANCE;
     }
 
-    private void emit(IndexedMesh mesh, int index, double center, TrackVector outputOrigin, boolean secondary,
-                      FloatArrayList output) {
-        float[] v = mesh.vertices();
+    private TrackPose chord(long module, boolean secondary) {
+        double from = module * period, to = (module + 1) * period;
+        var start = geometry.sample(from);
+        var end = geometry.sample(Math.min(to, length));
+        var a = start.position(); var b = end.position();
+        double extension = Math.max(0, to - length);
+        double dx = b.x() - a.x() + end.tangent().x() * extension;
+        double dy = b.y() - a.y() + end.tangent().y() * extension;
+        double dz = b.z() - a.z() + end.tangent().z() * extension;
+        double horizontal = Math.hypot(dx, dz);
+        // Keep the joining modules at the route height and offset the interior of the secondary route.
+        double drop = secondary && module != 0 && module != count - 1 ? SECONDARY_SURFACE_OFFSET : 0;
+        if (horizontal <= 1e-9) {
+            var middle = geometry.sample(from + (Math.min(to, length) - from) / 2);
+            var p = middle.position();
+            return new TrackPose(new TrackVector(p.x(), p.y() - drop, p.z()),
+                    middle.tangent(), middle.lateral(), middle.normal(), 0, middle.gauge());
+        }
+        double chordLength = Math.hypot(horizontal, dy);
+        var tangent = new TrackVector(dx / chordLength, dy / chordLength, dz / chordLength);
+        var lateral = new TrackVector(dz / horizontal, 0, -dx / horizontal);
+        var normal = new TrackVector(tangent.y() * lateral.z(), horizontal / chordLength, -tangent.y() * lateral.x());
+        var center = new TrackVector(a.x() + dx / 2, a.y() + dy / 2 - drop, a.z() + dz / 2);
+        return new TrackPose(center, tangent, lateral, normal, 0, start.gauge());
+    }
+
+    private void emit(float[] v, int index, double center, Long2ObjectOpenHashMap<TrackPose> poses,
+                      TrackVector outputOrigin, FloatArrayList output) {
         int offset = index * 8;
         double distance = v[offset + 2] * scale + center;
         double sampledDistance = Math.clamp(distance, 0, length);
@@ -136,16 +186,17 @@ public final class RailTrackMeshBuilder {
             pose = geometry.sample(sampledDistance);
             poses.put(key, pose);
         }
-        var p = pose.position(); var l = pose.lateral(); var n = pose.normal(); var t = pose.tangent();
         // Preserve overhanging geometry by extending the centerline along its endpoint tangent.
-        double extension = distance - sampledDistance;
+        emitAt(v, offset, pose, distance - sampledDistance, outputOrigin, output);
+    }
+
+    private void emitAt(float[] v, int offset, TrackPose pose, double longitudinal,
+                        TrackVector outputOrigin, FloatArrayList output) {
+        var p = pose.position(); var l = pose.lateral(); var n = pose.normal(); var t = pose.tangent();
         double x = v[offset] * scale, y = v[offset + 1] * scale;
-        double xw = p.x() + l.x() * x + n.x() * y + t.x() * extension;
-        double yw = p.y() + l.y() * x + n.y() * y + t.y() * extension;
-        double zw = p.z() + l.z() * x + n.z() * y + t.z() * extension;
-        // Prefer the main route on coplanar overlaps and meet connecting tracks at the original height.
-        if (secondary) yw -= SECONDARY_SURFACE_OFFSET
-                * Math.clamp(Math.min(sampledDistance, length - sampledDistance) / period, 0, 1);
+        double xw = p.x() + l.x() * x + n.x() * y + t.x() * longitudinal;
+        double yw = p.y() + l.y() * x + n.y() * y + t.y() * longitudinal;
+        double zw = p.z() + l.z() * x + n.z() * y + t.z() * longitudinal;
         double nx = l.x() * v[offset + 5] + n.x() * v[offset + 6] + t.x() * v[offset + 7];
         double ny = l.y() * v[offset + 5] + n.y() * v[offset + 6] + t.y() * v[offset + 7];
         double nz = l.z() * v[offset + 5] + n.z() * v[offset + 6] + t.z() * v[offset + 7];

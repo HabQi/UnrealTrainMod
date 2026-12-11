@@ -19,6 +19,7 @@ import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
 import com.unrealtrainmod.compat.rtm.RtmRollsign;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,93 +29,20 @@ import org.slf4j.LoggerFactory;
 /** Vehicle assembly referencing shared source geometry. */
 public final class LoadedModel {
     public enum Detail { FULL, RIGID, REDUCED }
-    public enum Reduction { PENDING, READY, UNAVAILABLE }
     private final List<Instance> instances;
     private final ModelBounds bounds;
     private final IrVehicleDefinition ir;
-    private final boolean rigidAvailable;
-    private final boolean hasRenderScripts;
-    private final boolean e353Pantograph;
-    private Reduction reduction;
-    private boolean reductionAccepted;
 
     public LoadedModel(List<Instance> instances, ModelBounds bounds, IrVehicleDefinition ir) {
         this.instances = List.copyOf(instances);
         this.bounds = bounds;
         this.ir = ir;
-        hasRenderScripts = this.instances.stream().anyMatch(Instance::hasRenderScript);
-        rigidAvailable = this.instances.stream().allMatch(instance -> !instance.hasRenderScript() || instance.scriptLod() != null);
-        e353Pantograph = this.instances.stream().anyMatch(instance -> {
-            var script = instance.scriptLod();
-            return script != null && script.hasPantograph();
-        });
-        reduction = rigidAvailable ? Reduction.PENDING : Reduction.UNAVAILABLE;
     }
 
     public List<Instance> instances() { return instances; }
     public ModelBounds bounds() { return bounds; }
     public IrVehicleDefinition ir() { return ir; }
     public boolean isIr() { return ir != IrVehicleDefinition.NONE; }
-    public boolean rigidAvailable() { return rigidAvailable; }
-    public boolean hasRenderScripts() { return hasRenderScripts; }
-    public boolean hasE353Pantograph() { return e353Pantograph; }
-    public Reduction reduction() { return reduction; }
-
-    public boolean requestScriptRigid() {
-        if (!rigidAvailable) return false;
-        boolean ready = true;
-        for (var instance : instances) {
-            var lod = instance.scriptLod();
-            if (lod != null) ready &= lod.request();
-        }
-        return ready;
-    }
-
-    public boolean scriptRigidUnavailable() {
-        for (var instance : instances) {
-            var script = instance.scriptLod();
-            if (script != null && script.unavailable()) return true;
-        }
-        return false;
-    }
-
-    public Reduction requestReduction() {
-        if (reduction != Reduction.PENDING) return reduction;
-        if (hasRenderScripts && !requestScriptRigid()) {
-            if (scriptRigidUnavailable()) reduction = Reduction.UNAVAILABLE;
-            return reduction;
-        }
-        if (!reductionAccepted) {
-            long original = 0, reduced = 0;
-            boolean ready = true;
-            for (var instance : instances) {
-                var lod = instance.lod();
-                lod.request();
-                if (lod.unavailable()) return reduction = Reduction.UNAVAILABLE;
-                var candidate = lod.candidate();
-                if (candidate == null) ready = false;
-                else {
-                    original += candidate.originalTriangles();
-                    reduced += candidate.triangles();
-                }
-            }
-            if (!ready) return Reduction.PENDING;
-            if (reduced >= original) {
-                LoggerFactory.getLogger(LoadedModel.class).info("Vehicle LOD2 {} triangles={}->{} no triangle reduction; using LOD1",
-                        instances.getFirst().definition().source().model().entry(), original, reduced);
-                return reduction = Reduction.UNAVAILABLE;
-            }
-            reductionAccepted = true;
-        }
-        boolean ready = true;
-        for (var instance : instances) {
-            var lod = instance.lod();
-            lod.requestGeometry();
-            if (lod.unavailable()) return reduction = Reduction.UNAVAILABLE;
-            ready &= lod.result() != null;
-        }
-        return reduction = ready ? Reduction.READY : Reduction.PENDING;
-    }
 
     /** Owns the upload and residency state of one source or one independently renderable LOD. */
     public static class Geometry implements AutoCloseable {
@@ -204,15 +132,20 @@ public final class LoadedModel {
         private final PackageAsset asset;
         private final PreparedModel prepared;
         private final Map<RigidKey, VehicleLod> lods = new HashMap<>();
-        private final VehicleScriptLod scriptLod;
+        private final Map<VehiclePartRole, VehicleScriptLod> scriptLods = new EnumMap<>(VehiclePartRole.class);
 
         public Source(ModelSource asset, PreparedModel prepared, VehicleScriptSnapshot.Capture capture, String modelName) {
             super(prepared.batches());
             this.asset = asset.model();
             this.prepared = prepared;
-            var profile = asset.scriptOptions().profile();
-            scriptLod = profile.capturesLod() ? new VehicleScriptLod(asset, this, capture, modelName,
-                    profile.captureRole() == VehiclePartRole.BODY ? prepared.rollsigns().values() : List.of()) : null;
+            if (asset.rendererPath() != null) {
+                var profile = asset.scriptOptions().profile();
+                for (var role : List.of(VehiclePartRole.BODY, VehiclePartRole.FRONT_BOGIE)) {
+                    if (!profile.capturesLod(role)) continue;
+                    var signs = role == VehiclePartRole.BODY ? prepared.rollsigns().values() : List.<List<PreparedModel.RollsignFrame>>of();
+                    scriptLods.put(role, new VehicleScriptLod(asset, this, capture, modelName, role, signs));
+                }
+            }
         }
         public List<ModelPart> parts() { return prepared.parts(); }
         public PartSelection visibleParts() { return prepared.visibleParts(); }
@@ -221,7 +154,7 @@ public final class LoadedModel {
         public Map<String, PartSelection> partsByName() { return prepared.partsByName(); }
         public VehicleScriptModel scriptModel() { return prepared.scriptModel(); }
         public Map<IrVehicleDefinition, IrModelBinding> irBindings() { return prepared.irBindings(); }
-        public boolean hasScriptLod() { return scriptLod != null; }
+        public boolean hasScriptLod() { return !scriptLods.isEmpty(); }
         Map<com.unrealtrainmod.model.IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles() { return prepared.tiles(); }
         public List<PreparedModel.RollsignFrame> rollsigns(RtmRollsign sign) {
             return sign == null ? List.of() : prepared.rollsigns().getOrDefault(sign, List.of());
@@ -240,17 +173,17 @@ public final class LoadedModel {
                 var distant = instance.distantIrParts().stream().map(IrModelPart::selection)
                         .filter(part -> !part.batches().isEmpty()).toList();
                 return new VehicleLod(this, asset, prepared.packageDigest(), role.name(), groups, tiles(), rollsigns,
-                        distant, prepared.voxelLod());
+                        distant, prepared.voxelLod(), role == VehiclePartRole.BODY);
             });
         }
 
         public void releaseLodGpu() {
             lods.values().forEach(VehicleLod::releaseGpu);
-            if (scriptLod != null) scriptLod.releaseGpu();
+            scriptLods.values().forEach(VehicleScriptLod::releaseGpu);
         }
 
         public void cancelScriptLodPreparation() {
-            if (scriptLod != null) scriptLod.cancelPreparation();
+            scriptLods.values().forEach(VehicleScriptLod::cancelPreparation);
         }
 
         @Override public void close() {
@@ -262,10 +195,10 @@ public final class LoadedModel {
     public record Instance(Source model, VehicleDefinition.Instance definition, PartSelection visibleParts,
                            IrModelBinding irBinding, List<PreparedModel.RollsignFrame> rollsigns, String modelName) {
         public ModelData.Position offset() { return definition.offset(); }
-        private boolean hasRenderScript() { return definition.source().rendererPath() != null; }
+        public boolean hasRenderScript() { return definition.source().rendererPath() != null; }
         public VehicleScriptLod scriptLod() {
-            var lod = model.scriptLod;
-            return lod != null && lod.appliesTo(definition.role()) ? lod : null;
+            var role = definition.role() == VehiclePartRole.BODY ? VehiclePartRole.BODY : VehiclePartRole.FRONT_BOGIE;
+            return model.scriptLods.get(role);
         }
         public PartSelection rigidParts() {
             return irBinding == null ? model.visibleParts() : irBinding.rigidParts().get(definition.role());

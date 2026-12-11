@@ -29,7 +29,7 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
     private final BlockPos start;
     private final int chunkX, chunkZ;
     private final double scale, period;
-    private final boolean preview;
+    private final boolean preview, chordModules;
     private final TrackVector origin;
     private final RailTrackMeshBuilder.Filter filter;
     private final RailMeshAccumulator output;
@@ -40,11 +40,12 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
 
     RailScriptDrawContext(TrackGeometry geometry, BlockPos start, int chunkX, int chunkZ,
                           double scale, double period, boolean preview, RailTrackMeshBuilder.Filter filter) {
-        this(geometry, start, chunkX, chunkZ, scale, period, preview, filter, null);
+        this(geometry, start, chunkX, chunkZ, scale, period, preview, filter, null, false);
     }
 
     RailScriptDrawContext(TrackGeometry geometry, BlockPos start, int chunkX, int chunkZ,
-                          double scale, double period, boolean preview, RailTrackMeshBuilder.Filter filter, RailMeshLod lod) {
+                          double scale, double period, boolean preview, RailTrackMeshBuilder.Filter filter,
+                          RailMeshLod lod, boolean chordModules) {
         super(new PoseStack());
         this.geometry = geometry;
         this.start = start;
@@ -53,6 +54,7 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
         this.scale = scale;
         this.period = period;
         this.preview = preview;
+        this.chordModules = chordModules;
         this.filter = filter;
         this.lod = lod;
         origin = preview ? new TrackVector(0, 0, 0) : new TrackVector((double)chunkX * 16,
@@ -122,7 +124,9 @@ final class RailScriptDrawContext extends ScriptMatrixContext {
                 if (selected.shouldRender(source.part(), 0, 1)) append(source, transform);
             }
         } else {
-            var mesh = RailTrackMeshBuilder.build(geometry, sources, chunkX, chunkZ, scale, period, selected, lod);
+            var mesh = chordModules
+                    ? RailTrackMeshBuilder.buildChords(geometry, sources, chunkX, chunkZ, scale, period, selected, lod)
+                    : RailTrackMeshBuilder.build(geometry, sources, chunkX, chunkZ, scale, period, selected, lod);
             var o = mesh.origin();
             transform.translate((float)(o.x() - start.getX()), (float)(o.y() - start.getY()),
                     (float)(o.z() - start.getZ()));

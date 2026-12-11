@@ -40,6 +40,11 @@ public final class BlueprintPlacerItem extends Item {
     @Override
     public boolean overrideOtherStackedOnMe(ItemStack stack, ItemStack carried, Slot slot, ClickAction action,
                                             Player player, SlotAccess cursor) {
+        return exchangeBlueprint(stack, carried, slot, action, player, cursor);
+    }
+
+    static boolean exchangeBlueprint(ItemStack stack, ItemStack carried, Slot slot, ClickAction action,
+                                     Player player, SlotAccess cursor) {
         if (action != ClickAction.SECONDARY || stack.getCount() != 1 || !slot.allowModification(player)) return false;
         var loaded = blueprint(stack);
         if (carried.isEmpty() && !loaded.isEmpty()) {

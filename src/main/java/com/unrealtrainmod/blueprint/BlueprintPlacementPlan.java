@@ -12,6 +12,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.DoubleFunction;
 import net.minecraft.world.phys.Vec3;
 
 /** Pure geometry expansion shared by the editor and authoritative world construction. */
@@ -26,27 +27,43 @@ public record BlueprintPlacementPlan(List<Station> stations, double length) {
 
     public static BlueprintPlacementPlan generate(BlueprintDefinition definition, List<BlueprintPaths.Path> paths,
                                                    double spacing, boolean startB, UUID identity) {
-        definition.validate(true);
         if (paths.size() != definition.tracks().size()) throw new IllegalArgumentException("binding");
+        var intersections = new ArrayList<IntersectionIndex>();
+        for (int t = 1; t < paths.size(); t++) intersections.add(new IntersectionIndex(paths.get(t)));
+        var trackDistance = new double[paths.size()];
+        return generate(definition, paths.getFirst().length(), spacing, startB, identity, false, s -> {
+            var basis = paths.getFirst().sample(s);
+            var poses = new ArrayList<TrackPose>();
+            poses.add(basis);
+            for (int t = 1; t < paths.size(); t++) {
+                trackDistance[t] = intersections.get(t - 1).intersect(basis, trackDistance[t], s == 0);
+                poses.add(paths.get(t).sample(trackDistance[t]));
+            }
+            return poses;
+        });
+    }
+
+    public static BlueprintPlacementPlan generateAlong(BlueprintDefinition definition, double length, double spacing,
+            boolean startB, UUID identity, DoubleFunction<List<TrackPose>> sampleSection) {
+        return generate(definition, length, spacing, startB, identity, true, sampleSection);
+    }
+
+    private static BlueprintPlacementPlan generate(BlueprintDefinition definition, double length, double spacing,
+            boolean startB, UUID identity, boolean allowEmpty, DoubleFunction<List<TrackPose>> sampleSection) {
+        definition.validate(true);
         if (!Double.isFinite(spacing) || spacing < .01 || spacing > 256) throw new IllegalArgumentException("spacing");
-        double length = paths.getFirst().length();
         if (!Double.isFinite(length) || length <= 1e-6) throw new IllegalArgumentException("path_length");
         int spans = (int)Math.ceil((length - 1e-7) / spacing);
         if (spans < 1 || spans >= MAX_STATIONS) throw new IllegalArgumentException("limit");
         var stations = new ArrayList<Station>(); var mappings = new ArrayList<Map<UUID, ConnectorData>>();
-        var intersections = new ArrayList<IntersectionIndex>();
-        for (int t = 1; t < paths.size(); t++) intersections.add(new IntersectionIndex(paths.get(t)));
-        var trackDistance = new double[paths.size()]; int objects = 0;
+        int objects = 0;
         for (int index = 0; index <= spans; index++) {
             double s = Math.min(index * spacing, length); if (index == spans) s = length;
-            var basis = paths.getFirst().sample(s); var poses = new ArrayList<TrackPose>(); poses.add(basis);
-            for (int t = 1; t < paths.size(); t++) {
-                try { trackDistance[t] = intersections.get(t - 1).intersect(basis, trackDistance[t], index == 0); }
-                catch (IllegalArgumentException e) { throw new IllegalArgumentException(e.getMessage() + "@" + index); }
-                poses.add(paths.get(t).sample(trackDistance[t]));
-            }
+            List<TrackPose> poses;
+            try { poses = sampleSection.apply(s); }
+            catch (IllegalArgumentException e) { throw new IllegalArgumentException(e.getMessage() + "@" + index); }
             var section = definition.section(index + (startB ? 1 : 0));
-            if (section.nodes().isEmpty()) throw new IllegalArgumentException("empty");
+            if (!allowEmpty && section.nodes().isEmpty()) throw new IllegalArgumentException("empty");
             var nodes = new ArrayList<ConnectorData>(); var map = new HashMap<UUID, ConnectorData>();
             for (var node : section.nodes()) {
                 var pose = poses.get(node.track()); var p = pose.position(); var tangent = pose.tangent();

@@ -7,6 +7,7 @@ package com.unrealtrainmod.track.construction;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.unrealtrainmod.track.model.RailCatalog;
+import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.item.RailPlacerItem;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload;
@@ -486,9 +487,8 @@ public final class TrackConstructionManager {
             publish(player, session, Feedback.LINE_NOT_READY);
             return;
         }
-        var selection = RailPlacerItem.selection(player.getMainHandItem());
-        var modelId = selection.modelId();
-        if (!selection.forOrdinaryTrack()) {
+        var modelId = RailPlacerItem.selectedModel(player.getMainHandItem());
+        if (NativeTurnoutCatalog.contains(modelId)) {
             publish(player, session, Feedback.MODEL_UNSUPPORTED);
             return;
         }

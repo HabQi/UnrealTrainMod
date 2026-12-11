@@ -17,20 +17,21 @@ public final class RailStaticSnapshot {
     private final TrackGeometry geometry;
     private final BlockPos start;
     private final double scale, period;
-    private final boolean preview;
+    private final boolean preview, chordModules;
     private final List<Consumer<RailScriptDrawContext>> commands;
 
     RailStaticSnapshot(TrackGeometry geometry, BlockPos start, double scale, double period,
                        List<Consumer<RailScriptDrawContext>> commands) {
-        this(geometry, start, scale, period, commands, false);
+        this(geometry, start, scale, period, commands, false, false);
     }
     RailStaticSnapshot(TrackGeometry geometry, BlockPos start, double scale, double period,
-                       List<Consumer<RailScriptDrawContext>> commands, boolean preview) {
+                       List<Consumer<RailScriptDrawContext>> commands, boolean preview, boolean chordModules) {
         this.geometry = geometry;
         this.start = start;
         this.scale = scale;
         this.period = period;
         this.preview = preview;
+        this.chordModules = chordModules;
         this.commands = List.copyOf(commands);
     }
 
@@ -40,7 +41,7 @@ public final class RailStaticSnapshot {
 
     public RailTrackMeshData build(int chunkX, int chunkZ, RailMeshLod lod) {
         var context = new RailScriptDrawContext(geometry, start, chunkX, chunkZ, scale, period, preview,
-                RailTrackMeshBuilder.Filter.ALL, lod);
+                RailTrackMeshBuilder.Filter.ALL, lod, chordModules);
         try {
             for (var command : commands) command.accept(context);
             return context.finish();

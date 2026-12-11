@@ -90,7 +90,7 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
     }
 
     private Detail detail(TrainEntity entity, LoadedModel model) {
-        if (!model.rigidAvailable() || TrainModelRenderer.forceFullDetail(entity)) {
+        if (TrainModelRenderer.forceFullDetail(entity)) {
             distant.remove(entity);
             return Detail.FULL;
         }

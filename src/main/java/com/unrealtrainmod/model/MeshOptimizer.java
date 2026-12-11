@@ -10,18 +10,20 @@ import net.neoforged.fml.loading.FMLPaths;
 import org.slf4j.LoggerFactory;
 
 public final class MeshOptimizer {
-    public static final String VEHICLE_RECIPE = "meshoptimizer-1.3-utm-2";
+    public static final String VEHICLE_RECIPE = "meshoptimizer-1.3-utm-5";
     private static final String LIBRARY = "utm_vehicle_lod.dll";
-    private static final String LIBRARY_VERSION = "meshoptimizer-1.3-utm-5";
+    private static final String LIBRARY_VERSION = "meshoptimizer-1.3-utm-11";
 
     private MeshOptimizer() {}
 
     public static boolean available() { return Library.LOADED; }
 
-    public static native int[] simplifyVehicle(float[] vertices, int[] colors, int[] indices, float scaleU, float scaleV, float[] error);
+    public static native int[] simplifyVehicle(float[] vertices, int[] colors, int[] indices, float scaleU, float scaleV,
+                                               float errorLimit, float[] error);
 
-    /** A zero period is for geometry already placed along its route. */
-    public static native int[] simplifyRail(float[] vertices, int[] colors, int[] indices, double period, boolean curved);
+    /** A zero period is for geometry already placed along its route. Nonzero entries in vertexLocks pin source vertices. */
+    public static native int[] simplifyRail(float[] vertices, int[] colors, int[] indices, double period, boolean curved,
+                                            byte[] vertexLocks);
 
     private static final class Library {
         static final boolean LOADED = load();

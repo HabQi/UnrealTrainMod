@@ -23,10 +23,6 @@ public enum RenderPass {
     public int lightMask() { return lightMask; }
 
     boolean enabled(int lights) {
-        return switch (this) {
-            case NORMAL, TRANSPARENT -> true;
-            case LIGHT -> lights == 0;
-            case LIGHT_FRONT, LIGHT_BACK -> (lights & lightMask) != 0;
-        };
+        return VehicleScriptSnapshot.lightPassEnabled(lightMask, lights);
     }
 }

@@ -11,7 +11,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResultHolder;
+import net.minecraft.world.entity.SlotAccess;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.inventory.ClickAction;
+import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
@@ -26,6 +29,12 @@ public final class QuickTrackBuilderItem extends Item {
     public QuickTrackBuilderItem(Properties properties) { super(properties); }
 
     @Override
+    public boolean overrideOtherStackedOnMe(ItemStack stack, ItemStack carried, Slot slot, ClickAction action,
+                                            Player player, SlotAccess cursor) {
+        return BlueprintPlacerItem.exchangeBlueprint(stack, carried, slot, action, player, cursor);
+    }
+
+    @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         var stack = player.getItemInHand(hand);
         if (hand != InteractionHand.MAIN_HAND) return InteractionResultHolder.pass(stack);
@@ -35,13 +44,23 @@ public final class QuickTrackBuilderItem extends Item {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines, TooltipFlag flags) {
-        RailPlacerItem.appendSelectionTooltip(stack, lines);
         String prefix = "item.unrealtrainmod.quick_track_builder.";
+        var blueprint = BlueprintPlacerItem.blueprint(stack);
+        if (blueprint.isEmpty()) {
+            RailPlacerItem.appendSelectionTooltip(stack, lines);
+            lines.add(Component.translatable("blueprint.placer.load").withStyle(ChatFormatting.GRAY));
+        } else {
+            lines.add(Component.translatable("blueprint.placer.loaded", BlueprintPlacerItem.blueprintName(blueprint))
+                    .withStyle(ChatFormatting.AQUA));
+            lines.add(Component.translatable("blueprint.placer.unload").withStyle(ChatFormatting.GRAY));
+        }
         lines.add(Component.translatable(prefix + "select").withStyle(ChatFormatting.GRAY));
-        lines.add(Component.translatable(prefix + "keys", Component.keybind(MODEL_KEY), Component.keybind(CONFIRM_KEY))
+        lines.add(Component.translatable(prefix + (blueprint.isEmpty() ? "keys" : "blueprint_keys"),
+                Component.keybind(MODEL_KEY), Component.keybind(CONFIRM_KEY))
                 .withStyle(ChatFormatting.GRAY));
         lines.add(Component.translatable(prefix + "edit", Component.keybind(DELETE_KEY), Component.keybind(UNDO_KEY))
                 .withStyle(ChatFormatting.GRAY));
+        lines.add(Component.translatable(prefix + "handles").withStyle(ChatFormatting.GRAY));
         lines.add(Component.translatable(prefix + "limits").withStyle(ChatFormatting.GRAY));
     }
 }

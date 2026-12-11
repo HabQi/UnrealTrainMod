@@ -5,9 +5,12 @@
 package com.unrealtrainmod.network.payload;
 
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.blueprint.BlueprintPlacementPlan;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.track.TrackGeometryDefinition;
 import com.unrealtrainmod.track.TrackPlacementEndpoint;
+import com.unrealtrainmod.track.construction.QuickTrackGeometry.Controls;
+import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
@@ -18,12 +21,16 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
 public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, UUID selected,
-        List<Anchor> anchors, List<Span> spans, double gauge, double length, Feedback feedback) implements CustomPacketPayload {
+        List<Anchor> anchors, List<Span> spans, double gauge, double length, double startGrade, double endGrade,
+        Feedback feedback, BlueprintPreview blueprint) implements CustomPacketPayload {
     public static final int MAX_ANCHORS = 32;
+    public static final int MAX_BLUEPRINT_PIECES = 2048;
     public static final UUID EMPTY_REVISION = new UUID(0, 0);
 
-    public record Anchor(UUID id, TrackPlacementEndpoint endpoint) {}
+    public record Anchor(UUID id, TrackPlacementEndpoint endpoint, Controls controls) {}
     public record Span(TrackGeometryDefinition geometry, Feedback status) {}
+    public record Piece(double gauge, TrackVector start, TrackVector end, TrackGeometryDefinition geometry, boolean valid) {}
+    public record BlueprintPreview(double spacing, boolean startB, List<Piece> pieces, int nodes, int wires, String issue) {}
 
     public static final Type<QuickTrackDraftPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "quick_track_draft"));
@@ -37,16 +44,43 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
         if (payload.selected() != null) buffer.writeUUID(payload.selected());
         buffer.writeDouble(payload.gauge());
         buffer.writeDouble(payload.length());
+        buffer.writeDouble(payload.startGrade());
+        buffer.writeDouble(payload.endGrade());
         buffer.writeEnum(payload.feedback());
         buffer.writeVarInt(payload.anchors().size());
         for (var anchor : payload.anchors()) {
             buffer.writeUUID(anchor.id());
             TrackConstructionPayload.writeEndpoint(buffer, anchor.endpoint());
+            var controls = anchor.controls();
+            buffer.writeBoolean(controls != null);
+            if (controls != null) {
+                buffer.writeDouble(controls.yaw());
+                buffer.writeDouble(controls.incoming());
+                buffer.writeDouble(controls.outgoing());
+                buffer.writeBoolean(controls.locked());
+            }
         }
         for (var span : payload.spans()) {
             buffer.writeEnum(span.status());
             buffer.writeBoolean(span.geometry() != null);
             if (span.geometry() != null) TrackPayloadCodec.writeGeometry(buffer, span.geometry());
+        }
+        var blueprint = payload.blueprint();
+        buffer.writeBoolean(blueprint != null);
+        if (blueprint != null) {
+            buffer.writeDouble(blueprint.spacing());
+            buffer.writeBoolean(blueprint.startB());
+            buffer.writeVarInt(blueprint.nodes());
+            buffer.writeVarInt(blueprint.wires());
+            buffer.writeUtf(blueprint.issue(), 128);
+            buffer.writeVarInt(blueprint.pieces().size());
+            for (var piece : blueprint.pieces()) {
+                buffer.writeDouble(piece.gauge());
+                TrackPayloadCodec.writeVector(buffer, piece.start());
+                TrackPayloadCodec.writeVector(buffer, piece.end());
+                TrackPayloadCodec.writeGeometry(buffer, piece.geometry());
+                buffer.writeBoolean(piece.valid());
+            }
         }
     }
 
@@ -55,20 +89,43 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
         var revision = buffer.readUUID();
         var selected = buffer.readBoolean() ? buffer.readUUID() : null;
         double gauge = buffer.readDouble(), length = buffer.readDouble();
+        double startGrade = buffer.readDouble(), endGrade = buffer.readDouble();
         var feedback = buffer.readEnum(Feedback.class);
         int size = buffer.readVarInt();
         if (size < 0 || size > MAX_ANCHORS) throw new IllegalArgumentException("Invalid quick track anchor count");
         var anchors = new ArrayList<Anchor>(size);
         for (int i = 0; i < size; i++) {
-            anchors.add(new Anchor(buffer.readUUID(), Objects.requireNonNull(TrackConstructionPayload.readEndpoint(buffer))));
+            var id = buffer.readUUID();
+            var endpoint = Objects.requireNonNull(TrackConstructionPayload.readEndpoint(buffer));
+            var controls = buffer.readBoolean() ? new Controls(buffer.readDouble(), buffer.readDouble(),
+                    buffer.readDouble(), buffer.readBoolean()) : null;
+            anchors.add(new Anchor(id, endpoint, controls));
         }
         var spans = new ArrayList<Span>();
         for (int i = 1; i < size; i++) {
             var status = buffer.readEnum(Feedback.class);
             spans.add(new Span(buffer.readBoolean() ? TrackPayloadCodec.readGeometry(buffer) : null, status));
         }
+        BlueprintPreview blueprint = null;
+        if (buffer.readBoolean()) {
+            double spacing = buffer.readDouble();
+            boolean startB = buffer.readBoolean();
+            int nodes = buffer.readVarInt(), wires = buffer.readVarInt();
+            String issue = buffer.readUtf(128);
+            int count = buffer.readVarInt();
+            if (nodes < 0 || wires < 0 || nodes > BlueprintPlacementPlan.MAX_OBJECTS
+                    || wires > BlueprintPlacementPlan.MAX_OBJECTS - nodes || count < 0 || count > MAX_BLUEPRINT_PIECES) {
+                throw new IllegalArgumentException("Invalid quick blueprint preview size");
+            }
+            var pieces = new ArrayList<Piece>(count);
+            for (int i = 0; i < count; i++) {
+                pieces.add(new Piece(buffer.readDouble(), TrackPayloadCodec.readVector(buffer), TrackPayloadCodec.readVector(buffer),
+                        TrackPayloadCodec.readGeometry(buffer), buffer.readBoolean()));
+            }
+            blueprint = new BlueprintPreview(spacing, startB, List.copyOf(pieces), nodes, wires, issue);
+        }
         return new QuickTrackDraftPayload(dimension, revision, selected, List.copyOf(anchors), List.copyOf(spans),
-                gauge, length, feedback);
+                gauge, length, startGrade, endGrade, feedback, blueprint);
     }
 
     @Override public Type<QuickTrackDraftPayload> type() { return TYPE; }

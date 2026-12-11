@@ -7,8 +7,11 @@ package com.unrealtrainmod.client.network;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.gui.screen.TrainModelScreen;
 import com.unrealtrainmod.client.gui.screen.RailModelScreen;
+import com.unrealtrainmod.client.gui.screen.TurnoutSettingsScreen;
 import com.unrealtrainmod.network.TrackSyncEvent;
 import com.unrealtrainmod.network.payload.RailModelSelectionResultPayload;
+import com.unrealtrainmod.network.payload.TurnoutSettingsResultPayload;
+import com.unrealtrainmod.registry.ModAttachments;
 import net.minecraft.world.InteractionHand;
 import com.unrealtrainmod.network.ModelSelectionResultEvent;
 import net.minecraft.client.Minecraft;
@@ -19,10 +22,17 @@ public final class ClientPayloadHandlers {
 
     public static void openModelSelector(PlayerInteractEvent.RightClickItem event) {
         var minecraft = Minecraft.getInstance();
-        if (event.getLevel().isClientSide && event.getEntity() == minecraft.player && minecraft.screen == null
-                && event.getHand() == InteractionHand.MAIN_HAND
-                && event.getEntity().hasPermissions(2) && event.getItemStack().is(UnrealTrainMod.RAIL_PLACER.get())) {
-            minecraft.setScreen(new RailModelScreen(event.getEntity().getInventory().selected, event.getItemStack(), event.getLevel().dimension()));
+        var player = event.getEntity();
+        if (event.getLevel().isClientSide && player == minecraft.player && minecraft.screen == null
+                && event.getHand() == InteractionHand.MAIN_HAND && player.hasPermissions(2) && !player.isSpectator()) {
+            var stack = event.getItemStack();
+            int slot = player.getInventory().selected;
+            var dimension = event.getLevel().dimension();
+            if (stack.is(UnrealTrainMod.TURNOUT_BUILDER.get())) {
+                minecraft.setScreen(new TurnoutSettingsScreen(slot, dimension, ModAttachments.turnoutType(player)));
+            } else if (stack.is(UnrealTrainMod.RAIL_PLACER.get())) {
+                minecraft.setScreen(new RailModelScreen(slot, stack, dimension, ModAttachments.chosenTurnoutType(player)));
+            }
         }
         if (event.getLevel().isClientSide && event.getEntity() == minecraft.player && minecraft.screen == null
                 && (event.getItemStack().is(UnrealTrainMod.VEHICLE_PLACER.get())
@@ -31,9 +41,11 @@ public final class ClientPayloadHandlers {
         }
     }
 
-    public static void railSelectionResult(TrackSyncEvent event) {
+    public static void trackSelectionResult(TrackSyncEvent event) {
         if (event.payload() instanceof RailModelSelectionResultPayload payload
                 && Minecraft.getInstance().screen instanceof RailModelScreen screen) screen.acceptResult(payload);
+        else if (event.payload() instanceof TurnoutSettingsResultPayload payload
+                && Minecraft.getInstance().screen instanceof TurnoutSettingsScreen screen) screen.acceptResult(payload);
     }
 
     public static void modelSelectionResult(ModelSelectionResultEvent event) {

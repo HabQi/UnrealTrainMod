@@ -8,7 +8,9 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.LoadedModel.Detail;
-import com.unrealtrainmod.client.model.LoadedModel.Reduction;
+import com.unrealtrainmod.client.model.VehicleLod;
+import com.unrealtrainmod.client.model.VehicleScriptLod;
+import java.util.function.Predicate;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
 import com.unrealtrainmod.entity.TrainEntity;
@@ -35,42 +37,106 @@ public final class TrainModelRenderer {
     /** Running or placed world vehicle: each source owns its part transform, then a script or the static geometry. */
     public static void render(LoadedModel model, VehiclePose vehiclePose, TrainEntity entity, float partialTick,
                               PoseStack pose, int light, Detail detail) {
-        if (detail == Detail.REDUCED) {
-            var reduction = model.requestReduction();
-            if (reduction == Reduction.READY && reducedReady(model)) {
-                submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
-                return;
+        submitWorld(WORLD, model, vehiclePose, entity, partialTick, pose, light, detail,
+                TrainModelRenderer::submitNativePart, instance -> !instance.model().resident());
+    }
+
+    public enum PartStatus { DRAWN, PENDING, FAILED }
+
+    @FunctionalInterface
+    public interface PartSubmission {
+        PartStatus submit(LoadedModel.Instance instance, Detail detail, VehicleLod.Result reduced, Runnable draw);
+    }
+
+    /** Reuses the entity's distance band while resolving readiness and fallback for each part. */
+    public static Detail submitWorld(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose, TrainEntity entity,
+                                     float partialTick, PoseStack pose, int light, Detail requested,
+                                     PartSubmission submitter, Predicate<LoadedModel.Instance> waitForReduced) {
+        var stats = queue.statistics();
+        long start = stats == null ? 0L : System.nanoTime();
+        int previousLights = queue.lights();
+        queue.lights(entity == null ? 0 : entity.lights());
+        Detail highest = null;
+        boolean forceFull = entity == null || forceFullDetail(entity);
+        try {
+            for (var instance : model.instances()) {
+                long poseStart = stats == null ? 0L : System.nanoTime();
+                pose.pushPose();
+                try {
+                    transformInstance(instance, vehiclePose, pose);
+                    if (stats != null) stats.addPose(System.nanoTime() - poseStart);
+                    var actual = submitWorldPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light,
+                            forceFull ? Detail.FULL : requested, forceFull, submitter, waitForReduced);
+                    if (actual != null && (highest == null || actual.ordinal() > highest.ordinal())) highest = actual;
+                } finally {
+                    pose.popPose();
+                }
             }
-            boolean uploadFailed = reduction == Reduction.READY
-                    && model.instances().stream().anyMatch(instance -> instance.lod().result().uploadFailed()
-                    || instance.scriptLod() != null && instance.scriptLod().pantographNativeFailed());
-            if ((!model.hasRenderScripts() || model.hasE353Pantograph()) && reduction != Reduction.UNAVAILABLE && !uploadFailed
-                    && !sourceResident(model)) return;
-            detail = Detail.RIGID;
+        } finally {
+            queue.lights(previousLights);
+            if (stats != null) {
+                if (highest != null && highest != Detail.FULL) stats.rigidVehicle(highest == Detail.REDUCED);
+                stats.addSubmission(System.nanoTime() - start);
+            }
         }
-        if (detail == Detail.RIGID) {
-            if (!model.hasRenderScripts()) {
-                if (ready(model)) submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.RIGID);
-                else if (model.reduction() == Reduction.READY && reducedReady(model))
-                    submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
-                return;
+        return highest;
+    }
+
+    private static Detail submitWorldPart(ModelDrawSink queue, LoadedModel model, LoadedModel.Instance instance,
+                                          VehiclePose vehiclePose, TrainEntity entity, float partialTick, PoseStack pose,
+                                          int light, Detail requested, boolean forceFull, PartSubmission submitter,
+                                          Predicate<LoadedModel.Instance> waitForReduced) {
+        var script = instance.scriptLod();
+        boolean rigid = !instance.hasRenderScript() || script != null && script.captured();
+        if (requested != Detail.FULL) {
+            if (script != null) rigid = script.request();
+            if (rigid && requested == Detail.REDUCED) {
+                var lod = instance.lod();
+                lod.requestReduction();
+                var reduced = lod.result();
+                var status = reduced == null ? PartStatus.PENDING : submitter.submit(instance, Detail.REDUCED, reduced,
+                        () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, reduced));
+                if (status == PartStatus.DRAWN) return Detail.REDUCED;
+                // On a cold cache, compact IR and E353 geometry before requesting their full source buffers.
+                if (status == PartStatus.PENDING && !lod.unavailable() && (script == null || script.usesE353Ranges())
+                        && waitForReduced.test(instance)) return null;
             }
-            if (model.requestScriptRigid() && scriptRigidNativeReady(model)) {
-                submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.RIGID);
-                return;
-            }
-            if (model.hasE353Pantograph() && !sourceResident(model) && !scriptRigidNativeFailed(model)) {
-                if (model.reduction() == Reduction.READY && reducedReady(model))
-                    submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
-                return;
-            }
+            if (rigid && submitter.submit(instance, Detail.RIGID, null,
+                    () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, null))
+                    == PartStatus.DRAWN) return Detail.RIGID;
         }
-        if (ready(model)) submitReady(WORLD, model, vehiclePose, entity, partialTick, pose, light);
-        else if (!forceFullDetail(entity) && model.reduction() == Reduction.READY
-                && model.instances().stream().allMatch(instance -> instance.lod().result().nativeResident())
-                && reducedReady(model)) {
-            submitRigid(WORLD, model, vehiclePose, entity, partialTick, pose, light, Detail.REDUCED);
+        if (VehicleScriptManager.ready(instance) && submitter.submit(instance, Detail.FULL, null,
+                () -> submitFullPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light)) == PartStatus.DRAWN)
+            return Detail.FULL;
+        if (!forceFull && rigid && requested != Detail.REDUCED) {
+            var reduced = instance.lod().result();
+            if (reduced != null && submitter.submit(instance, Detail.REDUCED, reduced,
+                    () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, reduced))
+                    == PartStatus.DRAWN) return Detail.REDUCED;
         }
+        return null;
+    }
+
+    private static PartStatus submitNativePart(LoadedModel.Instance instance, Detail detail, VehicleLod.Result reduced, Runnable draw) {
+        var geometry = instance.model();
+        var script = instance.scriptLod();
+        boolean ready;
+        boolean failed;
+        if (reduced != null) {
+            ready = reduced.nativeReady();
+            if (script != null) ready &= script.pantographNativeReady();
+            failed = reduced.uploadFailed() || script != null && script.pantographNativeFailed();
+        } else {
+            boolean sourceNeeded = detail == Detail.FULL || script == null || !script.usesE353Ranges();
+            ready = !sourceNeeded || (geometry.texturesReady() & geometry.nativeReady());
+            if (detail == Detail.RIGID && script != null) ready &= script.nativeReady();
+            failed = sourceNeeded && geometry.texturesFailed()
+                    || detail == Detail.RIGID && script != null && script.nativeFailed();
+        }
+        if (failed) return PartStatus.FAILED;
+        if (!ready) return PartStatus.PENDING;
+        draw.run();
+        return PartStatus.DRAWN;
     }
 
     public static boolean forceFullDetail(TrainEntity entity) {
@@ -95,7 +161,6 @@ public final class TrainModelRenderer {
         submitReady(queue, model, vehiclePose, entity, partialTick, pose, light);
     }
 
-    @SuppressWarnings("null") // A nonzero script timestamp requires a statistics collector.
     private static void submitReady(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
                                     TrainEntity entity, float partialTick, PoseStack pose, int light) {
         var stats = queue.statistics();
@@ -103,36 +168,13 @@ public final class TrainModelRenderer {
         int previousLights = queue.lights();
         queue.lights(entity == null ? 0 : entity.lights());
         try {
-            var irFrame = model.instances().stream().anyMatch(instance -> instance.definition().source().format() == ModelSource.Format.IR_OBJ)
-                    ? IrModelRenderer.sample(model, entity, vehiclePose, partialTick) : null;
             for (var instance : model.instances()) {
                 long poseStart = stats == null ? 0L : System.nanoTime();
                 pose.pushPose();
                 try {
                     transformInstance(instance, vehiclePose, pose);
                     if (stats != null) stats.addPose(System.nanoTime() - poseStart);
-                    if (instance.definition().source().format() == ModelSource.Format.IR_OBJ) {
-                        if (stats != null) stats.irSelection(instance.visibleParts(), false, queue.lights());
-                        queue.submitGeometry(instance.model(), instance.visibleParts(), pose, light);
-                        IrModelRenderer.submit(queue, instance, irFrame, pose, light);
-                        continue;
-                    }
-                    long scriptStart = stats != null && instance.definition().source().rendererPath() != null ? System.nanoTime() : 0L;
-                    boolean scripted;
-                    try {
-                        scripted = VehicleScriptManager.render(queue, entity, vehiclePose, instance, pose, light, partialTick);
-                    } finally {
-                        if (scriptStart != 0L) stats.addScript(System.nanoTime() - scriptStart);
-                    }
-                    if (!scripted) {
-                        // The caller already applied the instance offset, so submit source-local geometry directly.
-                        queue.submitGeometry(instance.model(), instance.visibleParts(), pose, light);
-                        VehicleActionRenderer.submit(queue, instance, entity, partialTick, pose, light, false);
-                    } else {
-                        // A working body script owns every body part, including any part named by a door action.
-                        VehicleActionRenderer.submit(queue, instance, entity, partialTick, pose, light, true);
-                    }
-                    submitRollsign(queue, instance, instance.model(), entity, pose, light);
+                    submitFullPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light);
                 } finally {
                     pose.popPose();
                 }
@@ -143,54 +185,49 @@ public final class TrainModelRenderer {
         }
     }
 
-    public static void submitRigid(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
-                                   TrainEntity entity, float partialTick, PoseStack pose, int light, Detail detail) {
+    @SuppressWarnings("null") // A nonzero script timestamp requires a statistics collector.
+    private static void submitFullPart(ModelDrawSink queue, LoadedModel model, LoadedModel.Instance instance,
+                                       VehiclePose vehiclePose, TrainEntity entity, float partialTick,
+                                       PoseStack pose, int light) {
         var stats = queue.statistics();
-        long start = stats == null ? 0L : System.nanoTime();
-        int previousLights = queue.lights();
-        queue.lights(entity.lights());
-        try {
-            IrModelRenderer.Frame irFrame = null;
-            for (var instance : model.instances()) {
-                long poseStart = stats == null ? 0L : System.nanoTime();
-                pose.pushPose();
-                try {
-                    transformInstance(instance, vehiclePose, pose);
-                    if (stats != null) stats.addPose(System.nanoTime() - poseStart);
-                    var reduced = detail == Detail.REDUCED ? instance.lod().result() : null;
-                    var geometry = instance.model();
-                    var scripted = instance.scriptLod();
-                    var rigidIrParts = instance.rigidIrParts();
-                    boolean hasDistantIrParts = !instance.distantIrParts().isEmpty();
-                    if (irFrame == null && (!rigidIrParts.isEmpty() || hasDistantIrParts)) {
-                        irFrame = IrModelRenderer.sampleDistant(model, entity, vehiclePose, partialTick);
-                    }
-                    if (reduced != null) {
-                        reduced.submit(queue, pose, light, irFrame);
-                        submitRollsign(queue, instance, reduced.originalGeometry(queue, geometry), entity, pose, light);
-                    } else {
-                        if (scripted != null) scripted.submit(queue, pose, light);
-                        else if (rigidIrParts.isEmpty()) queue.submitGeometry(geometry, instance.rigidParts(), pose, light);
-                        else IrModelRenderer.submitLod1(queue, instance, rigidIrParts, irFrame, pose.last(), light);
-                        submitRollsign(queue, instance, scripted == null ? geometry : scripted.rollsignGeometry(queue), entity, pose, light);
-                    }
-                    if (hasDistantIrParts) {
-                        IrModelRenderer.submitDistant(queue, instance, irFrame, pose, light, reduced);
-                    }
-                    if (scripted != null && scripted.hasPantograph()) {
-                        scripted.submitPantograph(queue, pose, light, entity.pantographStep(partialTick));
-                    }
-                } finally {
-                    pose.popPose();
-                }
-            }
-        } finally {
-            queue.lights(previousLights);
-            if (stats != null) {
-                stats.rigidVehicle(detail == Detail.REDUCED);
-                stats.addSubmission(System.nanoTime() - start);
-            }
+        if (instance.definition().source().format() == ModelSource.Format.IR_OBJ) {
+            var irFrame = IrModelRenderer.sample(model, entity, vehiclePose, partialTick);
+            if (stats != null) stats.irSelection(instance.visibleParts(), false, queue.lights());
+            queue.submitGeometry(instance.model(), instance.visibleParts(), pose, light);
+            IrModelRenderer.submit(queue, instance, irFrame, pose, light);
+            return;
         }
+        long scriptStart = stats != null && instance.hasRenderScript() ? System.nanoTime() : 0L;
+        boolean scripted;
+        try {
+            scripted = VehicleScriptManager.render(queue, entity, vehiclePose, instance, pose, light, partialTick);
+        } finally {
+            if (scriptStart != 0L) stats.addScript(System.nanoTime() - scriptStart);
+        }
+        if (!scripted) queue.submitGeometry(instance.model(), instance.visibleParts(), pose, light);
+        VehicleActionRenderer.submit(queue, instance, entity, partialTick, pose, light, scripted);
+        submitRollsign(queue, instance, instance.model(), entity, pose, light);
+    }
+
+    private static void submitRigidPart(ModelDrawSink queue, LoadedModel model, LoadedModel.Instance instance,
+                                        VehiclePose vehiclePose, TrainEntity entity, float partialTick, PoseStack pose,
+                                        int light, VehicleScriptLod script, VehicleLod.Result reduced) {
+        var geometry = instance.model();
+        var rigidIrParts = instance.rigidIrParts();
+        boolean hasDistantIrParts = !instance.distantIrParts().isEmpty();
+        var irFrame = !rigidIrParts.isEmpty() || hasDistantIrParts
+                ? IrModelRenderer.sampleDistant(model, entity, vehiclePose, partialTick) : null;
+        if (reduced != null) {
+            reduced.submit(queue, pose, light, irFrame);
+            submitRollsign(queue, instance, reduced.originalGeometry(queue, geometry), entity, pose, light);
+        } else {
+            if (script != null) script.submit(queue, pose, light);
+            else if (rigidIrParts.isEmpty()) queue.submitGeometry(geometry, instance.rigidParts(), pose, light);
+            else IrModelRenderer.submitLod1(queue, instance, rigidIrParts, irFrame, pose.last(), light);
+            submitRollsign(queue, instance, script == null ? geometry : script.rollsignGeometry(queue), entity, pose, light);
+        }
+        if (hasDistantIrParts) IrModelRenderer.submitDistant(queue, instance, irFrame, pose, light, reduced);
+        if (script != null && script.hasPantograph()) script.submitPantograph(queue, pose, light, entity.pantographStep(partialTick));
     }
 
     private static void submitRollsign(ModelDrawSink queue, LoadedModel.Instance instance, LoadedModel.Geometry geometry,
@@ -201,41 +238,6 @@ public final class TrainModelRenderer {
         var frame = rollsigns.get(index >= 0 && index < rollsigns.size() ? index : 0);
         queue.submitGeometry(geometry, frame.lit(), pose, light);
         queue.submitGeometry(geometry, frame.fullBright(), pose.last(), light, false, ROLLSIGN_FULL_BRIGHT);
-    }
-
-    private static boolean reducedReady(LoadedModel model) {
-        boolean ready = true;
-        for (var instance : model.instances()) {
-            ready &= instance.lod().result().nativeReady();
-            var script = instance.scriptLod();
-            if (script != null) ready &= script.pantographNativeReady();
-        }
-        return ready;
-    }
-
-    private static boolean scriptRigidNativeReady(LoadedModel model) {
-        boolean ready = true;
-        for (var instance : model.instances()) {
-            var script = instance.scriptLod();
-            if (script == null || !script.usesE353Ranges()) {
-                ready &= instance.model().texturesReady();
-                ready &= instance.model().nativeReady();
-            }
-            if (script != null) ready &= script.nativeReady();
-        }
-        return ready;
-    }
-
-    private static boolean sourceResident(LoadedModel model) {
-        return model.instances().stream().allMatch(instance -> instance.model().resident());
-    }
-
-    private static boolean scriptRigidNativeFailed(LoadedModel model) {
-        for (var instance : model.instances()) {
-            var script = instance.scriptLod();
-            if (script != null && script.nativeFailed()) return true;
-        }
-        return false;
     }
 
     public static boolean ready(LoadedModel model) {

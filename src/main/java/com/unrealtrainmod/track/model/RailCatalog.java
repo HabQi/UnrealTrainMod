@@ -24,21 +24,10 @@ public final class RailCatalog {
         byId = index;
     }
 
-    public record Selection(ResourceLocation modelId, TrackConstructionType variant) {
-        public TrackConstructionType constructionType() {
-            if (variant != null) {
-                var rail = find(modelId);
-                return rail != null && rail.source().format() == RailDefinition.Format.IR_OBJ
-                        && (variant == TrackConstructionType.DIAMOND_CROSSING || variant == TrackConstructionType.SINGLE_CROSSOVER)
-                        ? variant : null;
-            }
-            var nativeType = NativeTurnoutCatalog.constructionType(modelId);
-            return nativeType != null ? nativeType : find(modelId) != null ? TrackConstructionType.SIMPLE_TURNOUT : null;
-        }
-
-        public boolean forOrdinaryTrack() {
-            return variant == null && !NativeTurnoutCatalog.contains(modelId);
-        }
+    /** Package rails are materials for any topology; native models describe a specific structure. */
+    public static boolean supportsTurnout(ResourceLocation modelId, TrackConstructionType kind) {
+        var nativeType = NativeTurnoutCatalog.constructionType(modelId);
+        return nativeType == null ? find(modelId) != null : kind == null || nativeType == kind;
     }
 
     public static List<RailDefinition> all() { return models; }

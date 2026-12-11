@@ -69,7 +69,7 @@ std::vector<std::array<float, 9>> meshAttributes(const std::vector<Vertex>& vert
     return attributes;
 }
 
-std::vector<unsigned> simplifyVehicle(RemappedMesh mesh, float scaleU, float scaleV, float& error) {
+std::vector<unsigned> simplifyVehicle(RemappedMesh mesh, float scaleU, float scaleV, float errorLimit, float& error) {
     auto& vertices = mesh.vertices;
     auto& indices = mesh.indices;
     const auto& positions = mesh.positions;
@@ -89,6 +89,8 @@ std::vector<unsigned> simplifyVehicle(RemappedMesh mesh, float scaleU, float sca
             locks[position] = meshopt_SimplifyVertex_Protect;
     }
     std::vector<Normal> firstNormal(count);
+    constexpr float hardFoldCosine = .5f; // 60 degrees
+    constexpr float preferredFoldCosine = .70710678f; // 45 degrees
     std::unordered_map<std::uint64_t, EdgeUse> edges;
     edges.reserve(indices.size() / 2);
     for (size_t i = 0; i < indices.size(); i += 3) {
@@ -108,7 +110,8 @@ std::vector<unsigned> simplifyVehicle(RemappedMesh mesh, float scaleU, float sca
             if (first.dot(first) == 0) first = n;
             float agreement = first.dot(n);
             if (agreement < 0.999999f) planarLocks[position] = meshopt_SimplifyVertex_Lock;
-            if (agreement < 0.707107f) locks[position] |= meshopt_SimplifyVertex_Lock;
+            if (agreement <= hardFoldCosine) locks[position] |= meshopt_SimplifyVertex_Lock;
+            else if (agreement <= preferredFoldCosine) locks[position] |= meshopt_SimplifyVertex_Priority;
         }
     }
     for (const auto& [edge, use] : edges) {
@@ -120,7 +123,9 @@ std::vector<unsigned> simplifyVehicle(RemappedMesh mesh, float scaleU, float sca
         planarLocks[b] |= meshopt_SimplifyVertex_Lock;
     }
     for (unsigned i = 0; i < count; ++i) {
-        locks[i] = locks[positions[i]];
+        auto lock = locks[positions[i]];
+        if (lock & meshopt_SimplifyVertex_Lock) lock &= ~meshopt_SimplifyVertex_Priority;
+        locks[i] = lock;
         planarLocks[i] = planarLocks[positions[i]];
     }
 
@@ -141,7 +146,7 @@ std::vector<unsigned> simplifyVehicle(RemappedMesh mesh, float scaleU, float sca
     };
     reduce(planarLocks, 0, 0);
     if (indices.size() > target)
-        reduce(locks, .10f, meshopt_SimplifyPermissive | meshopt_SimplifyPreserveFolds);
+        reduce(locks, errorLimit, meshopt_SimplifyPermissive | meshopt_SimplifyPreserveFolds);
     for (auto& index : indices) index = mesh.reverse[index];
     return std::move(indices);
 }
@@ -170,7 +175,7 @@ void lockCurveSections(const std::vector<Vertex>& vertices, std::vector<unsigned
     }
 }
 
-std::vector<unsigned> simplifyRail(RemappedMesh mesh, double period, bool curved) {
+std::vector<unsigned> simplifyRail(RemappedMesh mesh, double period, bool curved, const std::vector<jbyte>& vertexLocks) {
     auto& [vertices, indices, reverse, positions] = mesh;
     // Placed turnout geometry already follows the curve. Its open edges include the chunk joins.
     const bool repeated = period > 0;
@@ -178,7 +183,8 @@ std::vector<unsigned> simplifyRail(RemappedMesh mesh, double period, bool curved
     for (size_t i = 0; i < vertices.size(); ++i) {
         const auto& vertex = vertices[i];
         unsigned position = positions[i];
-        if (repeated && std::abs(std::remainder(double(vertex.data[2]) - period / 2, period)) <= 1e-4)
+        if ((!vertexLocks.empty() && vertexLocks[reverse[i]]) ||
+                (repeated && std::abs(std::remainder(double(vertex.data[2]) - period / 2, period)) <= 1e-4))
             locks[position] |= meshopt_SimplifyVertex_Lock;
         if (vertex.color != vertices[position].color)
             locks[position] |= meshopt_SimplifyVertex_Protect;
@@ -233,10 +239,10 @@ jintArray simplifyMesh(JNIEnv* env, jfloatArray data, jintArray argb, jintArray 
 
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_unrealtrainmod_model_MeshOptimizer_simplifyVehicle(JNIEnv* env, jclass, jfloatArray data,
-        jintArray argb, jintArray triangles, jfloat scaleU, jfloat scaleV, jfloatArray measured) {
+        jintArray argb, jintArray triangles, jfloat scaleU, jfloat scaleV, jfloat errorLimit, jfloatArray measured) {
     return simplifyMesh(env, data, argb, triangles, [&](RemappedMesh mesh) {
         float error = 0;
-        auto result = simplifyVehicle(std::move(mesh), scaleU, scaleV, error);
+        auto result = simplifyVehicle(std::move(mesh), scaleU, scaleV, errorLimit, error);
         env->SetFloatArrayRegion(measured, 0, 1, &error);
         return result;
     });
@@ -244,8 +250,19 @@ Java_com_unrealtrainmod_model_MeshOptimizer_simplifyVehicle(JNIEnv* env, jclass,
 
 extern "C" JNIEXPORT jintArray JNICALL
 Java_com_unrealtrainmod_model_MeshOptimizer_simplifyRail(JNIEnv* env, jclass, jfloatArray data,
-        jintArray argb, jintArray triangles, jdouble period, jboolean curved) {
+        jintArray argb, jintArray triangles, jdouble period, jboolean curved, jbyteArray authoredLocks) {
     return simplifyMesh(env, data, argb, triangles, [&](RemappedMesh mesh) {
-        return simplifyRail(std::move(mesh), period, curved);
+        std::vector<jbyte> locks;
+        if (authoredLocks) {
+            auto count = env->GetArrayLength(authoredLocks);
+            if (count != env->GetArrayLength(argb)) {
+                if (auto type = env->FindClass("java/lang/IllegalArgumentException")) env->ThrowNew(type, "Expected one lock per rail vertex");
+                return std::vector<unsigned>{};
+            }
+            locks.resize(count);
+            env->GetByteArrayRegion(authoredLocks, 0, count, locks.data());
+            if (env->ExceptionCheck()) return std::vector<unsigned>{};
+        }
+        return simplifyRail(std::move(mesh), period, curved, locks);
     });
 }

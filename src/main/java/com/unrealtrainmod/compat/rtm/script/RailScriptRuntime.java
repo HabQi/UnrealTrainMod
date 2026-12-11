@@ -219,7 +219,7 @@ public final class RailScriptRuntime implements AutoCloseable {
                 preview, this::shouldRender);
         context.captureStatic(commands);
         return evaluateStatic(geometry, startPoint, context, preview,
-                () -> new RailStaticSnapshot(geometry, startPoint, scale, period, commands, preview));
+                () -> new RailStaticSnapshot(geometry, startPoint, scale, period, commands, preview, !preview));
     }
 
     private <T> T evaluateStatic(TrackGeometry geometry, BlockPos startPoint, RailScriptDrawContext context,

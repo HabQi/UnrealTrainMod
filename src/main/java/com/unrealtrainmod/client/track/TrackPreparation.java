@@ -102,7 +102,8 @@ final class TrackPreparation {
             var result = new ArrayList<OrdinaryMesh>(requests.size());
             for (var request : requests) {
                 try {
-                    var mesh = ordinary(geometry, gauge, model, snapshot, request.chunk(), request.reduced(), request.comparison());
+                    var mesh = trackMesh(geometry, gauge, model, snapshot, request.chunk(), true,
+                            request.reduced(), request.comparison());
                     if (request.comparison()) {
                         result.add(new OrdinaryMesh(request, null, null, mesh.rail().triangleCount()));
                     } else {
@@ -235,7 +236,10 @@ final class TrackPreparation {
                         }
                     } else for (long chunk : missing) {
                         var group = new ArrayList<Mesh>();
-                        for (var geometry : geometries) group.add(ordinary(geometry, data.gauge(), nativeFailed ? null : model, null, chunk, false, false));
+                        for (var geometry : geometries) {
+                            group.add(trackMesh(geometry, data.gauge(), nativeFailed ? null : model, null, chunk,
+                                    false, false, false));
+                        }
                         result.meshes.put(chunk, List.copyOf(group));
                     }
                     return result;
@@ -316,15 +320,21 @@ final class TrackPreparation {
                 batch.doubleSided(), batch.mesh())).toList();
     }
 
-    private static Mesh ordinary(TrackGeometry geometry, double gauge, ClientRailModelManager.Model model,
-                                 RailStaticSnapshot snapshot, long chunk, boolean reduced, boolean comparison) {
+    private static Mesh trackMesh(TrackGeometry geometry, double gauge, ClientRailModelManager.Model model,
+                                  RailStaticSnapshot snapshot, long chunk, boolean chordModules,
+                                  boolean reduced, boolean comparison) {
         int x = ChunkPos.getX(chunk), z = ChunkPos.getZ(chunk);
         var lod = reduced && model != null ? model.lod() : null;
         if (snapshot != null) return new Mesh(null, null, snapshot.build(x, z, lod));
         if (model != null) {
             var sources = railSources(model);
-            try { return new Mesh(null, null, RailTrackMeshBuilder.build(geometry, sources, x, z,
-                    model.scaleForGauge(gauge), model.period(), RailTrackMeshBuilder.Filter.ALL, lod)); }
+            double scale = model.scaleForGauge(gauge), period = model.period();
+            try {
+                var mesh = chordModules
+                        ? RailTrackMeshBuilder.buildChords(geometry, sources, x, z, scale, period, RailTrackMeshBuilder.Filter.ALL, lod)
+                        : RailTrackMeshBuilder.build(geometry, sources, x, z, scale, period, RailTrackMeshBuilder.Filter.ALL, lod);
+                return new Mesh(null, null, mesh);
+            }
             catch (IllegalArgumentException exception) {
                 if (reduced || comparison) throw exception;
                 org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn("Cannot prepare rail model; using native geometry", exception);

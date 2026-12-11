@@ -31,6 +31,7 @@ import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.common.util.BlockSnapshot;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
 
@@ -124,9 +125,10 @@ public final class TrackBlockManager {
 
     public record RouteFootprint(List<Map<BlockPos, Integer>> volumes, Map<Integer, TrackGraphException.Reason> failures) {}
 
-    /** Checks ordinary route spans independently so the preview can identify every failed span. */
-    public RouteFootprint checkRoute(List<TrackGeometry> spans) {
-        var checked = new ArrayList<Map<BlockPos, Integer>>(spans.size());
+    /** Checks the physical pieces in route order so failures can be traced back to their draft spans. */
+    public RouteFootprint checkRoute(List<TrackGeometry> pieces) {
+        if (pieces.isEmpty()) return new RouteFootprint(List.of(), Map.of());
+        var checked = new ArrayList<Map<BlockPos, Integer>>(pieces.size());
         var failures = new HashMap<Integer, TrackGraphException.Reason>();
         var cells = new HashSet<BlockPos>();
         var trains = new ArrayList<AABB>();
@@ -136,19 +138,22 @@ public final class TrackBlockManager {
                 trains.add(TrackReservationManager.area(train));
             }
         }
-        for (int i = 0; i < spans.size(); i++) {
+        for (int i = 0; i < pieces.size(); i++) {
+            if (cells.size() > TrackSavedData.MAX_VOLUME_BLOCKS) {
+                checked.add(Map.of());
+                failures.put(i, TrackGraphException.Reason.VOLUME_TOO_LARGE);
+                continue;
+            }
             Map<BlockPos, Integer> volume = Map.of();
             try {
-                if (spans.get(i) != null) {
-                    volume = TrackBlockVolume.create(spans.get(i));
-                    if (cells.size() <= TrackSavedData.MAX_VOLUME_BLOCKS) cells.addAll(volume.keySet());
-                    if (cells.size() > TrackSavedData.MAX_VOLUME_BLOCKS) {
-                        throw new TrackGraphException(TrackGraphException.Reason.VOLUME_TOO_LARGE);
-                    }
-                    validateVolume(volume);
-                    if (hasRouteVehicle(volume, trains)) {
-                        throw new TrackGraphException(TrackGraphException.Reason.VEHICLE_PRESENT);
-                    }
+                volume = TrackBlockVolume.create(pieces.get(i));
+                cells.addAll(volume.keySet());
+                if (cells.size() > TrackSavedData.MAX_VOLUME_BLOCKS) {
+                    throw new TrackGraphException(TrackGraphException.Reason.VOLUME_TOO_LARGE);
+                }
+                validateVolume(volume);
+                if (hasRouteVehicle(volume, trains)) {
+                    throw new TrackGraphException(TrackGraphException.Reason.VEHICLE_PRESENT);
                 }
             } catch (TrackGraphException exception) {
                 failures.put(i, exception.reason());
@@ -176,12 +181,62 @@ public final class TrackBlockManager {
     }
 
     public void commitRoute(TrackGraph.PreparedRoute route, RouteFootprint footprint) {
+        var batch = checkedBatch(route, footprint);
+        graph.commitRoute(route, () -> install(batch));
+    }
+
+    public void commitBlueprintRoute(TrackGraph.PreparedRoute route, RouteFootprint footprint) {
+        var batch = checkedBatch(route, footprint);
+        var before = new HashMap<BlockPos, BlockSnapshot>();
+        for (var volume : batch.values()) for (var pos : volume.keySet()) {
+            before.computeIfAbsent(pos, p -> BlockSnapshot.create(level.dimension(), level, p));
+        }
+        graph.commitRoute(route, () -> {
+            try {
+                install(batch);
+                for (var pos : before.keySet()) {
+                    var actual = level.getBlockState(pos);
+                    int height = owners.get(pos).values().stream().mapToInt(Integer::intValue).max().orElseThrow();
+                    if (!actual.is(UnrealTrainMod.TRACK_BLOCK.get()) || actual.getValue(TrackBlock.HEIGHT) != height) {
+                        throw new IllegalStateException("Track block changed during blueprint placement");
+                    }
+                }
+            } catch (RuntimeException exception) {
+                batch.forEach((id, volume) -> {
+                    volumes.remove(id);
+                    for (var pos : volume.keySet()) {
+                        var indexed = owners.get(pos);
+                        if (indexed == null) continue;
+                        indexed.remove(id);
+                        if (indexed.isEmpty()) owners.remove(pos);
+                    }
+                });
+                updatingWorld = true;
+                try {
+                    for (var snapshot : before.values()) {
+                        try {
+                            if (snapshot.getState() != snapshot.getCurrentState() && !snapshot.restore()) {
+                                throw new IllegalStateException("Could not restore blueprint track block at " + snapshot.getPos());
+                            }
+                        } catch (RuntimeException rollbackFailure) {
+                            exception.addSuppressed(rollbackFailure);
+                        }
+                    }
+                } finally {
+                    updatingWorld = false;
+                }
+                throw exception;
+            }
+        });
+    }
+
+    private static Map<UUID, Map<BlockPos, Integer>> checkedBatch(TrackGraph.PreparedRoute route, RouteFootprint footprint) {
         if (!footprint.failures().isEmpty()) throw new IllegalArgumentException("Unchecked route");
         var batch = new HashMap<UUID, Map<BlockPos, Integer>>();
         for (int i = 0; i < route.segments().size(); i++) {
             batch.put(route.segments().get(i).id(), footprint.volumes().get(i));
         }
-        graph.commitRoute(route, () -> install(batch));
+        return batch;
     }
 
     @SuppressWarnings("null") // Each prepared segment contributes cells to the batch bounds.

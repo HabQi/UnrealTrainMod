@@ -149,7 +149,7 @@ public final class TrainModelScreen extends BaseTrainScreen {
         statusError = true;
         status = Component.translatable(switch (payload.result()) {
             case INVALID_ITEM -> "gui.unrealtrainmod.models.invalid_item";
-            case UNKNOWN_MODEL -> "gui.unrealtrainmod.models.unknown_model";
+            case UNKNOWN_MODEL, WRONG_TURNOUT_TYPE -> "gui.unrealtrainmod.models.unknown_model";
             case NO_PERMISSION -> "gui.unrealtrainmod.models.no_permission";
             case SUCCESS -> throw new IllegalStateException("Success was handled above");
         });

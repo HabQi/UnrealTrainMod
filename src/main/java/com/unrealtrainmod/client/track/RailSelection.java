@@ -4,7 +4,6 @@
  */
 package com.unrealtrainmod.client.track;
 
-import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.track.model.RailDefinition;
@@ -14,28 +13,17 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 
 /** Package-rail metadata shared by the model selector. */
-public record RailSelection(ResourceLocation id, RailDefinition rail, TrackConstructionType variant) {
+public record RailSelection(ResourceLocation id, RailDefinition rail) {
     public static List<RailSelection> all() {
         var result = new ArrayList<RailSelection>();
-        for (var id : NativeTurnoutCatalog.all()) result.add(new RailSelection(id, null, null));
-        for (var rail : RailCatalog.all()) {
-            result.add(new RailSelection(rail.id(), rail, null));
-            if (rail.source().format() == RailDefinition.Format.IR_OBJ) {
-                result.add(new RailSelection(rail.id(), rail, TrackConstructionType.DIAMOND_CROSSING));
-                result.add(new RailSelection(rail.id(), rail, TrackConstructionType.SINGLE_CROSSOVER));
-            }
-        }
+        for (var id : NativeTurnoutCatalog.all()) result.add(new RailSelection(id, null));
+        for (var rail : RailCatalog.all()) result.add(new RailSelection(rail.id(), rail));
         return List.copyOf(result);
-    }
-
-    public boolean matches(RailCatalog.Selection selection) {
-        return id.equals(selection.modelId()) && variant == selection.variant();
     }
 
     public Component name() {
         if (rail == null) return Component.translatable(NativeTurnoutCatalog.nameKey(id));
-        return variant == null ? Component.literal(rail.railName())
-                : Component.translatable("gui.unrealtrainmod.rail_models.variant." + variant.getSerializedName(), rail.railName());
+        return Component.literal(rail.railName());
     }
     public String group() { return rail == null ? "unrealtrainmod:builtin" : rail.config().archive().toString(); }
     public Component groupName() { return rail == null ? Component.translatable("gui.unrealtrainmod.rail_models.builtin") : Component.literal(rail.packName()); }
@@ -51,7 +39,6 @@ public record RailSelection(ResourceLocation id, RailDefinition rail, TrackConst
             };
             return Component.translatable(prefix + scope).getString();
         }
-        String scope = variant == null ? "generic_scope" : "four_points_scope";
-        return rail.tags() + " · " + id + " · " + Component.translatable(prefix + scope).getString();
+        return rail.tags() + " · " + id + " · " + Component.translatable(prefix + "generic_scope").getString();
     }
 }

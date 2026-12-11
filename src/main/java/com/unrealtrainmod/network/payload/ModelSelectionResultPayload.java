@@ -12,7 +12,7 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
 public record ModelSelectionResultPayload(UUID requestId, Result result) implements CustomPacketPayload {
-    public enum Result { SUCCESS, INVALID_ITEM, UNKNOWN_MODEL, NO_PERMISSION }
+    public enum Result { SUCCESS, INVALID_ITEM, UNKNOWN_MODEL, NO_PERMISSION, WRONG_TURNOUT_TYPE }
 
     public static final Type<ModelSelectionResultPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "model_selection_result"));

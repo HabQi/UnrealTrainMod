@@ -139,7 +139,14 @@ public final class VehicleScriptRuntime implements AutoCloseable {
     List<VehicleScriptSnapshot.Draw> capture(String function, RtmVehicleView vehicleView) throws ScriptException, NoSuchMethodException {
         var context = new ScriptDrawContext(renderer.parts(), new PoseStack());
         try {
-            invoke(context, function, vehicleView, 0.0f, VehicleScriptSnapshot.AMBIENT_LIGHT, null);
+            if (singlePass) {
+                invoke(context, function, vehicleView, 0.0f, VehicleScriptSnapshot.AMBIENT_LIGHT, null);
+            } else {
+                for (var material : source.scriptModel().passes()) {
+                    vehicleView.setCaptureLightMode(Math.max(0, material.pass().lightMask()));
+                    invoke(context, function, vehicleView, 0.0f, VehicleScriptSnapshot.AMBIENT_LIGHT, material);
+                }
+            }
             return context.capture();
         } finally {
             context.restore();

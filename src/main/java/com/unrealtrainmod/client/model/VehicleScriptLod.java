@@ -40,13 +40,14 @@ public final class VehicleScriptLod {
                           List<List<Draw>> pantograph, VehicleLod.NativeFallback nativeRanges,
                           VehicleLod.NativeFallback pantographRanges, long bytes) {}
     private record BatchKey(ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided,
-                            int light, boolean directionalLighting) {}
+                            int light, boolean directionalLighting, PartSelection.Surface surface) {}
 
     private final ModelSource asset;
     private final LoadedModel.Source source;
     private final VehicleProfile profile;
     private final VehicleScriptSnapshot.Capture capture;
     private final String modelName;
+    private final VehiclePartRole role;
     private final Collection<List<PreparedModel.RollsignFrame>> rollsigns;
     private ModelPreparation.Ticket<Result> pending;
     private Result result;
@@ -54,19 +55,18 @@ public final class VehicleScriptLod {
     private VehicleLod reduction;
 
     VehicleScriptLod(ModelSource asset, LoadedModel.Source source, VehicleScriptSnapshot.Capture capture,
-                     String modelName, Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
+                     String modelName, VehiclePartRole role, Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
         this.asset = asset;
         this.source = source;
         this.profile = asset.scriptOptions().profile();
         this.capture = capture;
         this.modelName = modelName;
+        this.role = role;
         this.rollsigns = rollsigns;
     }
 
-    boolean appliesTo(VehiclePartRole role) {
-        return (role == VehiclePartRole.BODY) == (profile.captureRole() == VehiclePartRole.BODY);
-    }
-    boolean unavailable() { return unavailable; }
+    public boolean unavailable() { return unavailable; }
+    public boolean captured() { return result != null; }
     public boolean usesE353Ranges() { return profile.usesE353Ranges(); }
     public boolean hasPantograph() { return profile.hasPantograph(); }
 
@@ -75,15 +75,17 @@ public final class VehicleScriptLod {
             var groups = result.submissions().stream().map(submission -> {
                 var draw = submission.draw();
                 return new VehicleLod.Group(submission.baked() ? result.geometry() : source, draw.selection(),
-                        draw.pose(), draw.light(), draw.directionalLighting(), null);
+                        draw.pose(), draw.light(), draw.directionalLighting(), null, draw.lightMask());
             }).toList();
             String slot = profile.name() + ':' + asset.rendererPath().entry();
-            reduction = new VehicleLod(source, asset.model(), packageDigest, slot, groups, result.tiles(), rollsigns, List.of(), false);
+            if (profile == VehicleProfile.WHOLE_MODEL || profile == VehicleProfile.PER_MATERIAL) slot += ':' + role.name();
+            reduction = new VehicleLod(source, asset.model(), packageDigest, slot, groups, result.tiles(), rollsigns, List.of(),
+                    false, role == VehiclePartRole.BODY);
         }
         return reduction;
     }
 
-    boolean request() {
+    public boolean request() {
         if (result != null) return true;
         if (!unavailable && pending == null) {
             pending = ModelPreparation.geometry(this::prepare, Result::bytes, ignored -> {});
@@ -138,15 +140,23 @@ public final class VehicleScriptLod {
     }
 
     public void submit(ModelDrawSink queue, PoseStack pose, int ambientLight) {
-        for (var submission : result.submissions()) {
-            var draw = submission.draw();
-            int light = draw.light() == VehicleScriptSnapshot.AMBIENT_LIGHT ? ambientLight : draw.light();
-            var geometry = submission.baked() ? result.geometry() : source;
-            var current = worldPose(pose, draw);
-            if (!submission.baked() && result.nativeRanges() != null) {
-                result.nativeRanges().submit(queue, source, draw.selection(), current, light,
-                        draw.directionalLighting(), SurfaceLighting.NONE);
-            } else queue.submitGeometry(geometry, draw.selection(), current, light, draw.directionalLighting());
+        int lights = queue.lights();
+        try {
+            for (var submission : result.submissions()) {
+                var draw = submission.draw();
+                int mask = draw.lightMask();
+                if (!VehicleScriptSnapshot.lightPassEnabled(mask, lights)) continue;
+                queue.lights(mask < 0 ? lights : mask);
+                int light = draw.light() == VehicleScriptSnapshot.AMBIENT_LIGHT ? ambientLight : draw.light();
+                var geometry = submission.baked() ? result.geometry() : source;
+                var current = worldPose(pose, draw);
+                if (!submission.baked() && result.nativeRanges() != null) {
+                    result.nativeRanges().submit(queue, source, draw.selection(), current, light,
+                            draw.directionalLighting(), SurfaceLighting.NONE);
+                } else queue.submitGeometry(geometry, draw.selection(), current, light, draw.directionalLighting());
+            }
+        } finally {
+            queue.lights(lights);
         }
     }
 
@@ -175,7 +185,7 @@ public final class VehicleScriptLod {
     private Result prepare() {
         VehicleScriptSnapshot.Captured captured;
         try {
-            captured = capture.capture(asset, source, modelName);
+            captured = capture.capture(asset, source, modelName, role);
         } catch (IOException | LinkageError exception) {
             throw new IllegalStateException("Cannot capture " + asset.rendererPath(), exception);
         }
@@ -192,16 +202,19 @@ public final class VehicleScriptLod {
             for (var batch : batches) triangles += batch.indexCount() / 3;
             if ((draw.pose().pose().properties() & Matrix4fc.PROPERTY_IDENTITY) != 0) {
                 flush(run, submissions, baked, tiles);
-                submissions.add(new Submission(new Draw(draw.selection(), null, draw.light(), draw.directionalLighting()), false));
+                submissions.add(new Submission(new Draw(draw.selection(), null, draw.light(), draw.directionalLighting(),
+                        draw.lightMask()), false));
                 continue;
             }
             for (var batch : batches) {
                 if (batch.category() == RenderCategory.CUTOUT && !batch.isLightLayer()) {
-                    var key = new BatchKey(batch.texture(), batch.mode(), batch.doubleSided(), draw.light(), draw.directionalLighting());
+                    var key = new BatchKey(batch.texture(), batch.mode(), batch.doubleSided(), draw.light(),
+                            draw.directionalLighting(), draw.selection().surface());
                     run.computeIfAbsent(key, ignored -> new BatchBuilder()).append(batch, draw.pose(), source.tiles().get(batch.mesh()));
                 } else {
                     flush(run, submissions, baked, tiles);
-                    submissions.add(new Submission(new Draw(selection(batch), draw.pose(), draw.light(), draw.directionalLighting()), false));
+                    submissions.add(new Submission(new Draw(selection(batch, draw.selection().surface()), draw.pose(),
+                            draw.light(), draw.directionalLighting(), draw.lightMask()), false));
                 }
             }
         }
@@ -239,12 +252,14 @@ public final class VehicleScriptLod {
             var batch = new RenderBatch(builder.build(), key.texture(), RenderCategory.CUTOUT, key.mode(), key.doubleSided());
             baked.add(batch);
             tiles.put(batch.mesh(), List.copyOf(builder.tiles));
-            submissions.add(new Submission(new Draw(selection(batch), null, key.light(), key.directionalLighting()), true));
+            submissions.add(new Submission(new Draw(selection(batch, key.surface()), null, key.light(), key.directionalLighting()), true));
         });
         run.clear();
     }
 
-    private static PartSelection selection(RenderBatch batch) { return new PartSelection(List.of(), List.of(batch)); }
+    private static PartSelection selection(RenderBatch batch, PartSelection.Surface surface) {
+        return new PartSelection(List.of(), List.of(batch), surface);
+    }
 
     private static final class BatchBuilder {
         private final FloatArrayList vertices = new FloatArrayList();

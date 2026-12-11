@@ -65,10 +65,23 @@ public final class BezierTrackGeometry implements TrackGeometry {
 
     /** Exact cubic definition of an arc-distance interval, suitable for storage and graph segments. */
     public BezierTrackGeometry subCurve(double start, double end) {
+        validateInterval(start, end);
+        if (start == 0 && end == length) return this;
+        return section(start, end, new LinearGrade(grade.heightAt(start / length), grade.heightAt(end / length)));
+    }
+
+    BezierTrackGeometry flatSection(double start, double end) {
+        validateInterval(start, end);
+        return section(start, end, new LinearGrade(0, 0));
+    }
+
+    private void validateInterval(double start, double end) {
         if (!Double.isFinite(start) || !Double.isFinite(end) || start < 0 || end > length || end <= start) {
             throw new IllegalArgumentException("Invalid Bezier interval");
         }
-        if (start == 0 && end == length) return this;
+    }
+
+    private BezierTrackGeometry section(double start, double end, LinearGrade sectionGrade) {
         double from = arcLengths.parameterAt(arcLengths.length() * (start / length));
         double to = arcLengths.parameterAt(arcLengths.length() * (end / length));
         var a = pointAt(from); var b = pointAt(to);
@@ -78,7 +91,7 @@ public final class BezierTrackGeometry implements TrackGeometry {
                         a.z() + span * derivative(dz0, dz1, dz2, from)),
                 new TrackPoint(b.x() - span * derivative(dx0, dx1, dx2, to),
                         b.z() - span * derivative(dz0, dz1, dz2, to)), b,
-                new LinearGrade(grade.heightAt(start / length), grade.heightAt(end / length)), gauge);
+                sectionGrade, gauge);
     }
 
     double distanceAtParameter(double parameter) {

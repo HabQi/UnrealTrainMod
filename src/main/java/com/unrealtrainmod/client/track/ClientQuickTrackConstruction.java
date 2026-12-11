@@ -6,23 +6,41 @@ package com.unrealtrainmod.client.track;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.client.blueprint.BlueprintClient;
 import com.unrealtrainmod.client.gui.screen.RailModelScreen;
+import com.unrealtrainmod.item.BlueprintPlacerItem;
 import com.unrealtrainmod.item.QuickTrackBuilderItem;
 import com.unrealtrainmod.network.TrackSyncEvent;
 import com.unrealtrainmod.network.payload.ConfirmQuickTrackPayload;
 import com.unrealtrainmod.network.payload.EditQuickTrackPayload;
 import com.unrealtrainmod.network.payload.EditQuickTrackPayload.Action;
+import com.unrealtrainmod.network.payload.EditQuickTrackPayload.HandleEdit;
 import com.unrealtrainmod.network.payload.QuickTrackDraftPayload;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
-import java.util.List;
+import com.unrealtrainmod.track.TrackCurveParameters;
+import com.unrealtrainmod.track.TrackVerticalCurveParameters;
+import com.unrealtrainmod.track.construction.QuickTrackGeometry;
+import com.unrealtrainmod.track.construction.QuickTrackGeometry.Controls;
+import com.unrealtrainmod.track.construction.QuickTrackGeometry.Side;
+import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.Locale;
+import java.util.Objects;
+import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.client.player.LocalPlayer;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemContainerContents;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.InputEvent;
@@ -47,7 +65,10 @@ public final class ClientQuickTrackConstruction {
 
     private ClientLevel world;
     private QuickTrackDraftPayload draft;
-    private List<QuickTrackConstructionRenderer.PreviewSpan> preview = List.of();
+    private ItemStack blueprintTool;
+    private ItemContainerContents blueprintContents;
+    private QuickTrackConstructionRenderer.Preview preview = QuickTrackConstructionRenderer.Preview.EMPTY;
+    private HandleDrag drag;
     private boolean useHeld;
 
     private ClientQuickTrackConstruction() {}
@@ -66,7 +87,7 @@ public final class ClientQuickTrackConstruction {
         if (player == null || !player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get())) return;
         event.setCanceled(true);
         event.setSwingHand(false);
-        if (useHeld) return;
+        if (useHeld || drag != null) return;
         useHeld = event.getKeyMapping().isDown();
         if (Screen.hasControlDown()) {
             if (draft == null || draft.anchors().isEmpty()) show(Feedback.QUICK_SELECT_ANCHOR);
@@ -75,6 +96,104 @@ public final class ClientQuickTrackConstruction {
             var result = minecraft.gameMode.useItem(player, InteractionHand.MAIN_HAND);
             event.setSwingHand(result.shouldSwing());
         }
+    }
+
+    public void onHandleMouse(InputEvent.MouseButton.Pre event) {
+        if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT) return;
+        var minecraft = Minecraft.getInstance();
+        boolean shifted = (event.getModifiers() & GLFW.GLFW_MOD_SHIFT) != 0;
+        if (event.getAction() == GLFW.GLFW_RELEASE && drag != null && !drag.submitted) {
+            event.setCanceled(true);
+            if (shifted || !canDrag(minecraft)) drag = null;
+            else finishDrag(minecraft.player);
+            return;
+        }
+        if (event.getAction() != GLFW.GLFW_PRESS || shifted || !canDrag(minecraft) || draft.selected() == null) return;
+        if (drag != null || beginDrag(minecraft.player)) event.setCanceled(true);
+    }
+
+    private boolean canDrag(Minecraft minecraft) {
+        return isActive() && minecraft.screen == null && minecraft.getOverlay() == null && minecraft.isWindowActive()
+                && minecraft.mouseHandler.isMouseGrabbed()
+                && !minecraft.player.isSpectator() && minecraft.player.hasPermissions(2);
+    }
+
+    private boolean beginDrag(LocalPlayer player) {
+        for (int i = 0; i < draft.anchors().size(); i++) {
+            var anchor = draft.anchors().get(i);
+            if (!anchor.id().equals(draft.selected())) continue;
+            var controls = anchor.controls();
+            if (controls == null) return false;
+            var position = anchor.endpoint().position();
+            var cursor = planeHit(player, position.y() + QuickTrackGeometry.HANDLE_HEIGHT);
+            if (cursor == null) return false;
+            var eye = player.getEyePosition();
+            var end = eye.add(player.getLookAngle().normalize().scale(QuickTrackGeometry.HANDLE_REACH));
+            var obstruction = world.clip(new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player));
+            double nearest = eye.distanceToSqr(obstruction.getType() == HitResult.Type.MISS ? end : obstruction.getLocation());
+            Side side = null;
+            TrackVector point = null;
+            for (var candidate : QuickTrackConstructionRenderer.HANDLE_SIDES) {
+                if (controls.length(candidate) == 0) continue;
+                var handle = controls.displayPoint(position, candidate);
+                var hit = QuickTrackConstructionRenderer.handleBox(handle).clip(eye, end);
+                if (hit.isEmpty()) continue;
+                double distance = eye.distanceToSqr(hit.get());
+                if (distance <= nearest) {
+                    nearest = distance;
+                    side = candidate;
+                    point = handle;
+                }
+            }
+            if (side == null) return false;
+            drag = new HandleDrag(i, side, position, controls, new Vec3(point.x() - cursor.x, 0, point.z() - cursor.z), preview);
+            return true;
+        }
+        return false;
+    }
+
+    private void updateDrag(LocalPlayer player) {
+        var position = drag.position;
+        var cursor = planeHit(player, position.y() + QuickTrackGeometry.HANDLE_HEIGHT);
+        if (cursor == null) return;
+        double x = (cursor.x + drag.offset.x - position.x()) * drag.side.sign();
+        double z = (cursor.z + drag.offset.z - position.z()) * drag.side.sign();
+        double angle = drag.controls.yaw(), length = Math.hypot(x, z);
+        if (drag.controls.locked()) {
+            var direction = drag.controls.direction();
+            length = x * direction.x() + z * direction.z();
+        } else if (length > 1e-6) {
+            angle = TrackVerticalCurveParameters.yaw(new TrackVector(x, 0, z));
+        }
+        length = Math.clamp(length, TrackCurveParameters.MIN_LENGTH, TrackCurveParameters.MAX_LENGTH);
+        if (Math.abs(length - drag.controls.length(drag.side)) < .001
+                && Math.abs(Mth.wrapDegrees(angle - drag.controls.yaw())) < .05) return;
+        var next = drag.controls.edit(drag.side, angle, length);
+        var endpoint = next.displayPoint(position, drag.side);
+        if (player.getEyePosition().distanceToSqr(endpoint.x(), endpoint.y(), endpoint.z())
+                > QuickTrackGeometry.HANDLE_REACH * QuickTrackGeometry.HANDLE_REACH) return;
+        drag.controls = next;
+        drag.preview = QuickTrackConstructionRenderer.prepareDrag(draft, preview, drag.index, next);
+    }
+
+    private void finishDrag(LocalPlayer player) {
+        updateDrag(player);
+        if (drag.controls.equals(draft.anchors().get(drag.index).controls())) {
+            drag = null;
+            return;
+        }
+        var edit = new HandleEdit(drag.side, drag.controls.yaw(), drag.controls.length(drag.side));
+        drag.submitted = true;
+        PacketDistributor.sendToServer(new EditQuickTrackPayload(draft.dimension(), draft.revision(), Action.HANDLE,
+                draft.selected(), 0, 0, edit));
+    }
+
+    private static Vec3 planeHit(LocalPlayer player, double y) {
+        var eye = player.getEyePosition();
+        var direction = player.getLookAngle().normalize();
+        if (Math.abs(direction.y) < 1e-6) return null;
+        double distance = (y - eye.y) / direction.y;
+        return distance > 0 && distance <= QuickTrackGeometry.HANDLE_REACH ? eye.add(direction.scale(distance)) : null;
     }
 
     public void onMouseRelease(InputEvent.MouseButton.Post event) {
@@ -93,12 +212,25 @@ public final class ClientQuickTrackConstruction {
         var player = minecraft.player;
         if (!minecraft.options.keyUse.isDown()) useHeld = false;
         if (minecraft.level != world || player == null || !player.isAlive()) clear();
+        if (player != null && draft != null && !matchesMode(player.getMainHandItem())) clear();
         boolean model = consume(MODEL), confirm = consume(CONFIRM), delete = consume(DELETE), undo = consume(UNDO);
+        if (drag != null) {
+            if (!canDrag(minecraft)) drag = null;
+            else {
+                if (!drag.submitted) updateDrag(player);
+                return;
+            }
+        }
         if (minecraft.level == null || minecraft.screen != null || player == null || !player.isAlive()
                 || player.isSpectator() || !player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get())) return;
         if (model && player.hasPermissions(2)) {
-            minecraft.setScreen(new RailModelScreen(player.getInventory().selected, player.getMainHandItem(),
-                    minecraft.level.dimension()));
+            var stack = player.getMainHandItem();
+            var loaded = BlueprintPlacerItem.blueprint(stack);
+            if (loaded.isEmpty()) {
+                minecraft.setScreen(new RailModelScreen(player.getInventory().selected, stack, minecraft.level.dimension(), null));
+            } else {
+                BlueprintClient.openQuickOptions(stack, loaded, draft == null ? null : draft.blueprint());
+            }
         } else if (undo) {
             if (draft == null) show(Feedback.QUICK_UNDO_EMPTY);
             else sendEdit(Action.UNDO, 0, 0);
@@ -107,7 +239,9 @@ public final class ClientQuickTrackConstruction {
             else sendEdit(Action.DELETE, 0, 0);
         } else if (confirm) {
             if (draft == null || draft.anchors().size() < 2) show(Feedback.QUICK_NEED_ANCHORS);
-            else PacketDistributor.sendToServer(new ConfirmQuickTrackPayload(draft.dimension(), draft.revision()));
+            else if (!BlueprintClient.quickReady(draft)) {
+                player.displayClientMessage(BlueprintClient.feedback("preview_incomplete").withStyle(ChatFormatting.RED), true);
+            } else PacketDistributor.sendToServer(new ConfirmQuickTrackPayload(draft.dimension(), draft.revision()));
         }
     }
 
@@ -119,7 +253,7 @@ public final class ClientQuickTrackConstruction {
 
     private void sendEdit(Action action, float pitch, float yaw) {
         PacketDistributor.sendToServer(new EditQuickTrackPayload(draft.dimension(), draft.revision(),
-                action, draft.selected(), pitch, yaw));
+                action, draft.selected(), pitch, yaw, null));
     }
 
     public void onSync(TrackSyncEvent event) {
@@ -131,14 +265,27 @@ public final class ClientQuickTrackConstruction {
         if (payload.revision().equals(QuickTrackDraftPayload.EMPTY_REVISION)) {
             clear();
         } else {
+            var held = player.getMainHandItem();
+            if (payload.blueprint() != null) {
+                if (!held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) || BlueprintPlacerItem.blueprint(held).isEmpty()) return;
+                blueprintTool = held;
+                blueprintContents = held.get(DataComponents.CONTAINER);
+            } else if (held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) && !BlueprintPlacerItem.blueprint(held).isEmpty()) return;
+            if (drag != null && (drag.submitted || !draft.revision().equals(payload.revision())
+                    || !Objects.equals(draft.selected(), payload.selected()))) drag = null;
             if (draft == null || world != minecraft.level || !draft.revision().equals(payload.revision())) {
                 preview = QuickTrackConstructionRenderer.prepare(payload);
             }
             world = minecraft.level;
             draft = payload;
+            BlueprintClient.quickDraft(payload);
         }
         if (payload.feedback() == Feedback.CLEARED) return;
         var feedback = payload.feedback();
+        if (feedback == Feedback.QUICK_BLUEPRINT_FAILED && payload.blueprint() != null) {
+            player.displayClientMessage(BlueprintClient.feedback(payload.blueprint().issue()).withStyle(ChatFormatting.RED), true);
+            return;
+        }
         if (feedback == Feedback.QUICK_SPAN_FAILED) {
             for (int i = 0; i < payload.spans().size(); i++) {
                 var status = payload.spans().get(i).status();
@@ -171,19 +318,54 @@ public final class ClientQuickTrackConstruction {
         var minecraft = Minecraft.getInstance();
         var player = minecraft.player;
         return world == minecraft.level && draft != null && !draft.anchors().isEmpty() && player != null && player.isAlive()
-                && player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get());
+                && player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) && matchesMode(player.getMainHandItem());
+    }
+
+    private boolean matchesMode(ItemStack held) {
+        if (draft.blueprint() != null) return held == blueprintTool && held.get(DataComponents.CONTAINER) == blueprintContents;
+        return !held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) || held.get(DataComponents.CONTAINER) == null;
+    }
+
+    public boolean showsBlueprint(UUID revision) {
+        return isActive() && drag == null && draft.blueprint() != null && draft.revision().equals(revision);
     }
 
     QuickTrackDraftPayload draft() { return draft; }
-    List<QuickTrackConstructionRenderer.PreviewSpan> preview() { return preview; }
+    QuickTrackConstructionRenderer.Preview preview() { return drag == null ? preview : drag.preview; }
+    Controls draggingControls() { return drag == null ? null : drag.controls; }
+    Side draggedSide() { return drag == null ? null : drag.side; }
 
     public void onLevelUnload(LevelEvent.Unload event) { if (event.getLevel() == world) clear(); }
     public void onLogout(ClientPlayerNetworkEvent.LoggingOut event) { clear(); }
     public void onClone(ClientPlayerNetworkEvent.Clone event) { clear(); }
 
     public void clear() {
+        if (draft != null && draft.blueprint() != null) BlueprintClient.quickDraft(null);
         world = null;
         draft = null;
-        preview = List.of();
+        blueprintTool = null;
+        blueprintContents = null;
+        preview = QuickTrackConstructionRenderer.Preview.EMPTY;
+        drag = null;
+    }
+
+    private static final class HandleDrag {
+        final int index;
+        final Side side;
+        final TrackVector position;
+        final Vec3 offset;
+        Controls controls;
+        QuickTrackConstructionRenderer.Preview preview;
+        boolean submitted;
+
+        HandleDrag(int index, Side side, TrackVector position, Controls controls, Vec3 offset,
+                   QuickTrackConstructionRenderer.Preview preview) {
+            this.index = index;
+            this.side = side;
+            this.position = position;
+            this.controls = controls;
+            this.offset = offset;
+            this.preview = preview;
+        }
     }
 }

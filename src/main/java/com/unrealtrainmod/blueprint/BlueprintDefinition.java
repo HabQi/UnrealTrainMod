@@ -15,12 +15,14 @@ import net.minecraft.world.phys.Vec3;
 
 /** Item-owned recipe. Node UUIDs are local to a section, never world entity identities. */
 public record BlueprintDefinition(String name, boolean alternating, List<Reference> tracks, Section a, Section b) {
-    public static final int VERSION = 1, MAX_TRACKS = 16, MAX_NODES = 256, MAX_EDGES = 512;
+    public static final int VERSION = 2, MAX_TRACKS = 16, MAX_NODES = 256, MAX_EDGES = 512;
     public static final Codec<BlueprintDefinition> CODEC = CompoundTag.CODEC.comapFlatMap(tag -> {
         try { return com.mojang.serialization.DataResult.success(load(tag)); }
         catch (RuntimeException e) { return com.mojang.serialization.DataResult.error(() -> "Invalid blueprint: " + e.getMessage()); }
     }, BlueprintDefinition::save);
-    public record Reference(String name, double x, double y, double gauge) {}
+    public record Reference(String name, double x, double y, double gauge, ResourceLocation railModel) {
+        public Reference(String name, double x, double y, double gauge) { this(name, x, y, gauge, null); }
+    }
     public record Node(UUID id, ResourceLocation model, int track, Vec3 position, Direction face, Vec3 angles) {
         public ConnectorData at(Vec3 origin, double yaw) {
             // World yaw composes before the authored installation transform.
@@ -80,15 +82,22 @@ public record BlueprintDefinition(String name, boolean alternating, List<Referen
     public CompoundTag save() {
         var tag = new CompoundTag(); tag.putInt("Version", VERSION); tag.putString("Name", name); tag.putBoolean("Alternating", alternating);
         var refs = new ListTag();
-        for (var r : tracks) { var t = new CompoundTag(); t.putString("Name", r.name); t.putDouble("X", r.x); t.putDouble("Y", r.y); t.putDouble("Gauge", r.gauge); refs.add(t); }
+        for (var r : tracks) {
+            var t = new CompoundTag();
+            t.putString("Name", r.name); t.putDouble("X", r.x); t.putDouble("Y", r.y); t.putDouble("Gauge", r.gauge);
+            if (r.railModel != null) t.putString("RailModel", r.railModel.toString());
+            refs.add(t);
+        }
         tag.put("Tracks", refs); tag.put("A", save(a)); tag.put("B", save(b)); return tag;
     }
     public static BlueprintDefinition load(CompoundTag tag) {
-        if (tag.getInt("Version") != VERSION) throw new IllegalArgumentException("version");
+        int version = tag.getInt("Version");
+        if (version != 1 && version != VERSION) throw new IllegalArgumentException("version");
         var refs = tag.getList("Tracks", 10);
         if (refs.size() > MAX_TRACKS) throw new IllegalArgumentException("limit");
         var tracks = refs.stream().map(t -> { var r = (CompoundTag)t;
-            return new Reference(r.getString("Name"), r.getDouble("X"), r.getDouble("Y"), r.getDouble("Gauge")); }).toList();
+            var railModel = r.contains("RailModel") ? ResourceLocation.parse(r.getString("RailModel")) : null;
+            return new Reference(r.getString("Name"), r.getDouble("X"), r.getDouble("Y"), r.getDouble("Gauge"), railModel); }).toList();
         var result = new BlueprintDefinition(tag.getString("Name"), tag.getBoolean("Alternating"), tracks,
                 loadSection(tag.getCompound("A")), loadSection(tag.getCompound("B")));
         result.validate(false); return result;

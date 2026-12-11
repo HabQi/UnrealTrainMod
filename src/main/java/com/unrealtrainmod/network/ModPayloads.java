@@ -25,6 +25,8 @@ import com.unrealtrainmod.network.payload.TrackAssemblyStatePayload;
 import com.unrealtrainmod.network.payload.TrackAssemblyRemovePayload;
 import com.unrealtrainmod.network.payload.TrainDebugPayload;
 import com.unrealtrainmod.network.payload.TurnoutConstructionPayload;
+import com.unrealtrainmod.network.payload.TurnoutSettingsPayload;
+import com.unrealtrainmod.network.payload.TurnoutSettingsResultPayload;
 import com.unrealtrainmod.network.payload.TrainMapSessionPayload;
 import com.unrealtrainmod.network.payload.TrainMapUpdatePayload;
 import com.unrealtrainmod.train.map.TrainMapService;
@@ -47,7 +49,7 @@ public final class ModPayloads {
     private ModPayloads() {}
 
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("55");
+        var registrar = event.registrar("59");
         com.unrealtrainmod.wiring.WiringPayloads.register(registrar);
         com.unrealtrainmod.blueprint.BlueprintPayloads.register(registrar);
         registrar.playToServer(TrainControlInputPayload.TYPE, TrainControlInputPayload.STREAM_CODEC,
@@ -80,6 +82,10 @@ public final class ModPayloads {
                         com.unrealtrainmod.track.construction.TurnoutConstructionManager.confirm(player, payload);
                 });
         registrar.playToClient(TurnoutConstructionPayload.TYPE, TurnoutConstructionPayload.STREAM_CODEC,
+                (payload, context) -> NeoForge.EVENT_BUS.post(new TrackSyncEvent(payload)));
+        registrar.playToServer(TurnoutSettingsPayload.TYPE, TurnoutSettingsPayload.STREAM_CODEC,
+                ServerPayloadHandlers::changeTurnoutSettings);
+        registrar.playToClient(TurnoutSettingsResultPayload.TYPE, TurnoutSettingsResultPayload.STREAM_CODEC,
                 (payload, context) -> NeoForge.EVENT_BUS.post(new TrackSyncEvent(payload)));
         registrar.playToClient(TrackAssemblyPayload.TYPE, TrackAssemblyPayload.STREAM_CODEC,
                 (payload, context) -> NeoForge.EVENT_BUS.post(new TrackSyncEvent(payload)));

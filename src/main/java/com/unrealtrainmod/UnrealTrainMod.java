@@ -33,6 +33,7 @@ import com.unrealtrainmod.track.construction.QuickTrackConstructionManager;
 import com.unrealtrainmod.track.block.TrackBlock;
 import com.unrealtrainmod.track.block.TrackBlockManager;
 import com.unrealtrainmod.registry.ModDataComponents;
+import com.unrealtrainmod.registry.ModAttachments;
 import com.unrealtrainmod.network.ModPayloads;
 import com.unrealtrainmod.network.TrackSyncManager;
 import net.minecraft.core.registries.Registries;
@@ -148,6 +149,7 @@ public class UnrealTrainMod {
         ITEMS.register(modEventBus);
         ENTITY_TYPES.register(modEventBus);
         ModDataComponents.TYPES.register(modEventBus);
+        ModAttachments.TYPES.register(modEventBus);
         modEventBus.addListener(ModPayloads::register);
         CREATIVE_MODE_TABS.register(modEventBus);
 

@@ -215,7 +215,6 @@ public final class ModelPreparer {
         boolean ir = source.format() == ModelSource.Format.IR_OBJ;
         boolean scripted = source.rendererPath() != null;
         var alignment = new VehicleVoxelLod.Alignment();
-        boolean littleTilesMaterial = false;
         for (var part : mesh.parts()) {
             int index = parts.size();
             var batches = new ArrayList<RenderBatch>();
@@ -223,7 +222,6 @@ public final class ModelPreparer {
             for (var batch : part.batches()) {
                 var material = batch.material();
                 int materialId = scripted ? batch.materialIndex() : -1;
-                if (ir && !littleTilesMaterial) littleTilesMaterial = material.name().startsWith("littletiles_");
                 var modes = source.materialRenderModes();
                 var mode = modes.getOrDefault(material.name(), modes.get("default"));
                 var summary = summaries.computeIfAbsent(material.name(), name -> new MaterialSummary(mode,
@@ -355,12 +353,11 @@ public final class ModelPreparer {
                 summary.alphaBlend, summary.reducedAlpha, summary.counts[0], summary.counts[1], summary.counts[2], summary.skipped));
         LOGGER.info("Prepared {} {}: {} parts, {} triangles; CUTOUT={}, BLEND={}, MIXED={}",
                 source.format(), source.model(), mesh.parts().size(), mesh.triangleCount(), counts[0], counts[1], counts[2]);
-        boolean axial = alignment.meetsThreshold();
-        boolean voxelLod = axial || littleTilesMaterial;
+        boolean voxelLod = ir && alignment.meetsThreshold();
         if (ir) {
-            String reason = axial ? "axis-aligned" : littleTilesMaterial ? "littletiles-material" : "default";
             LOGGER.info("Vehicle LOD strategy {} mode={} reason={} axisAlignedTriangles={}/{}", source.model(),
-                    voxelLod ? "voxel" : "standard", reason, alignment.axialTriangles(), alignment.triangles());
+                    voxelLod ? "voxel" : "standard", voxelLod ? "axis-aligned" : "default",
+                    alignment.axialTriangles(), alignment.triangles());
         }
         return new ClassifiedSource(List.copyOf(parts), imported.irComponents(),
                 scripted ? imported.materialNames() : List.of(), voxelLod);

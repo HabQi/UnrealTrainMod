@@ -5,9 +5,11 @@ import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.blueprint.BlueprintDefinition;
 import com.unrealtrainmod.blueprint.BlueprintPayloads;
 import com.unrealtrainmod.client.ClientButtonTextureManager;
+import com.unrealtrainmod.client.gui.screen.RailModelScreen;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.item.BlueprintItem;
 import com.unrealtrainmod.track.TrackPlacementGeometry;
+import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.wiring.WiringCatalog;
 import com.unrealtrainmod.wiring.WiringDefinition;
 import java.util.ArrayList;
@@ -210,13 +212,31 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
         });
         propertyLabels.add(new PropertyLabel(Component.translatable("blueprint.track_origin"), right, 234));
         propertyLabels.add(new PropertyLabel(Component.translatable("blueprint.rail_surface", TrackPlacementGeometry.DEFAULT_RAIL_SURFACE_OFFSET), right, 247));
+        var rail = ref.railModel() == null ? null : RailCatalog.find(ref.railModel());
+        var label = ref.railModel() == null ? Component.translatable("blueprint.rail_unset")
+                : Component.literal(rail == null ? ref.railModel().toString() : rail.railName());
+        propertyLabels.add(new PropertyLabel(label, right, 269));
+        button(right, 289, 206, "blueprint.select_rail", () -> {
+            if (!invalidFields.isEmpty()) {
+                feedback = Component.translatable("blueprint.invalid_fields");
+                return;
+            }
+            var stack = minecraft.player.getMainHandItem();
+            minecraft.setScreen(new RailModelScreen(slot, stack, dimension, this, ref.railModel(), id -> {
+                var refs = new ArrayList<>(draft.tracks());
+                var current = refs.get(track);
+                refs.set(track, new BlueprintDefinition.Reference(current.name(), current.x(), current.y(), current.gauge(), id));
+                draft = new BlueprintDefinition(draft.name(), draft.alternating(), refs, draft.a(), draft.b());
+            }));
+        });
     }
     private static BlueprintDefinition.Section renumber(BlueprintDefinition.Section s, int removed) {
         return new BlueprintDefinition.Section(s.nodes().stream().map(n -> new BlueprintDefinition.Node(n.id(), n.model(), n.track() > removed ? n.track() - 1 : n.track(), n.position(), n.face(), n.angles())).toList(), s.edges(), s.outgoing());
     }
     private void reference(Double x, Double y, Double gauge) {
         var refs = new ArrayList<>(draft.tracks()); var old = refs.get(track);
-        refs.set(track, new BlueprintDefinition.Reference(old.name(), x == null ? old.x() : x, y == null ? old.y() : y, gauge == null ? old.gauge() : gauge));
+        refs.set(track, new BlueprintDefinition.Reference(old.name(), x == null ? old.x() : x,
+                y == null ? old.y() : y, gauge == null ? old.gauge() : gauge, old.railModel()));
         draft = new BlueprintDefinition(draft.name(), draft.alternating(), refs, draft.a(), draft.b()); changed();
     }
     private void links() {

@@ -14,12 +14,15 @@ import com.unrealtrainmod.network.payload.TrackConstructionPayload.Phase;
 import com.unrealtrainmod.network.payload.OpenTrackCurvePayload;
 import com.unrealtrainmod.network.payload.TrackCurveResultPayload;
 import com.unrealtrainmod.track.TrackCurveParameters;
+import com.unrealtrainmod.track.TrackGraphException;
+import com.unrealtrainmod.track.TrackPlacementGeometry;
 import com.unrealtrainmod.track.TrackVerticalCurveParameters;
+import com.unrealtrainmod.track.block.TrackBlockVolume;
+import com.unrealtrainmod.track.construction.TrackConstructionManager;
+import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.geometry.VerticalTrackGeometry;
-import com.unrealtrainmod.track.TrackPlacementGeometry;
-import com.unrealtrainmod.track.geometry.TrackGeometry;
-import com.unrealtrainmod.track.construction.TrackConstructionManager;
+import java.util.List;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -40,6 +43,8 @@ public final class ClientTrackConstruction {
     private TrackConstructionPayload draft;
     private TrackGeometry geometry;
     private TrackGeometry horizontalGeometry;
+    private TrackConstructionLines.Wireframe wireframe;
+    private List<TrackConstructionLines.Edge> outline = List.of();
     private boolean startVerticalEdited, endVerticalEdited;
     private TrackCurveParameters startCurve;
     private TrackCurveParameters endCurve;
@@ -194,6 +199,8 @@ public final class ClientTrackConstruction {
     private void updateGeometry() {
         geometry = null;
         horizontalGeometry = null;
+        wireframe = null;
+        outline = List.of();
         previewFeedback = draft.end() == null ? Feedback.START : Feedback.READY;
         if (draft.end() == null) return;
         if (draft.validation() == Feedback.GAUGE_MISMATCH || draft.validation() == Feedback.SAME_NODE) {
@@ -222,8 +229,11 @@ public final class ClientTrackConstruction {
                 geometry = TrackPlacementGeometry.withVertical(horizontalGeometry, a.y(), b.y(), startVertical, endVertical);
             } else geometry = TrackPlacementGeometry.create(a, b, draft.gauge(), startCurve, endCurve, null, null,
                     draft.startHorizontalDirected(), draft.endHorizontalDirected());
+            wireframe = TrackConstructionLines.wireframe(TrackConstructionLines.sample(geometry), true, true);
             if (geometry.getLength() > TrackPlacementGeometry.MAX_LENGTH) {
                 previewFeedback = Feedback.TOO_LONG;
+            } else {
+                outline = TrackConstructionLines.outline(TrackBlockVolume.create(geometry));
             }
             if ((draft.startVerticalLocked() && (startVertical == null || startVertical.grade() != 0))
                     || (draft.endVerticalLocked() && (endVertical == null || endVertical.grade() != 0))) {
@@ -231,6 +241,12 @@ public final class ClientTrackConstruction {
             }
         } catch (VerticalTrackGeometry.InvalidHandlesException exception) {
             previewFeedback = Feedback.VERTICAL_HANDLES;
+        } catch (TrackGraphException exception) {
+            previewFeedback = switch (exception.reason()) {
+                case VOLUME_TOO_LARGE -> Feedback.VOLUME_TOO_LARGE;
+                case INVALID_POSITION -> Feedback.INVALID_POINT;
+                default -> Feedback.INVALID_GEOMETRY;
+            };
         } catch (IllegalArgumentException exception) {
             previewFeedback = Feedback.INVALID_GEOMETRY;
         }
@@ -253,7 +269,8 @@ public final class ClientTrackConstruction {
     }
 
     TrackConstructionPayload draft() { return draft; }
-    TrackGeometry geometry() { return geometry; }
+    TrackConstructionLines.Wireframe wireframe() { return wireframe; }
+    List<TrackConstructionLines.Edge> outline() { return outline; }
     TrackGeometry horizontalGeometry() { return horizontalGeometry; }
     TrackCurveParameters startCurve() { return startCurve; }
     TrackCurveParameters endCurve() { return endCurve; }
@@ -270,6 +287,8 @@ public final class ClientTrackConstruction {
         draft = null;
         geometry = null;
         horizontalGeometry = null;
+        wireframe = null;
+        outline = List.of();
         startVerticalEdited = false;
         endVerticalEdited = false;
         startCurve = null;

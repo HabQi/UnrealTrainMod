@@ -31,18 +31,14 @@ public final class RailPlacerItem extends Item {
         return stack.get(ModDataComponents.SELECTED_RAIL_MODEL.get());
     }
 
-    public static RailCatalog.Selection selection(ItemStack stack) {
-        return new RailCatalog.Selection(selectedModel(stack), stack.get(ModDataComponents.SELECTED_RAIL_VARIANT.get()));
-    }
-
     /** Prefer the held placer, then the hotbar and the main inventory in slot order. */
-    public static RailCatalog.Selection constructionSelection(Player player) {
+    public static ResourceLocation constructionModel(Player player) {
         var placer = UnrealTrainMod.RAIL_PLACER.get();
-        if (player.getMainHandItem().is(placer)) return selection(player.getMainHandItem());
+        if (player.getMainHandItem().is(placer)) return selectedModel(player.getMainHandItem());
         for (var stack : player.getInventory().items) {
-            if (stack.is(placer)) return selection(stack);
+            if (stack.is(placer)) return selectedModel(stack);
         }
-        return selection(ItemStack.EMPTY);
+        return null;
     }
 
     @Override
@@ -71,17 +67,13 @@ public final class RailPlacerItem extends Item {
     }
 
     static void appendSelectionTooltip(ItemStack stack, List<Component> lines) {
-        var selection = selection(stack);
-        var id = selection.modelId();
+        var id = selectedModel(stack);
         var definition = RailCatalog.find(id);
         var name = id == null
                 ? Component.translatable("item.unrealtrainmod.rail_placer.none")
                 : NativeTurnoutCatalog.contains(id)
                     ? Component.translatable(NativeTurnoutCatalog.nameKey(id))
                     : Component.literal(definition == null ? id.toString() : definition.railName());
-        if (selection.variant() != null) {
-            name = Component.translatable("gui.unrealtrainmod.rail_models.variant." + selection.variant().getSerializedName(), name);
-        }
         lines.add(Component.translatable("item.unrealtrainmod.rail_placer.selected", name).withStyle(ChatFormatting.AQUA));
     }
 }

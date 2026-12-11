@@ -56,6 +56,7 @@ public final class RtmVehicleView {
     float doorRight() { return doorRight; }
 
     void setPantographStep(int step) { pantograph_B = E353Pantograph.STEPS - step; }
+    void setCaptureLightMode(int mode) { lightMode = (byte)mode; }
 
     /** Signed blocks/tick relative to the owning vehicle's front; multiply by 72 for km/h. */
     public float getSpeed() { return speed; }

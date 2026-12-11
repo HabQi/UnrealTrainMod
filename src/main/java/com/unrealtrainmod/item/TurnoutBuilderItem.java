@@ -30,7 +30,7 @@ public final class TurnoutBuilderItem extends Item {
     }
     @Override public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         if (hand != InteractionHand.MAIN_HAND) return InteractionResultHolder.fail(player.getItemInHand(hand));
-        if (player instanceof ServerPlayer serverPlayer) TurnoutConstructionManager.interact(serverPlayer, null);
+        if (player instanceof ServerPlayer serverPlayer) TurnoutConstructionManager.openSettings(serverPlayer);
         return InteractionResultHolder.sidedSuccess(player.getItemInHand(hand), level.isClientSide);
     }
     @Override public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines, TooltipFlag flags) {

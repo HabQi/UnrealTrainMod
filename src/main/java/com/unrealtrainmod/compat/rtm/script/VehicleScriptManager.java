@@ -78,13 +78,15 @@ public final class VehicleScriptManager {
 
     public static boolean ready(LoadedModel model) {
         boolean ready = true;
-        for (var instance : model.instances()) {
-            var script = instance.definition().source().rendererPath();
-            if (script == null) continue;
-            PROGRAMS.request(script);
-            ready &= PROGRAMS.isReady(script) || PROGRAMS.isFailed(script);
-        }
+        for (var instance : model.instances()) ready &= ready(instance);
         return ready;
+    }
+
+    public static boolean ready(LoadedModel.Instance instance) {
+        var script = instance.definition().source().rendererPath();
+        if (script == null) return true;
+        PROGRAMS.request(script);
+        return PROGRAMS.isReady(script) || PROGRAMS.isFailed(script);
     }
 
     public static boolean render(ModelDrawSink queue, TrainEntity entity, VehiclePose vehiclePose,

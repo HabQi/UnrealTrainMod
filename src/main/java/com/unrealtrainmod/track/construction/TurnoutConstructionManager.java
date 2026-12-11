@@ -12,6 +12,9 @@ import com.unrealtrainmod.network.payload.OpenTrackCurvePayload.ConstructionKind
 import com.unrealtrainmod.network.payload.SetTrackCurvePayload;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.network.payload.TurnoutConstructionPayload;
+import com.unrealtrainmod.network.payload.TurnoutSettingsPayload;
+import com.unrealtrainmod.network.payload.TurnoutSettingsResultPayload.Result;
+import com.unrealtrainmod.registry.ModAttachments;
 import com.unrealtrainmod.track.AssemblyPlacementGeometry;
 import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackGraph;
@@ -75,16 +78,40 @@ public final class TurnoutConstructionManager {
 
     public static void cancel(ServerPlayer player) { clear(player, Feedback.CANCELLED); }
 
+    public static void openSettings(ServerPlayer player) {
+        if (!player.isAlive() || player.isSpectator() || !player.hasPermissions(2)) {
+            clear(player, Feedback.NO_PERMISSION);
+            return;
+        }
+        var session = SESSIONS.get(player.getUUID());
+        if (session == null || !session.matches(player)) return;
+        var feedback = validate(player, session);
+        refreshAlternate(session, feedback);
+        publish(player, session, feedback);
+    }
+
+    public static Result changeSettings(ServerPlayer player, TurnoutSettingsPayload payload) {
+        if (!player.isAlive() || player.isSpectator() || !player.hasPermissions(2)) return Result.NO_PERMISSION;
+        if (player.getInventory().selected != payload.hotbarSlot()
+                || !player.getMainHandItem().is(UnrealTrainMod.TURNOUT_BUILDER.get())
+                || !player.serverLevel().dimension().location().equals(payload.dimension())) return Result.INVALID_ITEM;
+        var session = SESSIONS.get(player.getUUID());
+        if (payload.kind() == null) {
+            return session != null && session.matches(player) && cycleDiagonal(player, session, payload.alternateRevision())
+                    ? Result.SUCCESS : Result.ALTERNATE_UNAVAILABLE;
+        }
+        if (ModAttachments.chosenTurnoutType(player) != payload.kind()) {
+            player.setData(ModAttachments.TURNOUT_TYPE, payload.kind());
+            if (session != null && session.matches(player)) publish(player, session, validate(player, session));
+        }
+        return Result.SUCCESS;
+    }
+
     public static void interact(ServerPlayer player, UseOnContext context) {
         if (!player.isAlive() || !player.hasPermissions(2)) { clear(player, Feedback.NO_PERMISSION); return; }
         if (!player.getMainHandItem().is(UnrealTrainMod.TURNOUT_BUILDER.get())) return;
         Session s = SESSIONS.get(player.getUUID());
         if (s != null && !s.matches(player)) { clear(player, Feedback.CLEARED); s = null; }
-        if (context == null) {
-            if (s == null) publish(player, null, Feedback.SELECT_POINT);
-            else cycleDiagonal(player, s);
-            return;
-        }
         if (context.getClickedFace() != Direction.UP) { publish(player, s, Feedback.TOP_FACE); return; }
         var hit = context.getClickLocation();
         if (!player.canInteractWithBlock(context.getClickedPos(), 0)
@@ -106,7 +133,7 @@ public final class TurnoutConstructionManager {
             boolean newDraft = s == null;
             if (newDraft) s = new Session(player);
             @SuppressWarnings("null") // A new draft replaces an absent session.
-            int index = Math.min(s.points.size(), 3);
+            int index = Math.min(s.points.size(), s.kind.pointCount() - 1);
             var retained = s.points.subList(0, index);
             double gauge = RailDefinition.STANDARD_GAUGE;
             boolean hasGauge = false;
@@ -184,11 +211,19 @@ public final class TurnoutConstructionManager {
 
     private static Feedback validate(ServerPlayer player, Session s) {
         try {
-            var selection = RailPlacerItem.constructionSelection(player);
-            if (!selection.equals(s.selection)) {
-                var kind = selection.constructionType();
-                if (kind != s.kind) s.manual.clear();
-                s.selection = selection;
+            var modelId = RailPlacerItem.constructionModel(player);
+            var kind = ModAttachments.turnoutType(player);
+            if (kind != s.kind || !Objects.equals(modelId, s.modelId)) {
+                if (kind != s.kind) {
+                    s.manual.clear();
+                    if (s.points.size() > kind.pointCount()) {
+                        s.points.subList(kind.pointCount(), s.points.size()).clear();
+                        if (s.points.stream().noneMatch(point -> point.endpoint().nodeId() != null)) {
+                            s.gauge = RailDefinition.STANDARD_GAUGE;
+                        }
+                    }
+                }
+                s.modelId = modelId;
                 s.kind = kind;
                 s.preferred = List.of();
                 s.invalidate();
@@ -200,11 +235,10 @@ public final class TurnoutConstructionManager {
                 if (!s.input.isEmpty()) s.invalidate();
                 return s.validation = stale;
             }
-            if (s.points.size() < 3) return s.validation = Feedback.TURNOUT_POINTS;
-            if (s.selection.modelId() == null) return s.validation = Feedback.SELECT_MODEL;
-            if (!RailCatalog.contains(s.selection.modelId())) return s.validation = Feedback.MISSING_MODEL;
-            if (s.kind == null) return s.validation = Feedback.MODEL_UNSUPPORTED;
-            if (s.points.size() != s.kind.pointCount()) return s.validation = Feedback.TURNOUT_POINT_COUNT;
+            if (s.points.size() < s.kind.pointCount()) return s.validation = Feedback.TURNOUT_POINTS;
+            if (s.modelId == null) return s.validation = Feedback.SELECT_MODEL;
+            if (!RailCatalog.contains(s.modelId)) return s.validation = Feedback.MISSING_MODEL;
+            if (!RailCatalog.supportsTurnout(s.modelId, s.kind)) return s.validation = Feedback.TURNOUT_MODEL_MISMATCH;
 
             var input = s.points.stream().map(selected -> {
                 var point = selected.endpoint();
@@ -226,7 +260,7 @@ public final class TurnoutConstructionManager {
     }
 
     private static Feedback solve(TrackBlockManager blocks, Session s) {
-        var waiting = s.kind == TrackConstructionType.SINGLE_CROSSOVER && NativeTurnoutCatalog.SINGLE_CROSSOVER_R11.equals(s.selection.modelId())
+        var waiting = s.kind == TrackConstructionType.SINGLE_CROSSOVER && NativeTurnoutCatalog.SINGLE_CROSSOVER_R11.equals(s.modelId)
                 ? Feedback.NATIVE_CROSSOVER_SOLVING : Feedback.TURNOUT_SOLVING;
         if (s.solveFeedback == null) {
             if (s.pendingSolve == null) {
@@ -234,7 +268,7 @@ public final class TurnoutConstructionManager {
                 var preferred = s.preferred;
                 var kind = s.kind;
                 double gauge = s.gauge;
-                boolean nativeModel = NativeTurnoutCatalog.contains(s.selection.modelId());
+                boolean nativeModel = NativeTurnoutCatalog.contains(s.modelId);
                 var cancelled = new AtomicBoolean();
                 s.solveCancelled = cancelled;
                 s.pendingSolve = CompletableFuture.supplyAsync(
@@ -272,29 +306,33 @@ public final class TurnoutConstructionManager {
         if (layout == null || layout.geometry() == null) return s.solveFeedback;
         try {
             var prepared = blocks.graph().prepareAssembly(s.kind, layout.points(), s.gauge, layout.curves(), layout.edited(),
-                    s.selection.modelId().toString(), layout.geometry());
+                    s.modelId.toString(), layout.geometry());
             blocks.validatePlacement(prepared.segments());
             return Feedback.READY;
         } catch (TrackGraphException exception) { return failure(exception); }
         catch (IllegalArgumentException exception) { return Feedback.INVALID_GEOMETRY; }
     }
 
-    private static void cycleDiagonal(ServerPlayer player, Session s) {
-        var revision = s.revision;
+    private static boolean cycleDiagonal(ServerPlayer player, Session s, UUID revision) {
         var feedback = validate(player, s);
-        if (revision.equals(s.revision) && s.alternate != null
-                && feedback != Feedback.INVALID_NODE && feedback != Feedback.INVALID_POINT
-                && feedback != Feedback.NON_HORIZONTAL && feedback != Feedback.STORAGE) {
-            var blocks = TrackBlockManager.get(s.level);
-            s.alternateReady = checkLayout(blocks, s, s.alternate) == Feedback.READY;
-            if (s.alternateReady) {
-                s.swapDiagonals();
-                s.alternateReady = feedback == Feedback.READY;
-                feedback = s.validation = Feedback.READY;
-                s.newRevision();
-            }
+        boolean swapped = false;
+        if (revision.equals(s.revision) && refreshAlternate(s, feedback)) {
+            s.swapDiagonals();
+            s.alternateReady = feedback == Feedback.READY;
+            feedback = s.validation = Feedback.READY;
+            s.newRevision();
+            swapped = true;
         }
         publish(player, s, feedback);
+        return swapped;
+    }
+
+    private static boolean refreshAlternate(Session s, Feedback feedback) {
+        s.alternateReady = s.kind == TrackConstructionType.SINGLE_CROSSOVER && s.alternate != null
+                && feedback != Feedback.INVALID_NODE && feedback != Feedback.INVALID_POINT
+                && feedback != Feedback.NON_HORIZONTAL && feedback != Feedback.STORAGE
+                && checkLayout(TrackBlockManager.get(s.level), s, s.alternate) == Feedback.READY;
+        return s.alternateReady;
     }
 
     public static void edit(ServerPlayer player) {
@@ -403,7 +441,7 @@ public final class TurnoutConstructionManager {
             var graph = TrackBlockManager.get(s.level).graph();
             var layout = s.layout;
             var assembly = graph.createAssembly(s.kind, layout.points(), s.gauge, layout.curves(), layout.edited(),
-                    s.selection.modelId().toString(), layout.geometry());
+                    s.modelId.toString(), layout.geometry());
             clear(player, Feedback.CREATED);
             player.sendSystemMessage(Component.translatable("item.unrealtrainmod.turnout_builder.created." + s.kind.getSerializedName(),
                     assembly.id().toString()));
@@ -515,7 +553,8 @@ public final class TurnoutConstructionManager {
         if (event.getEntity() instanceof ServerPlayer player) {
             var s = SESSIONS.get(player.getUUID());
             if (s != null && !s.matches(player)) clear(player, Feedback.CLEARED);
-            else if (s != null && (!RailPlacerItem.constructionSelection(player).equals(s.selection)
+            else if (s != null && (ModAttachments.turnoutType(player) != s.kind
+                    || !Objects.equals(RailPlacerItem.constructionModel(player), s.modelId)
                     || s.pendingSolve != null && s.pendingSolve.isDone())) {
                 publish(player, s, validate(player, s));
             }
@@ -543,7 +582,7 @@ public final class TurnoutConstructionManager {
         final ServerLevel level;
         final List<SelectedPoint> points = new ArrayList<>();
         final Map<TrackPlacementEndpoint, TrackCurveParameters> manual = new HashMap<>();
-        RailCatalog.Selection selection = new RailCatalog.Selection(null, null);
+        ResourceLocation modelId;
         TrackConstructionType kind;
         List<TrackPlacementEndpoint> preferred = List.of();
         List<TurnoutPlacementSolver.Endpoint> input = List.of();
@@ -559,6 +598,7 @@ public final class TurnoutConstructionManager {
         Session(ServerPlayer player) {
             this.player = player;
             level = player.serverLevel();
+            kind = ModAttachments.turnoutType(player);
         }
         void swapDiagonals() {
             var previous = layout;
@@ -588,7 +628,7 @@ public final class TurnoutConstructionManager {
         }
         ResourceLocation dimension() { return level.dimension().location(); }
         boolean matches(ServerPlayer p) {
-            return p == player && p.isAlive() && p.hasPermissions(2) && level == p.serverLevel();
+            return p == player && p.isAlive() && !p.isSpectator() && p.hasPermissions(2) && level == p.serverLevel();
         }
     }
 }

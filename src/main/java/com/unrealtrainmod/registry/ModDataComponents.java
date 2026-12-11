@@ -21,6 +21,7 @@ public final class ModDataComponents {
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<ResourceLocation>> SELECTED_RAIL_MODEL =
             TYPES.register("selected_rail_model", () -> DataComponentType.<ResourceLocation>builder()
                     .persistent(ResourceLocation.CODEC).networkSynchronized(ResourceLocation.STREAM_CODEC).build());
+    /** Retained to read older steel rail stacks carrying a model-specific turnout kind. */
     public static final DeferredHolder<DataComponentType<?>, DataComponentType<TrackConstructionType>> SELECTED_RAIL_VARIANT =
             TYPES.register("selected_rail_variant", () -> DataComponentType.<TrackConstructionType>builder()
                     .persistent(TrackConstructionType.CODEC).build());

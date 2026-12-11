@@ -90,13 +90,13 @@ final class TrackPayloadCodec {
                 new TrackPoint(buffer.readDouble(), buffer.readDouble())) : List.of();
     }
 
-    private static void writeVector(RegistryFriendlyByteBuf buffer, TrackVector vector) {
+    static void writeVector(RegistryFriendlyByteBuf buffer, TrackVector vector) {
         buffer.writeDouble(vector.x());
         buffer.writeDouble(vector.y());
         buffer.writeDouble(vector.z());
     }
 
-    private static TrackVector readVector(RegistryFriendlyByteBuf buffer) {
+    static TrackVector readVector(RegistryFriendlyByteBuf buffer) {
         return new TrackVector(buffer.readDouble(), buffer.readDouble(), buffer.readDouble());
     }
 }

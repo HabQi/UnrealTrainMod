@@ -14,17 +14,23 @@ import com.unrealtrainmod.client.gui.widget.TrainIconButton;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
 import com.unrealtrainmod.item.RailPlacerItem;
+import com.unrealtrainmod.registry.ModAttachments;
+import com.unrealtrainmod.track.construction.TrackConstructionType;
+import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.RailModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectRailModelPayload;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import java.util.function.Consumer;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.network.PacketDistributor;
@@ -37,6 +43,9 @@ public final class RailModelScreen extends BaseTrainScreen {
     private final PreviewCamera camera = new PreviewCamera();
     private final List<RailSelection> models;
     private final boolean quick;
+    private final TrackConstructionType turnoutType;
+    private final Screen parent;
+    private final Consumer<ResourceLocation> onPick;
     private RailSelection selected;
     private TrainListWidget<RailSelection> list;
     private EditBox search;
@@ -48,17 +57,28 @@ public final class RailModelScreen extends BaseTrainScreen {
     private UUID pendingRequest;
     private Component status;
 
-    public RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension) {
+    public RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension, TrackConstructionType turnoutType) {
+        this(slot, stack, dimension, turnoutType, null, RailPlacerItem.selectedModel(stack), null);
+    }
+
+    public RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension,
+                           Screen parent, ResourceLocation model, Consumer<ResourceLocation> onPick) {
+        this(slot, stack, dimension, null, parent, model, onPick);
+    }
+
+    private RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension, TrackConstructionType turnoutType,
+                            Screen parent, ResourceLocation modelId, Consumer<ResourceLocation> onPick) {
         super(Component.translatable("gui.unrealtrainmod.rail_models.title"));
         this.slot = slot;
         this.dimension = dimension;
         originalStack = stack;
         quick = stack.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get());
-        var available = RailSelection.all();
-        models = quick ? available.stream().filter(model -> model.rail() != null && model.variant() == null).toList()
-                : available;
-        var selection = RailPlacerItem.selection(stack);
-        selected = models.stream().filter(model -> model.matches(selection)).findFirst().orElse(null);
+        this.turnoutType = turnoutType;
+        this.parent = parent;
+        this.onPick = onPick;
+        models = RailSelection.all().stream().filter(model -> quick || onPick != null ? model.rail() != null
+                : RailCatalog.supportsTurnout(model.id(), turnoutType)).toList();
+        selected = models.stream().filter(model -> model.id().equals(modelId)).findFirst().orElse(null);
         if (selected == null && !models.isEmpty()) selected = models.getFirst();
     }
 
@@ -124,10 +144,15 @@ public final class RailModelScreen extends BaseTrainScreen {
 
     private void submit() {
         if (!apply.active) return;
+        if (onPick != null) {
+            onPick.accept(selected.id());
+            onClose();
+            return;
+        }
         pendingRequest = UUID.randomUUID();
         status = Component.translatable("gui.unrealtrainmod.models.pending");
         updateWidgets();
-        PacketDistributor.sendToServer(new SelectRailModelPayload(pendingRequest, slot, quick, selected.id(), selected.variant()));
+        PacketDistributor.sendToServer(new SelectRailModelPayload(pendingRequest, slot, quick, selected.id()));
     }
 
     public void acceptResult(RailModelSelectionResultPayload payload) {
@@ -145,11 +170,19 @@ public final class RailModelScreen extends BaseTrainScreen {
         var level = client.level;
         if (player == null || !player.isAlive() || level == null || !level.dimension().equals(dimension)
                 || player.getInventory().selected != slot || !player.getMainHandItem().is(originalStack.getItem())
-                || !player.hasPermissions(2) || (pendingRequest == null && player.getMainHandItem() != originalStack)) {
-            onClose();
+                || (onPick == null && ((!quick && ModAttachments.chosenTurnoutType(player) != turnoutType)
+                        || !player.hasPermissions(2)))
+                || (pendingRequest == null && player.getMainHandItem() != originalStack)) {
+            super.onClose();
             return;
         }
         updateWidgets();
+    }
+
+    @Override
+    public void onClose() {
+        if (parent == null) super.onClose();
+        else minecraft.setScreen(parent);
     }
 
     @Override
@@ -166,7 +199,12 @@ public final class RailModelScreen extends BaseTrainScreen {
                 }
             }
         }
-        Component message = status == null ? Component.translatable("gui.unrealtrainmod.rail_models.count", models.size()) : status;
+        Component message = status;
+        if (message == null) {
+            message = turnoutType == null ? Component.translatable("gui.unrealtrainmod.rail_models.count", models.size())
+                    : Component.translatable("gui.unrealtrainmod.rail_models.filtered_count",
+                            Component.translatable(turnoutType.translationKey()), models.size());
+        }
         graphics.drawString(font, font.plainSubstrByWidth(message.getString(), panelWidth - 20),
                 left + 10, top + panelHeight - 46, GuiTheme.MUTED, false);
     }
