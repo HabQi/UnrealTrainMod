@@ -5,8 +5,9 @@
 package com.unrealtrainmod.train;
 
 import com.unrealtrainmod.UnrealTrainMod;
-import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.compat.ir.IrReadout;
+import com.unrealtrainmod.compat.rtm.RtmVehicleControls;
+import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.network.payload.TrainControlInputPayload;
 import com.unrealtrainmod.network.payload.TrainIrControlInputPayload;
 import com.unrealtrainmod.network.payload.TrainControlSyncPayload;
@@ -254,13 +255,18 @@ public final class TrainDriverManager {
                         || action == TrainControlInputPayload.Action.TAIL_LIGHT_ON;
                 entity.setLight(head, enabled);
             }
-            case PANTOGRAPH_RAISE, PANTOGRAPH_LOWER -> {
+            case PANTOGRAPH_TOGGLE -> {
                 controlChange = false;
-                entity.setPantographRaised(action == TrainControlInputPayload.Action.PANTOGRAPH_RAISE);
+                entity.setPantographRaised(!entity.pantographTargetRaised());
             }
             case HORN -> {
                 controlChange = false;
                 entity.playRtmHorn();
+            }
+            case RTM_INTERIOR_LIGHT_NEXT, RTM_ROLLSIGN_STEP, RTM_ANNOUNCEMENT_STEP, RTM_ANNOUNCEMENT_PLAY,
+                 RTM_CHUNK_RADIUS_STEP, RTM_CUSTOM_BUTTON_NEXT -> {
+                controlChange = false;
+                rtmInput(entity, payload);
             }
             case POWER_HANDLE_BEGIN, BRAKE_HANDLE_BEGIN -> {
                 controlChange = false;
@@ -285,6 +291,50 @@ public final class TrainDriverManager {
             }
         }
         for (var driver : sessionsFor(train)) send(driver, true, driver == session ? feedback : Feedback.NONE);
+    }
+
+    private static void rtmInput(TrainEntity entity, TrainControlInputPayload payload) {
+        var model = VehicleCatalog.find(entity.getModelId());
+        if (model == null || model.rtmControls() == null) return;
+        var controls = model.rtmControls();
+        var sounds = model.rtmSounds();
+        int argument = payload.notch();
+        boolean step = argument == -1 || argument == 1;
+        switch (payload.action()) {
+            case RTM_INTERIOR_LIGHT_NEXT -> {
+                if (controls.interiorLights()) entity.setRtmInteriorLight((entity.rtmInteriorLight() + 1) % 3);
+            }
+            case RTM_ROLLSIGN_STEP -> {
+                var sign = model.rollsign();
+                if (step && sign != null) {
+                    entity.setRollsignIndex(Math.floorMod(sign.frame(entity.rollsignIndex()) + argument, sign.names().size()));
+                }
+            }
+            case RTM_ANNOUNCEMENT_STEP -> {
+                if (!step || sounds == null) return;
+                int index = sounds.stepAnnouncement(sounds.selectedAnnouncement(entity.announcementIndex()), argument);
+                if (index >= 0) entity.selectAnnouncement(index);
+            }
+            case RTM_ANNOUNCEMENT_PLAY -> {
+                if (sounds == null) return;
+                int index = sounds.selectedAnnouncement(entity.announcementIndex());
+                if (index >= 0) entity.playAnnouncement(index);
+            }
+            case RTM_CHUNK_RADIUS_STEP -> {
+                if (step) entity.setRtmChunkRadius(Math.clamp(entity.rtmChunkRadius() + argument, 0,
+                        RtmVehicleControls.MAX_CHUNK_RADIUS));
+            }
+            case RTM_CUSTOM_BUTTON_NEXT -> {
+                for (var button : controls.buttons()) {
+                    if (button.index() != argument) continue;
+                    int current = entity.rtmCustomButton(argument);
+                    int count = button.options().size();
+                    entity.setRtmCustomButton(argument, current < 0 || current >= count ? 0 : (current + 1) % count);
+                    break;
+                }
+            }
+            default -> throw new IllegalArgumentException("Not an RTM panel action");
+        }
     }
 
     /** Counts only normal simulation ticks, independent of paused/frozen server time. */

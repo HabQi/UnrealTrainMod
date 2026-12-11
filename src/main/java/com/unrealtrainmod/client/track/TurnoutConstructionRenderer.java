@@ -53,7 +53,7 @@ public final class TurnoutConstructionRenderer {
                 var station = TotalStationRenderer.placement(draft.points().get(i).position(), state.stationDirection(i));
                 stations.add(station);
             }
-            TotalStationRenderer.render(stations, camera, buffers);
+            TotalStationRenderer.render(TotalStationRenderer.Variant.TURNOUT, stations, camera, buffers);
             var lines = buffers.getBuffer(TrackRenderTypes.PREVIEW);
             for (var station : stations) TotalStationRenderer.beam(station, camera, lines, color);
             for (var path : state.wireframes()) path.render(lines, camera, RAIL_BLUE, WHITE);

@@ -1,3 +1,6 @@
 {
-  "parent": "minecraft:item/rail"
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "unrealtrainmod:item/track_builder"
+  }
 }

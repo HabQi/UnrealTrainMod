@@ -74,7 +74,8 @@ public class UnrealTrainModClient {
                 return CachedItemRenderer.get();
             }
         }, UnrealTrainMod.TRACK_WRENCH, UnrealTrainMod.HACKSAW, UnrealTrainMod.CROWBAR,
-                UnrealTrainMod.VEHICLE_MOVER, UnrealTrainMod.KEY);
+                UnrealTrainMod.VEHICLE_MOVER, UnrealTrainMod.KEY, UnrealTrainMod.BLUEPRINT_PLACER,
+                UnrealTrainMod.QUICK_TRACK_BUILDER);
     }
 
     @SubscribeEvent
@@ -175,6 +176,7 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(TrainMapClient::onLogout);
         NeoForge.EVENT_BUS.addListener(TrainMapClient::onClone);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::openModelSelector);
+        NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::openTrainModelChange);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::modelSelectionResult);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::trackSelectionResult);
         NeoForge.EVENT_BUS.addListener(com.unrealtrainmod.client.compat.iris.IrisCompat::onFramePre);

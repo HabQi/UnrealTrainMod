@@ -7,7 +7,9 @@ package com.unrealtrainmod.network.handler;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.network.payload.CancelTrackConstructionPayload;
+import com.unrealtrainmod.network.payload.ChangeTrainModelPayload;
 import com.unrealtrainmod.network.payload.ConfirmQuickTrackPayload;
 import com.unrealtrainmod.network.payload.EditQuickTrackPayload;
 import com.unrealtrainmod.network.payload.SelectRailModelPayload;
@@ -22,6 +24,8 @@ import com.unrealtrainmod.network.payload.SetTrackCurvePayload;
 import com.unrealtrainmod.track.construction.TrackConstructionManager;
 import com.unrealtrainmod.track.construction.QuickTrackConstructionManager;
 import com.unrealtrainmod.track.construction.TurnoutConstructionManager;
+import com.unrealtrainmod.train.TrainManager;
+import com.unrealtrainmod.train.TrainConsist.StopReason;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.world.InteractionHand;
@@ -93,5 +97,27 @@ public final class ServerPayloadHandlers {
             player.inventoryMenu.broadcastChanges();
         }
         context.reply(new ModelSelectionResultPayload(payload.requestId(), result));
+    }
+
+    public static void changeTrainModel(ChangeTrainModelPayload payload, IPayloadContext context) {
+        if (!(context.player() instanceof ServerPlayer player)) return;
+        var level = player.serverLevel();
+        var result = ModelSelectionResultPayload.Result.SUCCESS;
+        StopReason failure = null;
+        if (!player.isAlive() || player.isSpectator() || !player.mayBuild()) {
+            result = ModelSelectionResultPayload.Result.NO_PERMISSION;
+        } else if (!player.getMainHandItem().is(UnrealTrainMod.CROWBAR.get())) {
+            result = ModelSelectionResultPayload.Result.INVALID_ITEM;
+        } else if (!(level.getEntity(payload.vehicleId()) instanceof TrainEntity vehicle)
+                || !payload.originalModel().equals(vehicle.getModelId()) || !player.canInteractWithEntity(vehicle, 1)
+                || !level.mayInteract(player, vehicle.blockPosition())) {
+            result = ModelSelectionResultPayload.Result.INVALID_TARGET;
+        } else if (VehicleCatalog.find(payload.modelId()) == null) {
+            result = ModelSelectionResultPayload.Result.UNKNOWN_MODEL;
+        } else {
+            failure = TrainManager.get(level).changeModel(vehicle, payload.modelId());
+            if (failure != null) result = ModelSelectionResultPayload.Result.TRAIN_STATE;
+        }
+        context.reply(new ModelSelectionResultPayload(payload.requestId(), result, failure));
     }
 }

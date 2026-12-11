@@ -162,7 +162,9 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
     }
 
     TrackVector stationDirection(int index) {
-        return TotalStationRenderer.horizontalDirection(draft.ordered() ? previewCurves.get(index).angle() : 0);
+        boolean solved = draft.resolved() || (geometry != null && feedback == Feedback.START);
+        return TotalStationRenderer.horizontalDirection(solved
+                ? previewCurves.get(index).angle() : draft.placementYaws().get(index));
     }
 
     boolean isActive() {

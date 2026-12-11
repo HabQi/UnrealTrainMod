@@ -58,7 +58,7 @@ final class RtmVehicleSoundPlayer {
         long count = entity.announcementEvents();
         if (audible && announcementAudible && count > previousAnnouncement) {
             if (announcement != null) announcement.close();
-            int index = entity.announcementIndex();
+            int index = entity.playedAnnouncementIndex();
             announcement = index >= 0 && index < definition.announcements().size()
                     ? new SoundSequencePlayer(definition.announcements().get(index).sound()) : null;
             if (announcement != null) announcement.startEvent(entity, count, distanceSquared, true);

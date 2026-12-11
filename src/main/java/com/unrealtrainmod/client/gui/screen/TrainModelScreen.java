@@ -15,9 +15,12 @@ import com.unrealtrainmod.client.gui.widget.TrainIconButton;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.client.gui.widget.TrainPreviewWidget;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
+import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.registry.ModDataComponents;
+import com.unrealtrainmod.network.payload.ChangeTrainModelPayload;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectTrainModelPayload;
+import java.util.Locale;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -28,6 +31,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Item;
 import net.minecraft.resources.ResourceKey;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.network.PacketDistributor;
 
@@ -37,6 +41,8 @@ public final class TrainModelScreen extends BaseTrainScreen {
     private final ItemStack originalStack;
     private final Item item;
     private final boolean trackPlacement;
+    private final TrainEntity target;
+    private final ResourceLocation originalModel;
     private final PreviewCamera camera = new PreviewCamera();
     private VehicleDefinition selected;
     private EditBox search;
@@ -52,15 +58,26 @@ public final class TrainModelScreen extends BaseTrainScreen {
     private final ResourceKey<Level> dimension;
 
     public TrainModelScreen(InteractionHand hand, int hotbarSlot, ItemStack stack, ResourceKey<Level> dimension) {
-        super(Component.translatable(stack.is(UnrealTrainMod.VEHICLE.get())
+        this(hand, hotbarSlot, stack, dimension, null);
+    }
+
+    public TrainModelScreen(int hotbarSlot, ItemStack stack, TrainEntity target) {
+        this(InteractionHand.MAIN_HAND, hotbarSlot, stack, target.level().dimension(), target);
+    }
+
+    private TrainModelScreen(InteractionHand hand, int hotbarSlot, ItemStack stack, ResourceKey<Level> dimension,
+                             TrainEntity target) {
+        super(Component.translatable(target != null ? "gui.unrealtrainmod.models.change_title" : stack.is(UnrealTrainMod.VEHICLE.get())
                 ? "gui.unrealtrainmod.models.vehicle_title" : "gui.unrealtrainmod.models.title"));
         this.hand = hand;
         this.hotbarSlot = hotbarSlot;
         this.dimension = dimension;
         originalStack = stack;
         item = stack.getItem();
+        this.target = target;
         trackPlacement = stack.is(UnrealTrainMod.VEHICLE.get());
-        selected = VehicleCatalog.find(stack.get(ModDataComponents.SELECTED_MODEL.get()));
+        originalModel = target == null ? stack.get(ModDataComponents.SELECTED_MODEL.get()) : target.getModelId();
+        selected = VehicleCatalog.find(originalModel);
         if (selected == null && !VehicleCatalog.all().isEmpty()) selected = VehicleCatalog.all().getFirst();
     }
 
@@ -69,8 +86,7 @@ public final class TrainModelScreen extends BaseTrainScreen {
         if (search == null) createWidgets();
         expanded = panelHeight >= 250;
         int gap = GuiTheme.PADDING;
-        int listWidth = Math.min(200, Math.max(90, (panelWidth - gap * 3) * 2 / 5))
-                + TrainListWidget.SCROLLBAR_GUTTER;
+        int listWidth = TrainListWidget.modelPickerWidth(panelWidth);
         int rightX = left + gap * 2 + listWidth;
         int rightWidth = panelWidth - listWidth - gap * 3;
         search.setRectangle(listWidth, 18, left + gap, top + 32);
@@ -94,7 +110,7 @@ public final class TrainModelScreen extends BaseTrainScreen {
         list = new TrainListWidget<>(Minecraft.getInstance(), 100, 100, VehicleCatalog.all(),
                 model -> model.config().archive(), model -> Component.literal(model.name()),
                 model -> model.id().toString(), ClientThumbnailManager.INSTANCE::vehicleImage, this::selectModel,
-                Component.translatable("gui.unrealtrainmod.models.empty"), true);
+                Component.translatable("gui.unrealtrainmod.models.empty"), TrainListWidget.Layout.VEHICLE);
         list.filter("");
         list.select(selected);
         search = new EditBox(font, 0, 0, 100, 18, Component.translatable("gui.unrealtrainmod.models.search"));
@@ -135,8 +151,12 @@ public final class TrainModelScreen extends BaseTrainScreen {
         search.setEditable(false);
         list.active = false;
         apply.active = false;
-        PacketDistributor.sendToServer(new SelectTrainModelPayload(pendingRequest, hand, hotbarSlot,
-                BuiltInRegistries.ITEM.getKey(item), selected.id()));
+        if (target == null) {
+            PacketDistributor.sendToServer(new SelectTrainModelPayload(pendingRequest, hand, hotbarSlot,
+                    BuiltInRegistries.ITEM.getKey(item), selected.id()));
+        } else {
+            PacketDistributor.sendToServer(new ChangeTrainModelPayload(pendingRequest, target.getUUID(), originalModel, selected.id()));
+        }
     }
 
     public void acceptResult(ModelSelectionResultPayload payload) {
@@ -151,6 +171,8 @@ public final class TrainModelScreen extends BaseTrainScreen {
             case INVALID_ITEM -> "gui.unrealtrainmod.models.invalid_item";
             case UNKNOWN_MODEL, WRONG_TURNOUT_TYPE -> "gui.unrealtrainmod.models.unknown_model";
             case NO_PERMISSION -> "gui.unrealtrainmod.models.no_permission";
+            case INVALID_TARGET -> "gui.unrealtrainmod.models.invalid_target";
+            case TRAIN_STATE -> "commands.unrealtrainmod.train.state." + payload.trainFailure().name().toLowerCase(Locale.ROOT);
             case SUCCESS -> throw new IllegalStateException("Success was handled above");
         });
         search.setEditable(true);
@@ -166,7 +188,8 @@ public final class TrainModelScreen extends BaseTrainScreen {
         if (player == null || !player.isAlive() || level == null || !level.dimension().equals(dimension)
                 || (hand == InteractionHand.MAIN_HAND && player.getInventory().selected != hotbarSlot)
                 || !player.getItemInHand(hand).is(item)
-                || (pendingRequest == null && player.getItemInHand(hand) != originalStack)) {
+                || (pendingRequest == null && player.getItemInHand(hand) != originalStack)
+                || (target != null && target.isRemoved())) {
             onClose();
             return;
         }
@@ -198,7 +221,8 @@ public final class TrainModelScreen extends BaseTrainScreen {
                 y += 14;
             }
         }
-        var message = status != null ? status : Component.translatable(trackPlacement
+        var message = status != null ? status : Component.translatable(target != null
+                ? "gui.unrealtrainmod.models.change_count" : trackPlacement
                 ? "gui.unrealtrainmod.models.vehicle_count" : "gui.unrealtrainmod.models.count", VehicleCatalog.all().size());
         graphics.drawString(font, font.plainSubstrByWidth(message.getString(), panelWidth - 20),
                 left + 10, top + panelHeight - 46, statusError ? GuiTheme.ERROR : GuiTheme.MUTED, false);

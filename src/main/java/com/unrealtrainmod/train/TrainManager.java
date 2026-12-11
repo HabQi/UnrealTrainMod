@@ -39,6 +39,7 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
@@ -1037,6 +1038,117 @@ public final class TrainManager {
         if (train == null) return null;
         if (drivers.hasDriver(train)) return StopReason.DRIVER_PRESENT;
         return passengers.hasPassenger(train) ? StopReason.PASSENGER_PRESENT : null;
+    }
+
+    public StopReason changeModel(TrainEntity entity, ResourceLocation modelId) {
+        var model = VehicleCatalog.find(modelId);
+        if (model == null) return StopReason.MISSING_MODEL;
+        try {
+            var train = registered(entity);
+            var selected = train.member(entity.getUUID());
+            if (selected.modelId().equals(modelId)) return null;
+            var entities = requireReady(train);
+            if (entities.stream().anyMatch(Entity::isVehicle)) return StopReason.PASSENGER_PRESENT;
+
+            var newSpec = model.motionSpec();
+            double[] shifts = new double[2];
+            for (var end : TrainCarEnd.values()) {
+                var peer = train.peer(selected.entityId(), end);
+                if (peer == null) continue;
+                var neighbor = train.member(peer.vehicle());
+                var neighborSpec = VehicleCatalog.find(neighbor.modelId()).motionSpec();
+                double gap = Math.max(newSpec.defaultCouplerGap(), neighborSpec.defaultCouplerGap());
+                int side = selected.direction() * end.sign();
+                double neighborOffset = selected.offset() + selected.direction() * end.offset(newSpec)
+                        + side * gap - neighbor.direction() * peer.end().offset(neighborSpec);
+                shifts[(side + 1) / 2] = neighborOffset - neighbor.offset();
+            }
+
+            // Translate each side together, then express the new positions relative to the original reference car.
+            int selectedIndex = train.formationIndex(selected.entityId());
+            double referenceShift = sideShift(train, train.cars().getFirst(), selectedIndex, shifts);
+            var members = new ArrayList<TrainCarState>(entities.size());
+            for (var car : train.cars()) {
+                double offset = car.offset() + sideShift(train, car, selectedIndex, shifts) - referenceShift;
+                if (!Double.isFinite(offset)) return StopReason.INSUFFICIENT_ROUTE;
+                members.add(new TrainCarState(car.entityId(), car == selected ? modelId : car.modelId(),
+                        offset, car.reversed(), car.anchor(), car.previousTrainId()));
+            }
+            var changed = new TrainConsist(train.id(), members, train.configuredSpeed(), train.couplings());
+            TrainRouteWindow window;
+            try {
+                window = train.window().extendForAdjustment(graph, train, changed, train.progress() + referenceShift);
+            } catch (IllegalArgumentException exception) {
+                return StopReason.TURNOUT_ROUTE_UNAVAILABLE;
+            }
+            double reference = window.progress() + referenceShift;
+            var range = TrainMotion.range(window.route().getLength(), members);
+            if (!range.contains(reference)) {
+                if (TrainMotion.sameDistance(reference, range.min())) reference = range.min();
+                else if (TrainMotion.sameDistance(reference, range.max())) reference = range.max();
+                else return StopReason.INSUFFICIENT_ROUTE;
+            }
+            changed.setWindow(window.copyAt(graph, reference));
+            var candidate = calculate(changed, entities, reference);
+            var areas = new ArrayList<AABB>(entities.size());
+            for (int i = 0; i < entities.size(); i++) {
+                var car = train.cars().get(i);
+                var destination = candidate.cars().get(i);
+                var area = TrackReservationManager.area(destination.entity());
+                if (car == selected) {
+                    if (!TrainMotion.matchesAt(changed.window(), selected, destination.progress())) {
+                        return StopReason.INVALID_ANCHOR;
+                    }
+                } else if (sideShift(train, car, selectedIndex, shifts) != 0) {
+                    area = modelChangeSweep(changed, window.progress(), car, destination, area);
+                }
+                areas.add(area.minmax(destination.bounds()));
+            }
+            var intervals = TrackOccupancyManager.footprint(changed, reference);
+            var sweptIntervals = new ArrayList<>(occupancy.intervals(train.id()));
+            sweptIntervals.addAll(intervals);
+            var protection = check(changed, areas, sweptIntervals, reference, TrainRouteWindow.context(train, false));
+
+            var owners = memberIds(train);
+            protection.acquire(owners);
+            train.stop(StopReason.STOPPED);
+            train.setWindow(changed.window());
+            entity.setModelId(modelId);
+            saveCandidate(train, candidate, intervals);
+            train.dynamics().resetBrakes(train.cars());
+            for (var car : candidate.cars()) {
+                car.entity().setRailAnchor(car.anchor());
+                car.entity().setRailPose(car.pose());
+                car.entity().setOldPosAndRot();
+            }
+            reservations.releaseOutside(owners, candidate.areas(), intervals);
+            return null;
+        } catch (StateException exception) {
+            return exception.reason();
+        }
+    }
+
+    private static double sideShift(TrainConsist train, TrainCarState car, int selectedIndex, double[] shifts) {
+        int side = Integer.compare(train.formationIndex(car.entityId()), selectedIndex);
+        return side == 0 ? 0 : shifts[(side + 1) / 2];
+    }
+
+    private AABB modelChangeSweep(TrainConsist train, double originalReference, TrainCarState car,
+                                  CarCandidate destination, AABB start) {
+        var model = VehicleCatalog.find(car.modelId());
+        var spec = model.motionSpec();
+        int direction = car.direction();
+        var range = VehiclePoseSolver.range(train.route().getLength(), spec, direction);
+        double at = TrainMotion.carProgress(originalReference, car.offset(), range);
+        var offsets = List.of(0.0, direction * spec.frontBogieOffset(), direction * spec.rearBogieOffset());
+        var swept = start;
+        while (at != destination.progress()) {
+            at = TrainMotion.nextStep(train.route(), train.sampler(), offsets, at, destination.progress());
+            var bounds = at == destination.progress() ? destination.bounds()
+                    : solveCar(train, car, destination.entity(), at, model).bounds();
+            swept = swept.minmax(bounds);
+        }
+        return swept;
     }
 
     /** A manual push validates its complete sweep before committing any position or reservation. */

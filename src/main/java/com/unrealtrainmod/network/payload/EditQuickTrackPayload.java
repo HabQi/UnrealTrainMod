@@ -14,7 +14,7 @@ import net.minecraft.resources.ResourceLocation;
 
 public record EditQuickTrackPayload(ResourceLocation dimension, UUID revision, Action action, UUID selected,
         float pitch, float yaw, HandleEdit handle) implements CustomPacketPayload {
-    public enum Action { AIM, DELETE, UNDO, HANDLE }
+    public enum Action { AIM, DELETE, UNDO, HANDLE, REFRESH }
     public record HandleEdit(Side side, double yaw, double length) {}
 
     public static final Type<EditQuickTrackPayload> TYPE = new Type<>(

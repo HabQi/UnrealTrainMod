@@ -132,8 +132,8 @@ public final class TrainDrivingOverlay {
         release();
         if (!collapsed) {
             monitorExpanded = false;
-            TrainIrControlPanel.stopSearching();
-            if (TrainIrControlPanel.expanded()) TrainIrControlPanel.toggle();
+            TrainControlPanel.stopSearching();
+            if (TrainControlPanel.expanded()) TrainControlPanel.toggle();
         }
         collapseFrom = layout.collapse;
         collapsed = !collapsed;
@@ -150,7 +150,7 @@ public final class TrainDrivingOverlay {
         var layout = layout();
         if (layout.collapseContains(x, y)) return true;
         if (!layout.expanded()) return false;
-        return layout.desk().contains(x, y) || layout.monitor().contains(x, y) || TrainIrControlPanel.contains(x, y);
+        return layout.desk().contains(x, y) || layout.monitor().contains(x, y) || TrainControlPanel.contains(x, y);
     }
 
     static Box controlPanelBounds() {
@@ -212,10 +212,10 @@ public final class TrainDrivingOverlay {
             collapseButton(graphics, layout.leftCollapse(), mouseX, mouseY);
             collapseButton(graphics, layout.rightCollapse(), mouseX, mouseY);
             if (layout.collapseContains(mouseX, mouseY)
-                    || (layout.expanded() && !TrainIrControlPanel.contains(mouseX, mouseY))) {
+                    || (layout.expanded() && !TrainControlPanel.contains(mouseX, mouseY))) {
                 tooltip(graphics, font, layout, state, partialTick, mouseX, mouseY);
             }
-            if (layout.expanded()) TrainIrControlPanel.render(graphics, mouseX, mouseY);
+            if (layout.expanded()) TrainControlPanel.render(graphics, mouseX, mouseY);
         } finally {
             graphics.flush();
         }
@@ -399,16 +399,8 @@ public final class TrainDrivingOverlay {
                 !state.emergency() || state.speed() == 0, RED, mouseX, mouseY);
         lightButton(graphics, font, layout.headLight(), true, TrainDrivingClient.headLightOn(), mouseX, mouseY);
         lightButton(graphics, font, layout.tailLight(), false, TrainDrivingClient.tailLightOn(), mouseX, mouseY);
-        var vehicle = TrainDrivingClient.riddenVehicle();
-        if (vehicle.hasPantographControl()) {
-            boolean raised = vehicle.pantographTargetRaised();
-            var control = layout.controlPanel();
-            button(graphics, font, control, text("pantograph"), true, raised ? CYAN : MUTED, mouseX, mouseY);
-            if (raised) buttonIndicator(graphics, control, CYAN);
-        } else {
-            button(graphics, font, layout.controlPanel(), TrainIrControlPanel.text("title"), TrainIrControlPanel.available(),
-                    TrainIrControlPanel.expanded() ? CYAN : MUTED, mouseX, mouseY);
-        }
+        button(graphics, font, layout.controlPanel(), TrainControlPanel.text("title"), TrainControlPanel.available(),
+                TrainControlPanel.expanded() ? CYAN : MUTED, mouseX, mouseY);
         if (state.emergency()) buttonIndicator(graphics, layout.emergency(), RED);
     }
 
@@ -516,9 +508,7 @@ public final class TrainDrivingOverlay {
         } else if (layout.tailLight().contains(mouseX, mouseY)) {
             tip = text("light_hint", text("tail_light"), text(TrainDrivingClient.riddenVehicle().isTailLightOn() ? "light_on" : "light_off"));
         } else if (layout.controlPanel().contains(mouseX, mouseY)) {
-            var vehicle = TrainDrivingClient.riddenVehicle();
-            tip = vehicle.hasPantographControl() ? text(vehicle.pantographTargetRaised() ? "pantograph_lower" : "pantograph_raise")
-                    : TrainIrControlPanel.text(TrainIrControlPanel.available() ? "hint" : "unavailable");
+            tip = TrainControlPanel.hint();
         } else if (layout.leftDoor().contains(mouseX, mouseY)) {
             tip = doorHint(VehicleDoor.LEFT, partialTick);
         } else if (layout.rightDoor().contains(mouseX, mouseY)) {
@@ -546,16 +536,11 @@ public final class TrainDrivingOverlay {
             toggleCollapsed(layout);
             return;
         }
-        if (!layout.expanded() || TrainIrControlPanel.click(mouseX, mouseY)) return;
+        if (!layout.expanded() || TrainControlPanel.click(mouseX, mouseY)) return;
         if (layout.controlPanel().contains(mouseX, mouseY)) {
             release();
-            var vehicle = TrainDrivingClient.riddenVehicle();
-            if (vehicle.hasPantographControl()) {
-                TrainDrivingClient.send(vehicle.pantographTargetRaised() ? Action.PANTOGRAPH_LOWER : Action.PANTOGRAPH_RAISE);
-            } else {
-                TrainIrControlPanel.toggle();
-                TrainCursorClient.update();
-            }
+            TrainControlPanel.toggle();
+            TrainCursorClient.update();
             return;
         }
         if (layout.monitor.contains(mouseX, mouseY)) {
@@ -610,7 +595,7 @@ public final class TrainDrivingOverlay {
 
     public static void scroll(double mouseX, double mouseY, double delta) {
         var layout = layout();
-        if (!layout.expanded() || TrainIrControlPanel.scroll(mouseX, mouseY, delta)) return;
+        if (!layout.expanded() || TrainControlPanel.scroll(mouseX, mouseY, delta)) return;
         var state = TrainDrivingClient.state();
         if (draggingPower != null || draggingReverser || delta == 0) return;
         if (layout.reverser().contains(mouseX, mouseY)) {
@@ -659,7 +644,7 @@ public final class TrainDrivingOverlay {
     }
 
     public static void release() {
-        TrainIrControlPanel.finishDrag();
+        TrainControlPanel.finishDrag();
         if (draggingPower != null) TrainDrivingClient.send(Action.HANDLE_RELEASE);
         draggingPower = null;
         draggingReverser = false;
@@ -668,7 +653,7 @@ public final class TrainDrivingOverlay {
     }
 
     public static void clear() {
-        TrainIrControlPanel.reset();
+        TrainControlPanel.reset();
         displayed = null;
         language = null;
         values = null;

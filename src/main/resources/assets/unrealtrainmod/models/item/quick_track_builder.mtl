@@ -1,0 +1,56 @@
+# Albedo from the item texture variable.
+
+newmtl Graphite_powder_coat
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Dark_machined_steel
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Recesses
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Cyan_window_surround
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Cyan_guide_insert
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Brushed_machine_edges
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Construction_amber
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Warm_cast_housing
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Enamel_markings
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Display_glass
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture
+
+newmtl Grip_rubber
+Kd 1.0 1.0 1.0
+d 1.0
+map_Kd #texture

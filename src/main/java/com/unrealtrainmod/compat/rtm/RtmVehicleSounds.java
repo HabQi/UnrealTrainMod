@@ -29,6 +29,25 @@ public record RtmVehicleSounds(VehicleSoundSequence horn, VehicleSoundSequence b
     private static final int LOCAL_DISTANCE = 32;
     private static final String NJ01_SCRIPT = "scripts/sound_NJ01A.js";
 
+    public boolean playableAnnouncement(int index) {
+        return index >= 0 && index < announcements.size() && announcements.get(index).sound() != null;
+    }
+
+    public int selectedAnnouncement(int index) {
+        return playableAnnouncement(index) ? index : stepAnnouncement(-1, 1);
+    }
+
+    /** Traverse the original indices while skipping missing audio. */
+    public int stepAnnouncement(int from, int direction) {
+        int count = announcements.size();
+        int index = from >= 0 && from < count ? from : direction > 0 ? count - 1 : 0;
+        for (int i = 0; i < count; i++) {
+            index = Math.floorMod(index + direction, count);
+            if (playableAnnouncement(index)) return index;
+        }
+        return -1;
+    }
+
     static RtmVehicleSounds read(JsonObject json, PackageArchive archive, String prefix, PackageAsset config,
                                  RtmSoundResources resources) {
         boolean nj01 = NJ01_SCRIPT.equals(string(json.get("soundScriptPath")));

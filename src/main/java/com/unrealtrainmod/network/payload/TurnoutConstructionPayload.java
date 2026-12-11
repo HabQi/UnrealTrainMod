@@ -19,8 +19,8 @@ import net.minecraft.resources.ResourceLocation;
 
 /** Private draft. Controls are present only once the server has assigned ports. */
 public record TurnoutConstructionPayload(ResourceLocation dimension, UUID revision, TrackConstructionType kind,
-        List<TrackPlacementEndpoint> points, double gauge, List<TrackCurveParameters> curves, boolean resolved, boolean alternate,
-        Feedback feedback, Feedback validation)
+        List<TrackPlacementEndpoint> points, List<Float> placementYaws, double gauge, List<TrackCurveParameters> curves,
+        boolean resolved, boolean alternate, Feedback feedback, Feedback validation)
         implements CustomPacketPayload {
     public static final Type<TurnoutConstructionPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "turnout_construction"));
@@ -31,7 +31,10 @@ public record TurnoutConstructionPayload(ResourceLocation dimension, UUID revisi
                 b.writeBoolean(p.kind() != null);
                 if (p.kind() != null) b.writeEnum(p.kind());
                 b.writeVarInt(p.points().size());
-                for (var point : p.points()) TrackConstructionPayload.writeEndpoint(b, point);
+                for (int i = 0; i < p.points().size(); i++) {
+                    TrackConstructionPayload.writeEndpoint(b, p.points().get(i));
+                    b.writeFloat(p.placementYaws().get(i));
+                }
                 b.writeBoolean(p.ordered());
                 for (var curve : p.curves()) TrackPayloadCodec.writeCurve(b, curve);
                 b.writeDouble(p.gauge());
@@ -46,15 +49,19 @@ public record TurnoutConstructionPayload(ResourceLocation dimension, UUID revisi
                 int count = b.readVarInt();
                 if (count < 0 || count > 4) throw new IllegalArgumentException("Invalid structure draft point count");
                 var points = new ArrayList<TrackPlacementEndpoint>(count);
+                var placementYaws = new ArrayList<Float>(count);
                 var curves = new ArrayList<TrackCurveParameters>(count);
                 for (int i = 0; i < count; i++) {
                     points.add(java.util.Objects.requireNonNull(TrackConstructionPayload.readEndpoint(b)));
+                    float yaw = b.readFloat();
+                    if (!Float.isFinite(yaw)) throw new IllegalArgumentException("Invalid turnout marker yaw");
+                    placementYaws.add(yaw);
                 }
                 if (b.readBoolean()) {
                     if (kind == null || count != kind.pointCount()) throw new IllegalArgumentException("Incomplete ordered structure");
                     for (int i = 0; i < count; i++) curves.add(TrackPayloadCodec.readCurve(b));
                 }
-                return new TurnoutConstructionPayload(dimension, revision, kind, points, b.readDouble(), curves,
+                return new TurnoutConstructionPayload(dimension, revision, kind, points, placementYaws, b.readDouble(), curves,
                         b.readBoolean(), b.readBoolean(), b.readEnum(Feedback.class), b.readEnum(Feedback.class));
             });
     public boolean ordered() { return !curves.isEmpty(); }

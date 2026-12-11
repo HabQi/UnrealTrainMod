@@ -6,8 +6,8 @@ package com.unrealtrainmod.client;
 
 import com.mojang.blaze3d.platform.InputConstants;
 import com.unrealtrainmod.client.gui.TrainDrivingOverlay;
-import com.unrealtrainmod.client.gui.TrainIrControlPanel;
-import com.unrealtrainmod.client.gui.TrainIrControlScreen;
+import com.unrealtrainmod.client.gui.TrainControlPanel;
+import com.unrealtrainmod.client.gui.TrainControlPanelScreen;
 import com.unrealtrainmod.compat.ir.IrInteractionRules;
 import java.util.Objects;
 import java.util.UUID;
@@ -44,13 +44,13 @@ public final class TrainCursorClient {
         var mc = Minecraft.getInstance();
         var player = mc.player;
         return mc.level != null && player != null && player.isAlive() && !player.isSpectator()
-                && (mc.screen == null || mc.screen instanceof TrainIrControlScreen) && mc.getOverlay() == null
+                && (mc.screen == null || mc.screen instanceof TrainControlPanelScreen) && mc.getOverlay() == null
                 && mc.isWindowActive() && !mc.isPaused()
                 && (TrainDrivingClient.consoleVisible() || mc.options.getCameraType().isFirstPerson() && IrInteractionRules.holdingKey(player));
     }
 
     public static boolean usingCursor() {
-        return eligible() && (cursorOwned || Minecraft.getInstance().screen instanceof TrainIrControlScreen);
+        return eligible() && (cursorOwned || Minecraft.getInstance().screen instanceof TrainControlPanelScreen);
     }
 
     public static boolean modelInput() { return usingCursor() && CURSOR.isDown(); }
@@ -60,15 +60,15 @@ public final class TrainCursorClient {
         if (!eligible()) CURSOR.setDown(false);
         boolean requested = eligible() && CURSOR.isDown();
         if (!TrainDrivingClient.consoleVisible()) TrainDrivingOverlay.release();
-        if (mc.screen instanceof TrainIrControlScreen screen) {
+        if (mc.screen instanceof TrainControlPanelScreen screen) {
             cursorOwned = false;
-            if (eligible() && TrainDrivingClient.consoleVisible() && TrainIrControlPanel.expanded()
+            if (eligible() && TrainDrivingClient.consoleVisible() && TrainControlPanel.expanded()
                     && (requested || screen.searching())) return;
             screen.closeInput();
         }
-        if (requested && TrainDrivingClient.consoleVisible() && TrainIrControlPanel.expanded() && mc.screen == null) {
+        if (requested && TrainDrivingClient.consoleVisible() && TrainControlPanel.expanded() && mc.screen == null) {
             release();
-            mc.setScreen(new TrainIrControlScreen());
+            mc.setScreen(new TrainControlPanelScreen());
             // Opening a Screen clears mappings, including the cursor key that is still held.
             CURSOR.setDown(true);
             cursorOwned = false;
@@ -107,14 +107,14 @@ public final class TrainCursorClient {
     }
 
     public static boolean keyEvent(InputEvent.Key event) {
-        if (Minecraft.getInstance().screen instanceof TrainIrControlScreen) return false;
+        if (Minecraft.getInstance().screen instanceof TrainControlPanelScreen) return false;
         if (key(event.getKey(), event.getScanCode(), event.getAction() != GLFW.GLFW_RELEASE)) return true;
         update();
         return false;
     }
 
     public static boolean mouseEvent(InputEvent.MouseButton.Pre event) {
-        if (Minecraft.getInstance().screen instanceof TrainIrControlScreen) return false;
+        if (Minecraft.getInstance().screen instanceof TrainControlPanelScreen) return false;
         if (eligible() && mouseKey(event.getButton(), event.getAction() != GLFW.GLFW_RELEASE)) {
             event.setCanceled(true);
             return true;
@@ -131,7 +131,7 @@ public final class TrainCursorClient {
 
     public static boolean scrollEvent(InputEvent.MouseScrollingEvent event) {
         update();
-        if (Minecraft.getInstance().screen instanceof TrainIrControlScreen || !usingCursor()) return false;
+        if (Minecraft.getInstance().screen instanceof TrainControlPanelScreen || !usingCursor()) return false;
         event.setCanceled(true);
         scroll(mouseX(), mouseY(), event.getScrollDeltaY());
         return true;
@@ -146,7 +146,7 @@ public final class TrainCursorClient {
 
     public static void drag(double x, double y) {
         if (!usingCursor()) return;
-        TrainIrControlPanel.drag(x, y);
+        TrainControlPanel.drag(x, y);
         TrainDrivingOverlay.drag(y);
         IrControlInteraction.drag(x, y);
     }
@@ -176,7 +176,7 @@ public final class TrainCursorClient {
     }
 
     public static void openingScreen(ScreenEvent.Opening event) {
-        if (event.getNewScreen() != null && !(event.getNewScreen() instanceof TrainIrControlScreen)) {
+        if (event.getNewScreen() != null && !(event.getNewScreen() instanceof TrainControlPanelScreen)) {
             release(); CURSOR.setDown(false);
         }
     }

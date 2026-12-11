@@ -14,6 +14,8 @@ import java.util.function.Predicate;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
 import com.unrealtrainmod.entity.TrainEntity;
+import com.unrealtrainmod.vehicle.VehicleCatalog;
+import com.unrealtrainmod.vehicle.VehiclePartRole;
 import com.unrealtrainmod.vehicle.VehiclePose;
 import com.unrealtrainmod.model.ModelSource;
 import net.minecraft.client.Minecraft;
@@ -28,6 +30,7 @@ import net.neoforged.neoforge.event.level.LevelEvent;
 public final class TrainModelRenderer {
     private static final ModelRenderQueue WORLD = new ModelRenderQueue();
     private static final SurfaceLighting ROLLSIGN_FULL_BRIGHT = new SurfaceLighting(1, 0);
+    private static final SurfaceLighting RTM_INTERIOR_FILL = new SurfaceLighting(0, 1);
 
     private TrainModelRenderer() {}
 
@@ -58,6 +61,11 @@ public final class TrainModelRenderer {
         queue.lights(entity == null ? 0 : entity.lights());
         Detail highest = null;
         boolean forceFull = entity == null || forceFullDetail(entity);
+        var definition = entity == null ? null : VehicleCatalog.find(entity.getModelId());
+        var controls = definition == null ? null : definition.rtmControls();
+        int bodyLight = controls != null && controls.interiorLights() && entity.rtmInteriorLight() != 0
+                ? RTM_INTERIOR_FILL.light(light) : light;
+        boolean customButtons = controls != null && !controls.buttons().isEmpty();
         try {
             for (var instance : model.instances()) {
                 long poseStart = stats == null ? 0L : System.nanoTime();
@@ -65,8 +73,11 @@ public final class TrainModelRenderer {
                 try {
                     transformInstance(instance, vehiclePose, pose);
                     if (stats != null) stats.addPose(System.nanoTime() - poseStart);
-                    var actual = submitWorldPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light,
-                            forceFull ? Detail.FULL : requested, forceFull, submitter, waitForReduced);
+                    int partLight = instance.definition().role() == VehiclePartRole.BODY ? bodyLight : light;
+                    boolean liveScript = customButtons && instance.hasRenderScript();
+                    boolean full = forceFull || liveScript;
+                    var actual = submitWorldPart(queue, model, instance, vehiclePose, entity, partialTick, pose, partLight,
+                            full ? Detail.FULL : requested, full, submitter, waitForReduced);
                     if (actual != null && (highest == null || actual.ordinal() > highest.ordinal())) highest = actual;
                 } finally {
                     pose.popPose();

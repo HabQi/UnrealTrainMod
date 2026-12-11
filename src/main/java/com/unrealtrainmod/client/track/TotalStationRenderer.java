@@ -48,14 +48,26 @@ import org.lwjgl.opengl.GL30;
 /** A shared, transient endpoint instrument. Model and beam use the same optical axis. */
 public final class TotalStationRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger("UnrealTrainMod/Construction");
-    private static final ModelResourceLocation BASE = model("total_station_base");
-    private static final ModelResourceLocation TELESCOPE = model("total_station_telescope");
     private static final double FOOT_OFFSET = -0.3;
     private static final double PIVOT_HEIGHT = 1.38;
     private static final double LENS_FORWARD = 0.16;
     private static final double BEAM_LENGTH = 4;
     private static final ModelRenderQueue QUEUE = new ModelRenderQueue("construction");
-    private static Entry base, telescope;
+
+    enum Variant {
+        TRACK("total_station"),
+        TURNOUT("total_station_turnout");
+
+        private final ModelResourceLocation baseModel;
+        private final ModelResourceLocation telescopeModel;
+        private Entry base;
+        private Entry telescope;
+
+        Variant(String name) {
+            baseModel = model(name + "_base");
+            telescopeModel = model(name + "_telescope");
+        }
+    }
 
     private static final class Entry {
         final List<BakedQuad> quads;
@@ -82,15 +94,19 @@ public final class TotalStationRenderer {
     }
 
     public static void registerModels(ModelEvent.RegisterAdditional event) {
-        event.register(BASE);
-        event.register(TELESCOPE);
+        for (var variant : Variant.values()) {
+            event.register(variant.baseModel);
+            event.register(variant.telescopeModel);
+        }
     }
 
     /** Capture immutable indexed geometry once for this baked resource generation. */
     public static void onModelsBaked(ModelEvent.BakingCompleted event) {
         close();
-        base = new Entry(event.getModelManager().getModel(BASE));
-        telescope = new Entry(event.getModelManager().getModel(TELESCOPE));
+        for (var variant : Variant.values()) {
+            variant.base = new Entry(event.getModelManager().getModel(variant.baseModel));
+            variant.telescope = new Entry(event.getModelManager().getModel(variant.telescopeModel));
+        }
     }
 
     public static void onLevelUnload(LevelEvent.Unload event) {
@@ -102,20 +118,31 @@ public final class TotalStationRenderer {
     private static void releaseGpu() {
         RenderSystem.assertOnRenderThread();
         QUEUE.close();
-        for (var entry : new Entry[]{base, telescope}) {
-            if (entry == null) continue;
-            if (entry.gpu != null) { entry.gpu.close(); entry.gpu = null; }
-            entry.uploadAttempted = false;
-            if (entry.geometry != null) for (var batch : entry.geometry.batches()) {
-                IrisGeometryCache.releaseMesh(batch.mesh());
-            }
+        for (var variant : Variant.values()) {
+            releaseGpu(variant.base);
+            releaseGpu(variant.telescope);
         }
         ConstructionRenderStats.reset();
     }
 
+    private static void releaseGpu(Entry entry) {
+        if (entry == null) return;
+        if (entry.gpu != null) {
+            entry.gpu.close();
+            entry.gpu = null;
+        }
+        entry.uploadAttempted = false;
+        if (entry.geometry != null) for (var batch : entry.geometry.batches()) {
+            IrisGeometryCache.releaseMesh(batch.mesh());
+        }
+    }
+
     public static void close() {
         releaseGpu();
-        base = telescope = null;
+        for (var variant : Variant.values()) {
+            variant.base = null;
+            variant.telescope = null;
+        }
     }
 
     record Placement(TrackVector endpoint, TrackVector direction, float yaw, float pitch) {}
@@ -134,7 +161,7 @@ public final class TotalStationRenderer {
         return new TrackVector(-Math.sin(angle), 0, Math.cos(angle));
     }
 
-    static void render(List<Placement> stations, Vec3 camera, MultiBufferSource.BufferSource buffers) {
+    static void render(Variant variant, List<Placement> stations, Vec3 camera, MultiBufferSource.BufferSource buffers) {
         var level = Minecraft.getInstance().level;
         if (level == null) return;
         long start = ConstructionRenderStats.begin();
@@ -142,9 +169,9 @@ public final class TotalStationRenderer {
         boolean shadow = iris && IrisCompat.shadowPass();
         try {
             var draws = new ArrayList<PartDraw>(stations.size() * 2);
-            for (var station : stations) prepare(level, station, camera, draws);
+            for (var station : stations) prepare(variant, level, station, camera, draws);
             var fallbacks = new ArrayList<Fallback>();
-            if (iris) renderIris(draws, fallbacks, buffers, shadow);
+            if (iris) renderIris(variant, draws, fallbacks, buffers, shadow);
             else {
                 renderNative(draws, fallbacks, shadow);
                 renderFallbacks(fallbacks, buffers, shadow);
@@ -155,18 +182,18 @@ public final class TotalStationRenderer {
         }
     }
 
-    private static void prepare(ClientLevel level, Placement station, Vec3 camera, List<PartDraw> draws) {
+    private static void prepare(Variant variant, ClientLevel level, Placement station, Vec3 camera, List<PartDraw> draws) {
         var endpoint = station.endpoint();
         int light = LevelRenderer.getLightColor(level,
                 BlockPos.containing(endpoint.x(), endpoint.y() + FOOT_OFFSET + PIVOT_HEIGHT, endpoint.z()));
         var pose = new PoseStack();
         pose.translate(endpoint.x() - camera.x, endpoint.y() + FOOT_OFFSET - camera.y, endpoint.z() - camera.z);
         pose.mulPose(Axis.YP.rotation(station.yaw()));
-        draws.add(new PartDraw(base, pose.last().copy(), light));
+        draws.add(new PartDraw(variant.base, pose.last().copy(), light));
         pose.translate(0, PIVOT_HEIGHT, 0);
         pose.mulPose(Axis.XP.rotation(station.pitch()));
         pose.translate(0, -PIVOT_HEIGHT, 0);
-        draws.add(new PartDraw(telescope, pose.last().copy(), light));
+        draws.add(new PartDraw(variant.telescope, pose.last().copy(), light));
     }
 
     private static void renderNative(List<PartDraw> draws, List<Fallback> fallbacks, boolean shadow) {
@@ -204,17 +231,17 @@ public final class TotalStationRenderer {
         return entry.gpu != null;
     }
 
-    private static void renderIris(List<PartDraw> draws, List<Fallback> fallbacks,
+    private static void renderIris(Variant variant, List<PartDraw> draws, List<Fallback> fallbacks,
                                    MultiBufferSource.BufferSource buffers, boolean shadow) {
         try (var scope = IrisDrawScope.preview()) {
-            var baseMeshes = irisMeshes(base);
-            var telescopeMeshes = irisMeshes(telescope);
-            if (irisPending(base) || irisPending(telescope)) return;
+            var baseMeshes = irisMeshes(variant.base);
+            var telescopeMeshes = irisMeshes(variant.telescope);
+            if (irisPending(variant.base) || irisPending(variant.telescope)) return;
             var view = RenderSystem.getModelViewMatrix();
             var projection = RenderSystem.getProjectionMatrix();
             for (var draw : draws) {
                 var entry = draw.entry();
-                var meshes = entry == base ? baseMeshes : telescopeMeshes;
+                var meshes = entry == variant.base ? baseMeshes : telescopeMeshes;
                 if (meshes == null) {
                     fallbacks.add(new Fallback(draw, entry.geometry == null ? ConstructionRenderStats.Reason.GEOMETRY
                             : ConstructionRenderStats.Reason.IRIS_CACHE));

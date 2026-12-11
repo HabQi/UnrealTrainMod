@@ -102,7 +102,9 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
             feedback = Component.translatable("blueprint.copy_clears_connections"); rebuild();
         });
         button(478, 8, 148, cross ? "blueprint.cross_connections" : "blueprint.section", () -> {
-            cross = !cross; selectTool(true);
+            cross = !cross;
+            threeD = false;
+            selectTool(true);
         });
         button(8, 36, 80, "blueprint.insulators", () -> selectTool(false)).active = wireTool;
         button(92, 36, 86, "blueprint.wires", () -> selectTool(true)).active = !wireTool;
@@ -111,13 +113,15 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
         search.setMaxLength(128); search.setValue(query); addRenderableWidget(search);
         resources = new TrainListWidget<>(minecraft, listWidth, layoutHeight - 126, WiringCatalog.all(wireTool), d -> d.config().archive(),
                 d -> Component.literal(d.name()), d -> d.tags() + " " + d.id(), d -> ClientButtonTextureManager.INSTANCE.texture(d.buttonTexture()),
-                d -> { resource = d; firstEndpoint = null; feedback = Component.empty(); rebuild(); }, Component.translatable("wiring.unrealtrainmod.empty"), false);
+                d -> { resource = d; firstEndpoint = null; feedback = Component.empty(); rebuild(); },
+                Component.translatable("wiring.unrealtrainmod.empty"), TrainListWidget.Layout.SPACED);
         resources.setRectangle(listWidth, layoutHeight - 126, 8, 84); resources.filter(query); resources.select(resource);
         search.setResponder(resources::filter); addRenderableWidget(resources);
         if (canvas == null) canvas = new BlueprintCanvas(this); canvas.setRectangle(canvasWidth, layoutHeight - 92, canvasX, 62); addRenderableWidget(canvas); canvas.rebuild();
         button(canvasX, 36, 83, "blueprint.reset_view", () -> canvas.reset());
         button(canvasX + 88, 36, 83, snap ? "blueprint.snap_on" : "blueprint.snap_off", () -> { snap = !snap; rebuild(); });
-        button(canvasX + 176, 36, 92, threeD ? "blueprint.front_view" : "blueprint.three_d", () -> { threeD = !threeD; rebuild(); });
+        String viewButton = threeD ? (cross ? "blueprint.cross_view" : "blueprint.front_view") : "blueprint.three_d";
+        button(canvasX + 176, 36, 92, viewButton, () -> { threeD = !threeD; rebuild(); });
         button(right, 36, 66, "blueprint.parts", () -> selectTool(false)).active = property != 0;
         button(right + 70, 36, 66, "blueprint.tracks", () -> { property = 1; rebuild(); }).active = property != 1;
         button(right + 140, 36, 66, "blueprint.links", () -> selectTool(true)).active = property != 2;

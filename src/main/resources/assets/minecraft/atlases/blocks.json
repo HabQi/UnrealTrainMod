@@ -3,6 +3,10 @@
     {
       "type": "minecraft:single",
       "resource": "unrealtrainmod:construction/total_station"
+    },
+    {
+      "type": "minecraft:single",
+      "resource": "unrealtrainmod:construction/total_station_turnout"
     }
   ]
 }

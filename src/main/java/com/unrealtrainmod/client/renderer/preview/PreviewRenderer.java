@@ -23,6 +23,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.renderer.GameRenderer;
 import net.neoforged.neoforge.client.GlStateBackup;
 import org.joml.Matrix4f;
+import org.joml.Quaternionf;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL15;
@@ -43,28 +44,36 @@ public final class PreviewRenderer implements AutoCloseable {
     private static final float[] DEPTH_CLEAR = {1};
     private TextureTarget target;
 
-    /** Front elevation with a stable block-to-pixel mapping for engineering editors. */
+    /** Orthographic view with a screen-aligned center and a stable block-to-pixel mapping. */
     public void renderOrthographic(GuiGraphics graphics, int x, int y, int width, int height,
-                                   double centerX, double centerY, double pixelsPerBlock, Consumer<PoseStack> drawScene) {
-        render(graphics, x, y, width, height, ModelBounds.MISSING, new PreviewCamera(), ignored -> {
+                                   double centerX, double centerY, double pixelsPerBlock, Quaternionf rotation,
+                                   Consumer<PoseStack> drawScene) {
+        renderPreview(graphics, x, y, width, height, () -> {
             float halfWidth = (float)(width / (2 * pixelsPerBlock));
             float halfHeight = (float)(height / (2 * pixelsPerBlock));
             RenderSystem.setProjectionMatrix(new Matrix4f().ortho(-halfWidth, halfWidth, -halfHeight, halfHeight, .05f, 4096),
                     VertexSorting.DISTANCE_TO_ORIGIN);
-            var pose = new PoseStack(); pose.translate(-centerX, -centerY, -2048);
+            var pose = new PoseStack();
+            pose.translate(-centerX, -centerY, -2048);
+            pose.mulPose(rotation);
             drawScene.accept(pose);
         });
     }
 
     public void render(GuiGraphics graphics, int x, int y, int width, int height,
                        ModelBounds bounds, PreviewCamera camera, Consumer<PoseStack> drawScene) {
+        renderPreview(graphics, x, y, width, height,
+                () -> drawScene.accept(perspectivePose(bounds, camera, target.width, target.height)));
+    }
+
+    private void renderPreview(GuiGraphics graphics, int x, int y, int width, int height, Runnable drawScene) {
         graphics.flush();
         var minecraft = Minecraft.getInstance();
         double scale = minecraft.getWindow().getGuiScale();
         int targetWidth = Math.max(1, (int)Math.ceil(width * scale));
         int targetHeight = Math.max(1, (int)Math.ceil(height * scale));
         renderScene(targetWidth, targetHeight, false, () -> {
-            drawScene.accept(perspectivePose(bounds, camera, targetWidth, targetHeight));
+            drawScene.run();
             return null;
         });
 

@@ -132,7 +132,8 @@ final class RtmVehicleAdapter {
                     GsonHelper.getAsString(json, "trainType", ""), parts, bounds,
                     readMotionSpec(json, bounds, bogiePositions, front, rear), VehiclePerformanceSpec.DEFAULT,
                     readInteriorSpec(json, bounds, name), com.unrealtrainmod.compat.ir.IrVehicleDefinition.NONE,
-                    RtmRollsign.read(json, archive, prefix, config), RtmVehicleSounds.read(json, archive, prefix, config, sounds));
+                    RtmRollsign.read(json, archive, prefix, config), RtmVehicleSounds.read(json, archive, prefix, config, sounds),
+                    RtmVehicleControls.read(json));
             definitions.put(id, definition);
             report.registered(LoadReport.Kind.RTM_VEHICLE);
         } catch (IOException | RuntimeException exception) {

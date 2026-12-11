@@ -22,6 +22,7 @@ public final class CrowbarItem extends Item {
 
     public InteractionResult useOnTrain(Player player, TrainEntity entity) {
         if (player.isSpectator() || !player.mayBuild()) return InteractionResult.FAIL;
+        if (player.isShiftKeyDown()) return InteractionResult.sidedSuccess(entity.level().isClientSide);
         if (entity.level() instanceof ServerLevel server) {
             try {
                 var end = TrainManager.nearestCoupler(entity, player.position());

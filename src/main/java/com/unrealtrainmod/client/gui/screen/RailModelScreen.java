@@ -85,13 +85,12 @@ public final class RailModelScreen extends BaseTrainScreen {
 
     @Override
     protected void buildWidgets() {
-        int listWidth = Math.min(200, Math.max(90, (panelWidth - 30) * 2 / 5))
-                + TrainListWidget.SCROLLBAR_GUTTER;
+        int listWidth = TrainListWidget.modelPickerWidth(panelWidth);
         if (search == null) {
             list = new TrainListWidget<>(minecraft, listWidth, 100, models,
                     RailSelection::group, RailSelection::groupName, RailSelection::name,
                     RailSelection::detail, ClientThumbnailManager.INSTANCE::railSelectionImage, this::selectModel,
-                    Component.translatable("gui.unrealtrainmod.rail_models.empty"), false);
+                    Component.translatable("gui.unrealtrainmod.rail_models.empty"), TrainListWidget.Layout.COMPACT);
             list.select(selected);
             list.filter("");
             search = new TrainEditBox(font, 0, 0, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));

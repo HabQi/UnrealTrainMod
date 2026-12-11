@@ -49,13 +49,12 @@ public final class WiringModelScreen extends BaseTrainScreen implements WiringCl
     }
     @Override protected void buildWidgets() {
         int gap = GuiTheme.PADDING;
-        int listWidth = Math.min(200, Math.max(90, (panelWidth - gap * 3) * 2 / 5))
-                + TrainListWidget.SCROLLBAR_GUTTER;
+        int listWidth = TrainListWidget.modelPickerWidth(panelWidth);
         if (list == null) {
             list = new TrainListWidget<>(minecraft, listWidth, 100, models, d -> d.config().archive(),
                     d -> Component.literal(d.name()), d -> d.tags().isBlank() ? d.id().toString() : d.tags() + " · " + d.id(),
                     d -> ClientButtonTextureManager.INSTANCE.texture(d.buttonTexture()), this::select,
-                    Component.translatable("wiring.unrealtrainmod.empty"), false);
+                    Component.translatable("wiring.unrealtrainmod.empty"), TrainListWidget.Layout.COMPACT);
             list.select(selected); list.filter(""); preview = new WiringPreviewWidget();
             preview.model(selected == null ? null : selected.id());
             search = new TrainEditBox(font, 0, 0, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));

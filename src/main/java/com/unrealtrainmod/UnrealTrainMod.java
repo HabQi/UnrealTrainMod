@@ -122,6 +122,7 @@ public class UnrealTrainMod {
             .displayItems((parameters, output) -> {
                 output.accept(VEHICLE_PLACER.get());
                 output.accept(TRACK_BUILDER.get());
+                output.accept(TURNOUT_BUILDER.get());
                 output.accept(QUICK_TRACK_BUILDER.get());
                 output.accept(RAIL_PLACER.get());
                 output.accept(TRACK_WRENCH.get());
@@ -129,7 +130,6 @@ public class UnrealTrainMod {
                 output.accept(WIRE.get());
                 output.accept(BLUEPRINT.get());
                 output.accept(BLUEPRINT_PLACER.get());
-                output.accept(TURNOUT_BUILDER.get());
                 output.accept(HACKSAW.get());
                 output.accept(CROWBAR.get());
                 output.accept(VEHICLE_MOVER.get());

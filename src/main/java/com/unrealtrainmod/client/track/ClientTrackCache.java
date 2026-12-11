@@ -4,14 +4,19 @@
  */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.track.assembly.TrackAssemblyType;
 import com.unrealtrainmod.network.TrackSyncEvent;
 import com.unrealtrainmod.network.payload.TrackChunkPayload;
 import com.unrealtrainmod.network.payload.TrackChunkUnloadPayload;
 import com.unrealtrainmod.network.payload.TrackSegmentRemovePayload;
+import com.unrealtrainmod.registry.ModDataComponents;
 import com.unrealtrainmod.track.TrackSegmentData;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
+import com.unrealtrainmod.track.geometry.TrackProjection;
+import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.assembly.TrackAssemblyInstance;
+import com.unrealtrainmod.track.block.TrackBlockVolume;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
 import com.unrealtrainmod.track.assembly.SwitchPosition;
 import com.unrealtrainmod.compat.rtm.script.RailScriptRuntime;
@@ -35,11 +40,15 @@ import java.util.Set;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
+import net.minecraft.core.BlockPos;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
 import net.minecraft.server.packs.resources.ResourceManagerReloadListener;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ChunkPos;
+import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.BlockHitResult;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -86,6 +95,53 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
     }
 
     private ClientTrackCache() {}
+
+    private record RailPick(UUID segmentId, String modelId, double distanceSquared) {
+        private static RailPick nearer(RailPick current, UUID id, String model, TrackGeometry geometry,
+                                       BlockPos pos, TrackVector point) {
+            double at = TrackProjection.closestDistance(geometry, point);
+            double distance = TrackProjection.squaredDistance(geometry.sample(at).position(), point);
+            if (current != null && (distance > current.distanceSquared
+                    || distance == current.distanceSquared && id.compareTo(current.segmentId) >= 0)) return current;
+            return TrackBlockVolume.create(geometry).containsKey(pos) ? new RailPick(id, model, distance) : current;
+        }
+    }
+
+    public ItemStack pickRail(LevelReader level, BlockHitResult hit) {
+        if (level != world) return ItemStack.EMPTY;
+        var pos = hit.getBlockPos();
+        var location = hit.getLocation();
+        var point = new TrackVector(location.x, location.y, location.z);
+        long chunk = ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4);
+        RailPick best = null;
+        // A track cell on the chunk border can belong to a centerline in the next chunk.
+        var nearby = new HashSet<UUID>();
+        for (int x = (pos.getX() - 1) >> 4; x <= (pos.getX() + 1) >> 4; x++) {
+            for (int z = (pos.getZ() - 1) >> 4; z <= (pos.getZ() + 1) >> 4; z++) {
+                nearby.addAll(chunks.getOrDefault(ChunkPos.asLong(x, z), Set.of()));
+            }
+        }
+        for (var id : nearby) {
+            var entry = entries.get(id);
+            best = RailPick.nearer(best, id, entry.data.modelId(), entry.geometry, pos, point);
+        }
+        for (var entry : assemblies.values()) {
+            if (!entry.chunks.contains(chunk)) continue;
+            var assembly = entry.data;
+            for (var path : assembly.paths().entrySet()) {
+                var parts = assembly.geometry().paths().get(path.getKey());
+                for (int i = 0; i < parts.size(); i++) {
+                    best = RailPick.nearer(best, path.getValue().steps().get(i).segmentId(),
+                            assembly.modelId(), parts.get(i), pos, point);
+                }
+            }
+        }
+        if (best == null) return ItemStack.EMPTY;
+        var stack = new ItemStack(UnrealTrainMod.RAIL_PLACER.get());
+        var modelId = best.modelId() == null ? null : ResourceLocation.tryParse(best.modelId());
+        if (modelId != null) stack.set(ModDataComponents.SELECTED_RAIL_MODEL.get(), modelId);
+        return stack;
+    }
 
     public void onSync(TrackSyncEvent event) {
         if (event.payload() instanceof TrackAssemblyPayload payload && accepts(payload.dimension())) {

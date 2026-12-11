@@ -124,7 +124,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
         VehicleScriptManager.clear();
         com.unrealtrainmod.client.renderer.IrModelRenderer.clear();
         IrControlInteraction.reset();
-        com.unrealtrainmod.client.gui.TrainIrControlPanel.reset();
+        com.unrealtrainmod.client.gui.TrainControlPanel.reset();
         ScriptDiagnostics.clear();
         models = Map.of();
         releaseSources(sources);

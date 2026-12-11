@@ -132,7 +132,8 @@ final class QuickTrackConstructionRenderer {
             int color = anchor.id().equals(draft.selected()) ? SELECTED : invalid ? INVALID : READY;
             anchors.add(new VisibleAnchor(i, TotalStationRenderer.placement(point, direction(draft, spans, i)), color));
         }
-        TotalStationRenderer.render(anchors.stream().map(VisibleAnchor::station).toList(), camera, buffers);
+        TotalStationRenderer.render(TotalStationRenderer.Variant.TRACK,
+                anchors.stream().map(VisibleAnchor::station).toList(), camera, buffers);
         var lines = buffers.getBuffer(TrackRenderTypes.PREVIEW);
         for (var anchor : anchors) TotalStationRenderer.beam(anchor.station(), camera, lines, anchor.color());
         for (var anchor : draft.anchors()) {

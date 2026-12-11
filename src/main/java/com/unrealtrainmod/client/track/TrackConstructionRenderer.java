@@ -57,7 +57,7 @@ public final class TrackConstructionRenderer {
             if (draft.end() != null) {
                 stations.add(TotalStationRenderer.placement(draft.end().position(), state.stationDirection(false)));
             }
-            TotalStationRenderer.render(stations, camera, buffers);
+            TotalStationRenderer.render(TotalStationRenderer.Variant.TRACK, stations, camera, buffers);
             var lines = buffers.getBuffer(TrackRenderTypes.PREVIEW);
             int color = invalid ? INVALID : RAIL_GREEN;
             for (var station : stations) TotalStationRenderer.beam(station, camera, lines, color);

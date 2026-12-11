@@ -11,6 +11,7 @@ import com.unrealtrainmod.network.payload.EditQuickTrackPayload;
 import com.unrealtrainmod.network.payload.QuickTrackDraftPayload;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectTrainModelPayload;
+import com.unrealtrainmod.network.payload.ChangeTrainModelPayload;
 import com.unrealtrainmod.network.payload.SelectRailModelPayload;
 import com.unrealtrainmod.network.payload.RailModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.TrackChunkPayload;
@@ -49,7 +50,7 @@ public final class ModPayloads {
     private ModPayloads() {}
 
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("59");
+        var registrar = event.registrar("63");
         com.unrealtrainmod.wiring.WiringPayloads.register(registrar);
         com.unrealtrainmod.blueprint.BlueprintPayloads.register(registrar);
         registrar.playToServer(TrainControlInputPayload.TYPE, TrainControlInputPayload.STREAM_CODEC,
@@ -113,6 +114,8 @@ public final class ModPayloads {
                 (payload, context) -> NeoForge.EVENT_BUS.post(new TrackSyncEvent(payload)));
         registrar.playToServer(SelectTrainModelPayload.TYPE, SelectTrainModelPayload.STREAM_CODEC,
                 ServerPayloadHandlers::selectTrainModel);
+        registrar.playToServer(ChangeTrainModelPayload.TYPE, ChangeTrainModelPayload.STREAM_CODEC,
+                ServerPayloadHandlers::changeTrainModel);
         registrar.playToClient(ModelSelectionResultPayload.TYPE, ModelSelectionResultPayload.STREAM_CODEC,
                 (payload, context) -> NeoForge.EVENT_BUS.post(new ModelSelectionResultEvent(payload)));
         registrar.playToClient(TrackChunkPayload.TYPE, TrackChunkPayload.STREAM_CODEC,

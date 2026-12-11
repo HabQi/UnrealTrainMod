@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.network;
 
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.client.gui.screen.TrainModelScreen;
 import com.unrealtrainmod.client.gui.screen.RailModelScreen;
 import com.unrealtrainmod.client.gui.screen.TurnoutSettingsScreen;
@@ -46,6 +47,16 @@ public final class ClientPayloadHandlers {
                 && Minecraft.getInstance().screen instanceof RailModelScreen screen) screen.acceptResult(payload);
         else if (event.payload() instanceof TurnoutSettingsResultPayload payload
                 && Minecraft.getInstance().screen instanceof TurnoutSettingsScreen screen) screen.acceptResult(payload);
+    }
+
+    public static void openTrainModelChange(PlayerInteractEvent.EntityInteract event) {
+        var minecraft = Minecraft.getInstance();
+        var player = event.getEntity();
+        if (player == minecraft.player && minecraft.screen == null && player.isShiftKeyDown() && player.mayBuild()
+                && event.getHand() == InteractionHand.MAIN_HAND && event.getItemStack().is(UnrealTrainMod.CROWBAR.get())
+                && event.getTarget() instanceof TrainEntity train && train.getModelId() != null) {
+            minecraft.setScreen(new TrainModelScreen(player.getInventory().selected, event.getItemStack(), train));
+        }
     }
 
     public static void modelSelectionResult(ModelSelectionResultEvent event) {

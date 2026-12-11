@@ -20,13 +20,14 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
-public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, UUID selected,
+public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, Tool tool, UUID selected,
         List<Anchor> anchors, List<Span> spans, double gauge, double length, double startGrade, double endGrade,
-        Feedback feedback, BlueprintPreview blueprint) implements CustomPacketPayload {
+        Feedback status, Feedback feedback, BlueprintPreview blueprint) implements CustomPacketPayload {
     public static final int MAX_ANCHORS = 32;
     public static final int MAX_BLUEPRINT_PIECES = 2048;
     public static final UUID EMPTY_REVISION = new UUID(0, 0);
 
+    public record Tool(int slot, Integer blueprintHash, ResourceLocation model) {}
     public record Anchor(UUID id, TrackPlacementEndpoint endpoint, Controls controls) {}
     public record Span(TrackGeometryDefinition geometry, Feedback status) {}
     public record Piece(double gauge, TrackVector start, TrackVector end, TrackGeometryDefinition geometry, boolean valid) {}
@@ -40,12 +41,23 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
     private static void write(RegistryFriendlyByteBuf buffer, QuickTrackDraftPayload payload) {
         buffer.writeResourceLocation(payload.dimension());
         buffer.writeUUID(payload.revision());
+        if (!payload.revision().equals(EMPTY_REVISION)) {
+            var tool = payload.tool();
+            buffer.writeByte(tool.slot());
+            buffer.writeBoolean(tool.blueprintHash() != null);
+            if (tool.blueprintHash() != null) buffer.writeInt(tool.blueprintHash());
+            else {
+                buffer.writeBoolean(tool.model() != null);
+                if (tool.model() != null) buffer.writeResourceLocation(tool.model());
+            }
+        }
         buffer.writeBoolean(payload.selected() != null);
         if (payload.selected() != null) buffer.writeUUID(payload.selected());
         buffer.writeDouble(payload.gauge());
         buffer.writeDouble(payload.length());
         buffer.writeDouble(payload.startGrade());
         buffer.writeDouble(payload.endGrade());
+        buffer.writeEnum(payload.status());
         buffer.writeEnum(payload.feedback());
         buffer.writeVarInt(payload.anchors().size());
         for (var anchor : payload.anchors()) {
@@ -87,9 +99,16 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
     private static QuickTrackDraftPayload read(RegistryFriendlyByteBuf buffer) {
         var dimension = buffer.readResourceLocation();
         var revision = buffer.readUUID();
+        Tool tool = null;
+        if (!revision.equals(EMPTY_REVISION)) {
+            int slot = buffer.readUnsignedByte();
+            if (buffer.readBoolean()) tool = new Tool(slot, buffer.readInt(), null);
+            else tool = new Tool(slot, null, buffer.readBoolean() ? buffer.readResourceLocation() : null);
+        }
         var selected = buffer.readBoolean() ? buffer.readUUID() : null;
         double gauge = buffer.readDouble(), length = buffer.readDouble();
         double startGrade = buffer.readDouble(), endGrade = buffer.readDouble();
+        var draftStatus = buffer.readEnum(Feedback.class);
         var feedback = buffer.readEnum(Feedback.class);
         int size = buffer.readVarInt();
         if (size < 0 || size > MAX_ANCHORS) throw new IllegalArgumentException("Invalid quick track anchor count");
@@ -103,8 +122,8 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
         }
         var spans = new ArrayList<Span>();
         for (int i = 1; i < size; i++) {
-            var status = buffer.readEnum(Feedback.class);
-            spans.add(new Span(buffer.readBoolean() ? TrackPayloadCodec.readGeometry(buffer) : null, status));
+            var spanStatus = buffer.readEnum(Feedback.class);
+            spans.add(new Span(buffer.readBoolean() ? TrackPayloadCodec.readGeometry(buffer) : null, spanStatus));
         }
         BlueprintPreview blueprint = null;
         if (buffer.readBoolean()) {
@@ -124,8 +143,8 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
             }
             blueprint = new BlueprintPreview(spacing, startB, List.copyOf(pieces), nodes, wires, issue);
         }
-        return new QuickTrackDraftPayload(dimension, revision, selected, List.copyOf(anchors), List.copyOf(spans),
-                gauge, length, startGrade, endGrade, feedback, blueprint);
+        return new QuickTrackDraftPayload(dimension, revision, tool, selected, List.copyOf(anchors), List.copyOf(spans),
+                gauge, length, startGrade, endGrade, draftStatus, feedback, blueprint);
     }
 
     @Override public Type<QuickTrackDraftPayload> type() { return TYPE; }

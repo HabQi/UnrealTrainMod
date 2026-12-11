@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.gui.widget;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.gui.ListEntryImage;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import java.nio.file.Path;
@@ -24,11 +25,28 @@ import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.navigation.FocusNavigationEvent;
 import net.minecraft.client.gui.navigation.ScreenDirection;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceLocation;
 
 /** Package-grouped model entries, with a retained selection independent of filtering. */
 public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidget.Row<T>> {
-    /** Extra list width reserved for the scrollbar, outside the existing row width. */
-    public static final int SCROLLBAR_GUTTER = 8;
+    public enum Layout {
+        SPACED, COMPACT, VEHICLE;
+
+        private boolean compact() { return this != SPACED; }
+    }
+
+    private static final int ARTWORK_HEIGHT = 36;
+    private static final int SCROLLBAR_WIDTH = 6;
+    // Left frame edge, scrollbar separator, scrollbar, right frame edge.
+    private static final int COMPACT_FRAME_WIDTH = 1 + 1 + SCROLLBAR_WIDTH + 1;
+    private static final ResourceLocation VEHICLE_BUTTON_BACKGROUND = ResourceLocation.fromNamespaceAndPath(
+            UnrealTrainMod.MODID, "textures/gui/button_none.png");
+
+    public static int modelPickerWidth(int panelWidth) {
+        // Preserve the artwork width that the picker used before removing its list padding.
+        int artworkWidth = Math.clamp((panelWidth - 3 * GuiTheme.PADDING) * 2 / 5 - 16, 74, 184);
+        return artworkWidth + COMPACT_FRAME_WIDTH;
+    }
 
     private final List<T> items;
     private final Function<T, String> group;
@@ -38,23 +56,24 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
     private final Function<T, ListEntryImage> image;
     private final Consumer<T> onSelect;
     private final Component emptyMessage;
-    private final boolean vehicleEntries;
+    private final Layout layout;
     private T selectedValue;
 
     public TrainListWidget(Minecraft minecraft, int width, int height, List<T> items,
                            Function<T, Path> archive, Function<T, Component> label,
                            Function<T, String> detail, Function<T, ListEntryImage> image,
-                           Consumer<T> onSelect, Component emptyMessage, boolean vehicleEntries) {
+                           Consumer<T> onSelect, Component emptyMessage, Layout layout) {
         this(minecraft, width, height, items, item -> archive.apply(item).toString(),
                 item -> Component.literal(archive.apply(item).getFileName().toString()),
-                label, detail, image, onSelect, emptyMessage, vehicleEntries);
+                label, detail, image, onSelect, emptyMessage, layout);
     }
 
     public TrainListWidget(Minecraft minecraft, int width, int height, List<T> items,
                            Function<T, String> groupKey, Function<T, Component> groupLabel, Function<T, Component> label,
                            Function<T, String> detail, Function<T, ListEntryImage> image, Consumer<T> onSelect,
-                           Component emptyMessage, boolean vehicleEntries) {
-        super(minecraft, width, height, 0, 40);
+                           Component emptyMessage, Layout layout) {
+        super(minecraft, layout.compact() ? width - COMPACT_FRAME_WIDTH : width, height, 0,
+                layout.compact() ? ARTWORK_HEIGHT : ARTWORK_HEIGHT + 4);
         this.emptyMessage = emptyMessage;
         var groups = new LinkedHashMap<String, List<T>>();
         for (var item : items) groups.computeIfAbsent(groupKey.apply(item), key -> new ArrayList<>()).add(item);
@@ -70,7 +89,7 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         this.detail = detail;
         this.image = image;
         this.onSelect = onSelect;
-        this.vehicleEntries = vehicleEntries;
+        this.layout = layout;
     }
 
     /** Compare digit runs by magnitude without converting them to fixed-width numbers. */
@@ -138,7 +157,8 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
 
     @Override
     public void setRectangle(int width, int height, int x, int y) {
-        super.setRectangle(width, height, x, y);
+        if (layout.compact()) super.setRectangle(width - COMPACT_FRAME_WIDTH, height, x + 1, y);
+        else super.setRectangle(width, height, x, y);
         clampScrollAmount();
         revealSelected();
     }
@@ -158,9 +178,20 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         }
     }
 
-    @Override public int getRowWidth() { return getWidth() - 12 - SCROLLBAR_GUTTER; }
-    @Override protected int getScrollbarPosition() { return getRight() - 7; }
+    // The native hit test uses a centered integer half-width. Include the full last column at odd widths.
+    @Override public int getRowWidth() { return layout.compact() ? getWidth() + 1 : getWidth() - 20; }
+    @Override public int getRowLeft() { return layout.compact() ? getX() : super.getRowLeft(); }
+    @Override protected int getScrollbarPosition() { return layout.compact() ? getRight() + 1 : getRight() - 7; }
     @Override protected boolean isValidMouseClick(int button) { return active && super.isValidMouseClick(button); }
+
+    @Override
+    public boolean isMouseOver(double mouseX, double mouseY) {
+        if (super.isMouseOver(mouseX, mouseY)) return true;
+        if (!layout.compact() || !scrollbarVisible()) return false;
+        int scrollbarX = getScrollbarPosition();
+        return mouseX >= scrollbarX && mouseX < scrollbarX + SCROLLBAR_WIDTH
+                && mouseY >= getY() && mouseY <= getBottom();
+    }
 
     @Override
     public ComponentPath nextFocusPath(FocusNavigationEvent event) {
@@ -189,8 +220,39 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
 
     @Override
     protected void renderListBackground(GuiGraphics graphics) {
-        GuiTheme.recessedPanel(graphics, getX(), getY(), width, height, GuiTheme.WELL, false);
+        if (layout.compact()) {
+            GuiTheme.recessedPanel(graphics, getX() - 1, getY(), width + COMPACT_FRAME_WIDTH, height, GuiTheme.WELL, false);
+            GuiTheme.fill(graphics, getRight(), getY() + 1, getRight() + 1, getBottom() - 1, GuiTheme.RECESS);
+        } else {
+            GuiTheme.recessedPanel(graphics, getX(), getY(), width, height, GuiTheme.WELL, false);
+        }
         graphics.flush();
+    }
+
+    @Override
+    protected void renderItem(GuiGraphics graphics, int mouseX, int mouseY, float partialTick,
+                              int index, int left, int top, int width, int height) {
+        if (layout.compact()) {
+            // Row.render reserves four units from its supplied width. Keep its image area at the original size.
+            var row = getEntry(index);
+            row.render(graphics, index, top, left, getWidth() + 4, itemHeight,
+                    mouseX, mouseY, row == getHovered(), partialTick);
+        } else {
+            super.renderItem(graphics, mouseX, mouseY, partialTick, index, left, top, width, height);
+        }
+    }
+
+    @Override
+    protected void renderListItems(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        super.renderListItems(graphics, mouseX, mouseY, partialTick);
+        var selected = getSelected();
+        if (!layout.compact() || selected == null) return;
+        int index = children().indexOf(selected);
+        if (index < 0) return;
+        int top = getRowTop(index) - 1;
+        int height = itemHeight + 2;
+        if (top >= getBottom() || top + height <= getY()) return;
+        graphics.renderOutline(getRowLeft(), top, getWidth(), height, isFocused() ? 0xFFFFFFFF : GuiTheme.ACCENT);
     }
 
     @Override
@@ -241,16 +303,20 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
                            int mouseX, int mouseY, boolean hovered, float partialTick) {
             var font = owner.minecraft.font;
             if (heading != null) {
-                graphics.fill(left, top + 2, left + width, top + height - 2, GuiTheme.GRAPHITE);
+                boolean compact = owner.layout.compact();
+                int inset = compact ? 0 : 2;
+                int right = left + width - (compact ? 4 : 0);
+                int bottom = top + height - inset;
+                graphics.fill(left, top + inset, right, bottom, GuiTheme.GRAPHITE);
                 graphics.drawString(font, font.plainSubstrByWidth(heading.getString(), width - 8),
                         left + 3, top + (height - font.lineHeight) / 2, GuiTheme.ACCENT, false);
-                graphics.hLine(left, left + width - 1, top + height - 2, GuiTheme.BORDER);
+                graphics.hLine(left, right - 1, bottom - (compact ? 1 : 0), GuiTheme.BORDER);
                 return;
             }
             var texture = owner.image.apply(item);
             // Native RTM artwork is fitted without cropping; screenshots retain their fixed pixel scale.
-            if (owner.vehicleEntries && (texture == null || texture.pixelScale() > 0)) {
-                renderVehicleButton(graphics, texture, left, top, width - 4, height, owner.active && hovered);
+            if (owner.layout == Layout.VEHICLE && (texture == null || texture.pixelScale() > 0)) {
+                renderVehicleButton(graphics, texture, left, top, width - 4, height);
                 return;
             }
             if (texture != null) {
@@ -278,22 +344,21 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         }
 
         private void renderVehicleButton(GuiGraphics graphics, ListEntryImage texture,
-                                         int left, int top, int width, int height, boolean hovered) {
-            // Keep the original label and screenshot proportions.
+                                         int left, int top, int width, int height) {
+            // The 512x512 template contains a 320x64 button with its divider at x=90.
             int divider = width * 90 / 320;
-            GuiTheme.raisedPanel(graphics, left, top, width, height, 0xFFB8BFC3, hovered);
-            GuiTheme.recessedPanel(graphics, left + divider, top + 1, width - divider - 1, height - 2,
-                    0xFF8F989E, hovered);
-            graphics.flush();
-            graphics.enableScissor(left, top, left + width, top + height);
+            int right = left + width, bottom = top + height;
+            graphics.enableScissor(left, top, right, bottom);
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
             try {
+                graphics.blit(VEHICLE_BUTTON_BACKGROUND, left, top, width, height,
+                        0, 0, 320, 64, 512, 512);
                 if (texture != null) {
                     int imageLeft = left + divider + 4;
                     int w = (int)Math.floor(texture.width() * texture.pixelScale());
                     int h = (int)Math.floor(texture.height() * texture.pixelScale());
-                    graphics.enableScissor(imageLeft, top + 2, left + width - 4, top + height - 2);
+                    graphics.enableScissor(imageLeft, top + 2, right - 4, bottom - 2);
                     try {
                         graphics.blit(texture.id(), imageLeft, top + (height - h) / 2,
                                 w, h, 0, 0, texture.width(), texture.height(), texture.width(), texture.height());

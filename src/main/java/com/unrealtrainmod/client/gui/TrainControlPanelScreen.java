@@ -14,21 +14,23 @@ import net.minecraft.client.gui.screens.Screen;
 import org.lwjgl.glfw.GLFW;
 
 /** Transparent input owner for the HUD panel; the normal driving overlay still draws the desk. */
-public final class TrainIrControlScreen extends Screen {
+public final class TrainControlPanelScreen extends Screen {
     private final Set<Integer> pressed = new HashSet<>();
-    public TrainIrControlScreen() { super(TrainIrControlPanel.text("title")); }
+    public TrainControlPanelScreen() { super(TrainControlPanel.text("title")); }
 
-    @Override protected void init() { addWidget(TrainIrControlPanel.searchField()); }
+    @Override protected void init() {
+        if (TrainControlPanel.hasSearch()) addWidget(TrainControlPanel.searchField());
+    }
     @Override public boolean isPauseScreen() { return false; }
     @Override public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {}
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {}
 
-    public boolean searching() { return TrainIrControlPanel.searching(); }
+    public boolean searching() { return TrainControlPanel.searching(); }
 
     /** Releasing the cursor key ends input ownership without collapsing the floating panel. */
     public void closeInput() {
         TrainCursorClient.release();
-        TrainIrControlPanel.stopSearching();
+        TrainControlPanel.stopSearching();
         var client = Minecraft.getInstance();
         if (client.screen != this) return;
         if (TrainDrivingClient.state() == null) {
@@ -38,12 +40,12 @@ public final class TrainIrControlScreen extends Screen {
     }
 
     @Override public void removed() {
-        TrainIrControlPanel.stopSearching();
+        TrainControlPanel.stopSearching();
         TrainCursorClient.release();
     }
 
     @Override public void onClose() {
-        if (TrainIrControlPanel.expanded()) TrainIrControlPanel.toggle();
+        if (TrainControlPanel.expanded()) TrainControlPanel.toggle();
         else closeInput();
         TrainCursorClient.update();
     }
@@ -55,7 +57,7 @@ public final class TrainIrControlScreen extends Screen {
             if (!first) return true;
             if (searching()) {
                 setFocused(null);
-                TrainIrControlPanel.stopSearching();
+                TrainControlPanel.stopSearching();
                 TrainCursorClient.update();
             } else if (key == GLFW.GLFW_KEY_ESCAPE) onClose();
             return true;
@@ -76,7 +78,7 @@ public final class TrainIrControlScreen extends Screen {
         if (button != GLFW.GLFW_MOUSE_BUTTON_LEFT) return true;
         if (super.mouseClicked(x, y, button)) return true;
         setFocused(null);
-        TrainIrControlPanel.stopSearching();
+        TrainControlPanel.stopSearching();
         TrainCursorClient.click(x, y);
         return true;
     }

@@ -8,13 +8,15 @@ import com.unrealtrainmod.client.TrainDrivingClient;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.compat.ir.IrControlDefinition;
 import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
-import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.network.payload.TrainIrControlInputPayload.Operation;
+import com.unrealtrainmod.vehicle.VehicleCatalog;
+import com.unrealtrainmod.vehicle.VehicleDefinition;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -25,15 +27,17 @@ import net.minecraft.network.chat.Component;
 import static com.unrealtrainmod.client.gui.TrainDrivingOverlay.*;
 import static com.unrealtrainmod.client.gui.theme.GuiTheme.fill;
 
-/** Registry-backed floating controls. Only visible rows read live entity values. */
-public final class TrainIrControlPanel {
+/** Floating equipment controls for the driven vehicle. */
+public final class TrainControlPanel {
     private static final int ROW_HEIGHT = 24;
     private record Pending(float value, long sequence, int tick) {}
     private static final Map<String, Pending> pending = new HashMap<>();
+    private static VehicleDefinition stock;
     private static IrVehicleDefinition definition = IrVehicleDefinition.NONE;
     private static UUID vehicle;
     private static Language language;
     private static List<IrControlDefinition> all = List.of(), rows = List.of();
+    private static List<TrainRtmControlRow> rtmRows = List.of();
     private static EditBox search;
     private static String query = "", dragging;
     private static boolean expanded, dirty, scrollDragging, heldButton;
@@ -41,7 +45,7 @@ public final class TrainIrControlPanel {
     private static int offset, ticks;
     private static float target, sent;
 
-    private TrainIrControlPanel() {}
+    private TrainControlPanel() {}
 
     static Component text(String key, Object... args) {
         return Component.translatable("gui.unrealtrainmod.driving.ir." + key, args);
@@ -49,14 +53,15 @@ public final class TrainIrControlPanel {
 
     private static void refresh() {
         var entity = TrainDrivingClient.riddenVehicle();
-        var stock = entity == null ? null : VehicleCatalog.find(entity.getModelId());
-        var next = stock == null ? IrVehicleDefinition.NONE : stock.ir();
+        var next = entity == null ? null : VehicleCatalog.find(entity.getModelId());
         var id = entity == null ? null : entity.getUUID();
-        if (next != definition || !java.util.Objects.equals(id, vehicle)) {
+        if (next != stock || !Objects.equals(id, vehicle)) {
             reset();
-            definition = next;
+            stock = next;
+            definition = stock == null ? IrVehicleDefinition.NONE : stock.ir();
             vehicle = id;
-            all = definition.controls().values().stream().filter(control -> !control.readOnly())
+            if (rtm()) rtmRows = TrainRtmControlRow.forVehicle(entity, stock);
+            else all = definition.controls().values().stream().filter(control -> !control.readOnly())
                     .sorted(Comparator.comparing(IrControlDefinition::group)).toList();
             dirty = true;
         }
@@ -69,28 +74,38 @@ public final class TrainIrControlPanel {
         }
     }
 
-    public static boolean available() { refresh(); return !all.isEmpty(); }
+    private static boolean rtm() { return stock != null && stock.rtmControls() != null; }
+    static boolean hasSearch() { return !rtm(); }
+    private static int rowCount() { return rtm() ? rtmRows.size() : rows.size(); }
+    public static boolean available() { refresh(); return !all.isEmpty() || !rtmRows.isEmpty(); }
     public static boolean expanded() { return expanded; }
+
+    static Component hint() {
+        if (!available()) return text("unavailable");
+        return rtm() ? TrainRtmControlRow.text("hint") : text("hint");
+    }
 
     public static void toggle() {
         if (!available()) return;
         finishDrag();
         expanded = !expanded;
-        if (!expanded && Minecraft.getInstance().screen instanceof TrainIrControlScreen screen) screen.closeInput();
+        if (!expanded && Minecraft.getInstance().screen instanceof TrainControlPanelScreen screen) screen.closeInput();
     }
 
     private static Box bounds() { return TrainDrivingOverlay.controlPanelBounds(); }
     private static Box list() {
         var box = bounds();
-        return new Box(box.x() + 4, box.y() + 34, box.width() - 8, Math.max(0, box.height() - 40));
+        int top = hasSearch() ? 34 : 17;
+        return new Box(box.x() + 4, box.y() + top, box.width() - 8, Math.max(0, box.height() - top - 6));
     }
     private static int visibleRows() { return list().height() / ROW_HEIGHT; }
     private static Box scrollbar() {
         var box = list();
         int count = visibleRows();
-        if (count == 0 || rows.size() <= count) return null;
-        int height = Math.max(6, box.height() * count / rows.size());
-        int y = box.y() + (box.height() - height) * offset / (rows.size() - count);
+        int total = rowCount();
+        if (count == 0 || total <= count) return null;
+        int height = Math.max(6, box.height() * count / total);
+        int y = box.y() + (box.height() - height) * offset / (total - count);
         return new Box(box.x() + box.width() - 3, y, 2, height);
     }
     private static Box row(int index) {
@@ -160,26 +175,35 @@ public final class TrainIrControlPanel {
         var box = bounds();
         raised(graphics, box, GuiTheme.GRAPHITE, false);
         label(graphics, font, text("title"), box.x() + 5, box.y() + 4, box.width() - 10, TEXT);
-        var field = searchField();
-        GuiTheme.recessedPanel(graphics, field.getX() - 1, field.getY() - 1,
-                field.getWidth() + 2, field.getHeight() + 2, GuiTheme.WELL, false);
-        graphics.flush();
-        field.render(graphics, (int)mouseX, (int)mouseY, 0);
+        if (hasSearch()) {
+            var field = searchField();
+            GuiTheme.recessedPanel(graphics, field.getX() - 1, field.getY() - 1,
+                    field.getWidth() + 2, field.getHeight() + 2, GuiTheme.WELL, false);
+            graphics.flush();
+            field.render(graphics, (int)mouseX, (int)mouseY, 0);
+        }
         var list = list();
         int count = visibleRows();
-        offset = Math.clamp(offset, 0, Math.max(0, rows.size() - count));
+        offset = Math.clamp(offset, 0, Math.max(0, rowCount() - count));
         GuiTheme.recessedPanel(graphics, list.x() - 1, list.y() - 1,
                 list.width() + 2, list.height() + 2, GuiTheme.WELL, false);
         graphics.flush();
         graphics.enableScissor(list.x(), list.y(), list.x() + list.width(), list.y() + list.height());
+        Component rtmTip = null;
         IrControlDefinition hovered = null;
-        for (int i = 0; i < count && offset + i < rows.size(); i++) {
-            var control = rows.get(offset + i);
+        var entity = TrainDrivingClient.riddenVehicle();
+        for (int i = 0; i < count && offset + i < rowCount(); i++) {
             var row = row(i);
             var action = action(row);
+            boolean over = row.contains(mouseX, mouseY);
+            fill(graphics, row.x(), row.y(), row.x() + row.width(), row.y() + row.height(), over ? GuiTheme.GRAPHITE : GuiTheme.RECESS);
+            if (rtm()) {
+                var tip = rtmRows.get(offset + i).render(graphics, font, row, action, entity, mouseX, mouseY);
+                if (over) rtmTip = tip;
+                continue;
+            }
+            var control = rows.get(offset + i);
             float value = value(control.group());
-            fill(graphics, row.x(), row.y(), row.x() + row.width(), row.y() + row.height(),
-                    row.contains(mouseX, mouseY) ? GuiTheme.GRAPHITE : GuiTheme.RECESS);
             int labelWidth = row.width() - 32;
             label(graphics, font, Component.literal(control.label()), row.x() + 3, row.y() + 2, labelWidth, TEXT);
             var reading = Component.literal(String.format(Locale.ROOT, "%.2f", value));
@@ -197,9 +221,9 @@ public final class TrainIrControlPanel {
                     GuiTheme.raisedPanel(graphics, x + 1, action.y() + 1, 4, action.height() - 2, CYAN, grabbed);
                 }
             }
-            if (row.contains(mouseX, mouseY)) hovered = control;
+            if (over) hovered = control;
         }
-        if (rows.isEmpty()) label(graphics, font, text("empty"), list.x() + 4, list.y() + 8, list.width() - 8, MUTED);
+        if (rowCount() == 0) label(graphics, font, text("empty"), list.x() + 4, list.y() + 8, list.width() - 8, MUTED);
         var thumb = scrollbar();
         if (thumb != null) {
             fill(graphics, thumb.x(), thumb.y(), thumb.x() + thumb.width(), thumb.y() + thumb.height(), CYAN);
@@ -207,23 +231,24 @@ public final class TrainIrControlPanel {
         graphics.flush();
         graphics.disableScissor();
         int tipWidth = Math.min(240, Minecraft.getInstance().getWindow().getGuiScaledWidth() - 16);
+        var tip = rtmTip;
         if (hovered != null) {
-            var tip = Component.literal(hovered.label()).append("\n" + hovered.group()).append("\n")
+            tip = Component.literal(hovered.label()).append("\n" + hovered.group()).append("\n")
                     .append(text("details", text("type." + hovered.type().name().toLowerCase(Locale.ROOT)),
                             String.format(Locale.ROOT, "%.2f", value(hovered.group())),
                             String.format(Locale.ROOT, "%.2f", hovered.defaultValue())));
+        } else if (box.contains(mouseX, mouseY) && mouseY < box.y() + 16) {
+            tip = rtm() ? TrainRtmControlRow.text("hint") : text("visual_only");
+        }
+        if (tip != null) {
             graphics.flush();
             graphics.renderTooltip(font, font.split(tip, tipWidth), (int)mouseX, (int)mouseY);
-        } else if (box.contains(mouseX, mouseY) && mouseY < box.y() + 16) {
-            graphics.flush();
-            graphics.renderTooltip(font, font.split(text("visual_only"), tipWidth), (int)mouseX, (int)mouseY);
         }
     }
 
     static boolean click(double x, double y) {
         if (!contains(x, y)) return false;
-        var field = searchField();
-        if (field.isMouseOver(x, y)) return true;
+        if (hasSearch() && searchField().isMouseOver(x, y)) return true;
         var list = list();
         var thumb = scrollbar();
         if (thumb != null && new Box(list.x() + list.width() - 5, list.y(), 5, list.height()).contains(x, y)) {
@@ -233,10 +258,14 @@ public final class TrainIrControlPanel {
             drag(x, y);
             return true;
         }
-        for (int i = 0; i < visibleRows() && offset + i < rows.size(); i++) {
-            var control = rows.get(offset + i);
+        for (int i = 0; i < visibleRows() && offset + i < rowCount(); i++) {
             var action = action(row(i));
             if (!action.contains(x, y)) continue;
+            if (rtm()) {
+                rtmRows.get(offset + i).click(action, x, y);
+                break;
+            }
+            var control = rows.get(offset + i);
             switch (control.type()) {
                 case TOGGLE -> request(control.group(), value(control.group()) >= 0.5f ? 0 : 1, false);
                 case PRESS -> {
@@ -269,7 +298,7 @@ public final class TrainIrControlPanel {
                 scrollDragging = false;
                 return;
             }
-            int maximum = rows.size() - visibleRows();
+            int maximum = rowCount() - visibleRows();
             offset = (int)Math.clamp(Math.round((y - list.y() - scrollGrab) * maximum
                     / (list.height() - thumb.height())), 0L, (long)maximum);
             return;
@@ -292,7 +321,7 @@ public final class TrainIrControlPanel {
     static boolean scroll(double x, double y, double delta) {
         if (!contains(x, y)) return false;
         finishDrag();
-        offset = Math.clamp(offset - (int)Math.signum(delta), 0, Math.max(0, rows.size() - visibleRows()));
+        offset = Math.clamp(offset - (int)Math.signum(delta), 0, Math.max(0, rowCount() - visibleRows()));
         return true;
     }
 
@@ -301,9 +330,9 @@ public final class TrainIrControlPanel {
     public static void reset() {
         finishDrag();
         dragging = null; heldButton = scrollDragging = false; pending.clear(); expanded = false;
-        definition = IrVehicleDefinition.NONE; vehicle = null;
-        all = rows = List.of(); search = null; query = ""; language = null;
+        stock = null; definition = IrVehicleDefinition.NONE; vehicle = null;
+        all = rows = List.of(); rtmRows = List.of(); search = null; query = ""; language = null;
         offset = ticks = 0; dirty = false;
-        if (Minecraft.getInstance().screen instanceof TrainIrControlScreen screen) screen.closeInput();
+        if (Minecraft.getInstance().screen instanceof TrainControlPanelScreen screen) screen.closeInput();
     }
 }

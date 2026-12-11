@@ -23,7 +23,12 @@ Kd 1 1 1
 d 1
 map_Kd #texture
 
-newmtl Lens_coating
+newmtl Objective_coating
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Objective_glass
 Kd 1 1 1
 d 1
 map_Kd #texture
@@ -34,6 +39,11 @@ d 1
 map_Kd #texture
 
 newmtl Rubber_feet
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Station_housing
 Kd 1 1 1
 d 1
 map_Kd #texture

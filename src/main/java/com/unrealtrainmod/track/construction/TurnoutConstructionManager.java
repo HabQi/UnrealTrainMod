@@ -48,6 +48,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.util.Mth;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
@@ -156,7 +157,7 @@ public final class TurnoutConstructionManager {
                 if (hasGauge && gauge != nodeGauge) { publish(player, s, Feedback.GAUGE_MISMATCH); return; }
                 gauge = nodeGauge;
             }
-            var point = new SelectedPoint(selected, connections(graph, selected));
+            var point = new SelectedPoint(selected, connections(graph, selected), Mth.wrapDegrees(player.getYRot()));
             if (index == s.points.size()) {
                 s.points.add(point);
             } else {
@@ -538,8 +539,11 @@ public final class TurnoutConstructionManager {
         }
         List<TrackPlacementEndpoint> points = layout != null ? layout.points()
                 : s == null ? List.of() : s.points.stream().map(SelectedPoint::endpoint).toList();
+        var yawByEndpoint = s == null ? Map.<TrackPlacementEndpoint, Float>of() : s.points.stream()
+                .collect(Collectors.toMap(SelectedPoint::endpoint, SelectedPoint::placementYaw));
+        var placementYaws = points.stream().map(yawByEndpoint::get).toList();
         PacketDistributor.sendToPlayer(player, new TurnoutConstructionPayload(player.serverLevel().dimension().location(),
-                s == null ? new UUID(0, 0) : s.revision, s == null ? null : s.kind, points,
+                s == null ? new UUID(0, 0) : s.revision, s == null ? null : s.kind, points, placementYaws,
                 s == null ? RailDefinition.STANDARD_GAUGE : s.gauge, layout == null ? List.of() : layout.curves(),
                 layout != null && layout.geometry() != null, s != null && s.alternateReady,
                 feedback, s == null ? Feedback.START : s.validation));
@@ -575,7 +579,7 @@ public final class TurnoutConstructionManager {
     }
     private static void stop(ServerStoppedEvent event) { SESSIONS.values().forEach(Session::cancelSolve); SESSIONS.clear(); }
 
-    private record SelectedPoint(TrackPlacementEndpoint endpoint, Set<UUID> external) {}
+    private record SelectedPoint(TrackPlacementEndpoint endpoint, Set<UUID> external, float placementYaw) {}
 
     private static final class Session {
         final ServerPlayer player;

@@ -7,8 +7,8 @@ package com.unrealtrainmod.client;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.unrealtrainmod.client.gui.TrainDrivingOverlay;
 import com.unrealtrainmod.client.gui.TrainMonitorOverlay;
-import com.unrealtrainmod.client.gui.TrainIrControlPanel;
-import com.unrealtrainmod.client.gui.TrainIrControlScreen;
+import com.unrealtrainmod.client.gui.TrainControlPanel;
+import com.unrealtrainmod.client.gui.TrainControlPanelScreen;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.network.TrackSyncEvent;
 import com.unrealtrainmod.network.payload.TrainControlInputPayload;
@@ -45,7 +45,7 @@ public final class TrainDrivingClient {
     private static final IKeyConflictContext CONTEXT = new IKeyConflictContext() {
         @Override public boolean isActive() {
             var mc = Minecraft.getInstance();
-            return (mc.screen == null || mc.screen instanceof TrainIrControlScreen) && mc.getOverlay() == null && riding();
+            return (mc.screen == null || mc.screen instanceof TrainControlPanelScreen) && mc.getOverlay() == null && riding();
         }
         @Override public boolean conflicts(IKeyConflictContext other) { return other == this || other == KeyConflictContext.IN_GAME; }
     };
@@ -137,7 +137,7 @@ public final class TrainDrivingClient {
 
     public static boolean consoleVisible() {
         var mc = Minecraft.getInstance();
-        return riding() && !mc.options.hideGui && (mc.screen == null || mc.screen instanceof TrainIrControlScreen)
+        return riding() && !mc.options.hideGui && (mc.screen == null || mc.screen instanceof TrainControlPanelScreen)
                 && mc.getOverlay() == null;
     }
 
@@ -171,7 +171,7 @@ public final class TrainDrivingClient {
         snapshot = incoming;
         TrainMonitorOverlay.accept(incoming, silence > 20);
         silence = 0;
-        if (incoming.feedback() == TrainControlSyncPayload.Feedback.IR_CONTROL_UNAVAILABLE) TrainIrControlPanel.rejectPending();
+        if (incoming.feedback() == TrainControlSyncPayload.Feedback.IR_CONTROL_UNAVAILABLE) TrainControlPanel.rejectPending();
         if (incoming.feedback() != TrainControlSyncPayload.Feedback.NONE && mc.player != null) {
             mc.player.displayClientMessage(Component.translatable(PREFIX
                     + incoming.feedback().name().toLowerCase(Locale.ROOT)), true);
@@ -188,7 +188,7 @@ public final class TrainDrivingClient {
             clear();
             return;
         }
-        TrainIrControlPanel.tick();
+        TrainControlPanel.tick();
         if (pendingLightMask >= 0 && ++pendingLightTicks > 40) {
             pendingLightVehicle = null;
             pendingLightMask = -1;
@@ -201,15 +201,15 @@ public final class TrainDrivingClient {
 
     public static void keyPressed(InputEvent.Key event) {
         if (TrainCursorClient.keyEvent(event)) return;
-        if (Minecraft.getInstance().screen instanceof TrainIrControlScreen) return;
+        if (Minecraft.getInstance().screen instanceof TrainControlPanelScreen) return;
         if (event.getAction() != GLFW.GLFW_PRESS || !CONTEXT.isActive()) return;
         controlKey(event.getKey(), event.getScanCode());
     }
 
     public static void openingScreen(ScreenEvent.Opening event) {
         if (event.getCurrentScreen() == null && event.getNewScreen() instanceof PauseScreen
-                && consoleVisible() && Minecraft.getInstance().isWindowActive() && TrainIrControlPanel.expanded()) {
-            TrainIrControlPanel.toggle();
+                && consoleVisible() && Minecraft.getInstance().isWindowActive() && TrainControlPanel.expanded()) {
+            TrainControlPanel.toggle();
             event.setCanceled(true);
         }
     }
@@ -228,7 +228,7 @@ public final class TrainDrivingClient {
 
     public static void mousePressed(InputEvent.MouseButton.Pre event) {
         if (TrainCursorClient.mouseEvent(event)) return;
-        if (Minecraft.getInstance().screen instanceof TrainIrControlScreen || !CONTEXT.isActive()) return;
+        if (Minecraft.getInstance().screen instanceof TrainControlPanelScreen || !CONTEXT.isActive()) return;
         boolean power = POWER.matchesMouse(event.getButton()), brake = BRAKE.matchesMouse(event.getButton());
         boolean direction = REVERSER.matchesMouse(event.getButton()), stop = EMERGENCY.matchesMouse(event.getButton());
         boolean left = DOOR_LEFT.matchesMouse(event.getButton()), right = DOOR_RIGHT.matchesMouse(event.getButton());
@@ -243,7 +243,7 @@ public final class TrainDrivingClient {
 
     public static void mouseScrolled(InputEvent.MouseScrollingEvent event) {
         if (TrainCursorClient.scrollEvent(event)) return;
-        if (Minecraft.getInstance().screen instanceof TrainIrControlScreen) return;
+        if (Minecraft.getInstance().screen instanceof TrainControlPanelScreen) return;
         if (!consoleVisible()) return;
         event.setCanceled(true);
     }

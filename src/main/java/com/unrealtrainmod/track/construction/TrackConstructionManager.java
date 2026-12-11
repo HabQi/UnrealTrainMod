@@ -289,7 +289,6 @@ public final class TrackConstructionManager {
 
     public static void edit(ServerPlayer player) {
         if (TurnoutConstructionManager.hasDraft(player)) { TurnoutConstructionManager.edit(player); return; }
-        if (QuickTrackConstructionManager.hasDraft(player)) { QuickTrackConstructionManager.hintEdit(player); return; }
         if (!player.isAlive() || !player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) {
             publish(player, SESSIONS.get(player.getUUID()), Feedback.INVALID_ITEM);
             return;
@@ -337,7 +336,6 @@ public final class TrackConstructionManager {
     public static void editOrSwitch(ServerPlayer player, UseOnContext context) {
         Session session = SESSIONS.get(player.getUUID());
         if (context == null || TurnoutConstructionManager.hasDraft(player)
-                || QuickTrackConstructionManager.hasDraft(player)
                 || (session != null && session.matches(player))) {
             edit(player);
         } else {

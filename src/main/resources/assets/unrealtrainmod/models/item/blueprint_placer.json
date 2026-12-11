@@ -1,6 +1,48 @@
 {
-  "parent": "minecraft:item/generated",
+  "parent": "minecraft:block/block",
+  "loader": "unrealtrainmod:cached_obj",
+  "model": "unrealtrainmod:models/item/blueprint_placer.obj",
+  "automatic_culling": false,
+  "flip_v": true,
+  "emissive_ambient": false,
   "textures": {
-    "layer0": "unrealtrainmod:item/blueprint_placer"
+    "texture": "unrealtrainmod:item/blueprint_placer_model",
+    "particle": "unrealtrainmod:item/blueprint_placer"
+  },
+  "gui_light": "front",
+  "display": {
+    "gui": {
+      "rotation": [16, -22, -20],
+      "translation": [-0.11, -1.8, 0],
+      "scale": [1.10, 1.10, 1.10]
+    },
+    "firstperson_righthand": {
+      "rotation": [12, -28, -12],
+      "translation": [-3.04, -1.13, 0],
+      "scale": [0.75, 0.75, 0.75]
+    },
+    "firstperson_lefthand": {
+      "rotation": [12, 28, 12],
+      "translation": [3.04, -1.13, 0],
+      "scale": [0.75, 0.75, 0.75]
+    },
+    "thirdperson_righthand": {
+      "rotation": [0, -75, 20],
+      "translation": [-0.35, -1.24, -0.86],
+      "scale": [0.65, 0.65, 0.65]
+    },
+    "thirdperson_lefthand": {
+      "rotation": [0, 75, -20],
+      "translation": [0.35, -1.24, -0.86],
+      "scale": [0.65, 0.65, 0.65]
+    },
+    "ground": {
+      "translation": [0, 2, 0],
+      "scale": [0.56, 0.56, 0.56]
+    },
+    "fixed": {
+      "rotation": [0, 180, 0],
+      "scale": [1.04, 1.04, 1.04]
+    }
   }
 }

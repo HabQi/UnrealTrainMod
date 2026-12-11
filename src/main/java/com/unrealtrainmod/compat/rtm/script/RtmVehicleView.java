@@ -27,6 +27,7 @@ public final class RtmVehicleView {
     private float speed, wheelRotation, doorLeft, doorRight;
     private int notch, reverser, doorState;
     private byte lightMode, pantograph, destination, announcement;
+    private byte chunkRadius, interiorLight;
 
     RtmVehicleView(VehicleOptions options) { this.options = options; }
 
@@ -58,6 +59,12 @@ public final class RtmVehicleView {
     void setPantographStep(int step) { pantograph_B = E353Pantograph.STEPS - step; }
     void setCaptureLightMode(int mode) { lightMode = (byte)mode; }
 
+    void setControls(int chunkRadius, int interiorLight, CompoundTag values) {
+        this.chunkRadius = (byte)chunkRadius;
+        this.interiorLight = (byte)interiorLight;
+        resourceState.data.vehicleControls = values;
+    }
+
     /** Signed blocks/tick relative to the owning vehicle's front; multiply by 72 for km/h. */
     public float getSpeed() { return speed; }
 
@@ -84,9 +91,11 @@ public final class RtmVehicleView {
             case State_Door -> (byte)doorState;
             case Light -> lightMode;
             case Pantograph -> pantograph;
+            case ChunkLoader -> chunkRadius;
             case Destination -> destination;
             case Announcement -> announcement;
             case Role -> formation.role();
+            case InteriorLight -> interiorLight;
         };
     }
 
@@ -113,8 +122,9 @@ public final class RtmVehicleView {
     /** Legacy render-side values are local to this script instance. */
     public static final class DataMap {
         private final CompoundTag values = new CompoundTag();
+        private CompoundTag vehicleControls = new CompoundTag();
 
-        public int getInt(String key) { return values.getInt(key); }
+        public int getInt(String key) { return key.startsWith("Button") ? vehicleControls.getInt(key) : values.getInt(key); }
         public boolean getBoolean(String key) { return values.getBoolean(key); }
         public void setBoolean(String key, boolean value, int syncMode) { values.putBoolean(key, value); }
     }

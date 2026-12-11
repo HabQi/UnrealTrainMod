@@ -8,8 +8,10 @@ import com.mojang.blaze3d.platform.InputConstants;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.blueprint.BlueprintClient;
 import com.unrealtrainmod.client.gui.screen.RailModelScreen;
+import com.unrealtrainmod.item.BlueprintItem;
 import com.unrealtrainmod.item.BlueprintPlacerItem;
 import com.unrealtrainmod.item.QuickTrackBuilderItem;
+import com.unrealtrainmod.item.RailPlacerItem;
 import com.unrealtrainmod.network.TrackSyncEvent;
 import com.unrealtrainmod.network.payload.ConfirmQuickTrackPayload;
 import com.unrealtrainmod.network.payload.EditQuickTrackPayload;
@@ -36,7 +38,6 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
@@ -65,8 +66,9 @@ public final class ClientQuickTrackConstruction {
 
     private ClientLevel world;
     private QuickTrackDraftPayload draft;
-    private ItemStack blueprintTool;
+    private Feedback queuedFeedback;
     private ItemContainerContents blueprintContents;
+    private Integer blueprintHash;
     private QuickTrackConstructionRenderer.Preview preview = QuickTrackConstructionRenderer.Preview.EMPTY;
     private HandleDrag drag;
     private boolean useHeld;
@@ -87,10 +89,13 @@ public final class ClientQuickTrackConstruction {
         if (player == null || !player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get())) return;
         event.setCanceled(true);
         event.setSwingHand(false);
+        boolean current = hasCurrentDraft(minecraft.level, player);
+        if (!current) drag = null;
         if (useHeld || drag != null) return;
         useHeld = event.getKeyMapping().isDown();
         if (Screen.hasControlDown()) {
-            if (draft == null || draft.anchors().isEmpty()) show(Feedback.QUICK_SELECT_ANCHOR);
+            if (draft != null && !current) showPending(player);
+            else if (draft == null || draft.anchors().isEmpty()) show(Feedback.QUICK_SELECT_ANCHOR);
             else sendEdit(Action.AIM, player.getXRot(), player.getYRot());
         } else {
             var gameMode = minecraft.gameMode;
@@ -217,7 +222,11 @@ public final class ClientQuickTrackConstruction {
         var level = minecraft.level;
         if (!minecraft.options.keyUse.isDown()) useHeld = false;
         if (level != world || player == null || !player.isAlive()) clear();
-        if (player != null && draft != null && !matchesMode(player.getMainHandItem())) clear();
+        if (player != null && queuedFeedback != null && hasCurrentDraft(level, player)
+                && (queuedFeedback != Feedback.QUICK_READY || BlueprintClient.quickReady(draft))) {
+            showFeedback(player, draft, queuedFeedback);
+            queuedFeedback = null;
+        }
         boolean model = consume(MODEL), confirm = consume(CONFIRM), delete = consume(DELETE), undo = consume(UNDO);
         if (drag != null) {
             if (player == null || !canDrag(minecraft, player)) drag = null;
@@ -228,6 +237,10 @@ public final class ClientQuickTrackConstruction {
         }
         if (level == null || minecraft.screen != null || player == null || !player.isAlive()
                 || player.isSpectator() || !player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get())) return;
+        if (draft != null && !hasCurrentDraft(level, player)) {
+            if (model || undo || delete || confirm) showPending(player);
+            return;
+        }
         if (model && player.hasPermissions(2)) {
             var stack = player.getMainHandItem();
             var loaded = BlueprintPlacerItem.blueprint(stack);
@@ -243,10 +256,22 @@ public final class ClientQuickTrackConstruction {
             if (draft == null || draft.selected() == null) show(Feedback.QUICK_SELECT_ANCHOR);
             else sendEdit(Action.DELETE, 0, 0);
         } else if (confirm) {
-            if (draft == null || draft.anchors().size() < 2) show(Feedback.QUICK_NEED_ANCHORS);
-            else if (!BlueprintClient.quickReady(draft)) {
-                player.displayClientMessage(BlueprintClient.feedback("preview_incomplete").withStyle(ChatFormatting.RED), true);
-            } else PacketDistributor.sendToServer(new ConfirmQuickTrackPayload(draft.dimension(), draft.revision()));
+            if (draft == null || draft.anchors().size() < 2) {
+                show(Feedback.QUICK_NEED_ANCHORS);
+                return;
+            }
+            switch (draft.status()) {
+                case QUICK_READY -> {
+                    if (BlueprintClient.quickReady(draft)) {
+                        PacketDistributor.sendToServer(new ConfirmQuickTrackPayload(draft.dimension(), draft.revision()));
+                    } else {
+                        showPending(player);
+                        sendEdit(Action.REFRESH, 0, 0);
+                    }
+                }
+                case QUICK_SPAN_FAILED, QUICK_BLUEPRINT_FAILED, QUICK_STALE_DRAFT -> sendEdit(Action.REFRESH, 0, 0);
+                default -> showFeedback(player, draft, draft.status());
+            }
         }
     }
 
@@ -270,13 +295,8 @@ public final class ClientQuickTrackConstruction {
                 || !level.dimension().location().equals(payload.dimension())) return;
         if (payload.revision().equals(QuickTrackDraftPayload.EMPTY_REVISION)) {
             clear();
+            if (payload.feedback() != Feedback.CLEARED) showFeedback(player, payload, payload.feedback());
         } else {
-            var held = player.getMainHandItem();
-            if (payload.blueprint() != null) {
-                if (!held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) || BlueprintPlacerItem.blueprint(held).isEmpty()) return;
-                blueprintTool = held;
-                blueprintContents = held.get(DataComponents.CONTAINER);
-            } else if (held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) && !BlueprintPlacerItem.blueprint(held).isEmpty()) return;
             if (drag != null && (drag.submitted || !draft.revision().equals(payload.revision())
                     || !Objects.equals(draft.selected(), payload.selected()))) drag = null;
             if (draft == null || world != level || !draft.revision().equals(payload.revision())) {
@@ -285,9 +305,11 @@ public final class ClientQuickTrackConstruction {
             world = level;
             draft = payload;
             BlueprintClient.quickDraft(payload);
+            queuedFeedback = payload.feedback();
         }
-        if (payload.feedback() == Feedback.CLEARED) return;
-        var feedback = payload.feedback();
+    }
+
+    private static void showFeedback(LocalPlayer player, QuickTrackDraftPayload payload, Feedback feedback) {
         if (feedback == Feedback.QUICK_BLUEPRINT_FAILED && payload.blueprint() != null) {
             player.displayClientMessage(BlueprintClient.feedback(payload.blueprint().issue()).withStyle(ChatFormatting.RED), true);
             return;
@@ -320,6 +342,11 @@ public final class ClientQuickTrackConstruction {
                 .withStyle(ChatFormatting.RED), true);
     }
 
+    private static void showPending(LocalPlayer player) {
+        player.displayClientMessage(Component.translatable("item.unrealtrainmod.quick_track_builder.preview_pending")
+                .withStyle(ChatFormatting.YELLOW), true);
+    }
+
     boolean isActive() {
         var minecraft = Minecraft.getInstance();
         var player = minecraft.player;
@@ -327,14 +354,22 @@ public final class ClientQuickTrackConstruction {
     }
 
     private boolean isActive(ClientLevel level, LocalPlayer player) {
-        if (world != level || draft == null || draft.anchors().isEmpty() || !player.isAlive()) return false;
-        var held = player.getMainHandItem();
-        return held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) && matchesMode(held);
+        return hasCurrentDraft(level, player) && !draft.anchors().isEmpty();
     }
 
-    private boolean matchesMode(ItemStack held) {
-        if (draft.blueprint() != null) return held == blueprintTool && held.get(DataComponents.CONTAINER) == blueprintContents;
-        return !held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) || held.get(DataComponents.CONTAINER) == null;
+    private boolean hasCurrentDraft(ClientLevel level, LocalPlayer player) {
+        if (world != level || draft == null || !player.isAlive() || player.isSpectator() || !player.hasPermissions(2)) return false;
+        var held = player.getMainHandItem();
+        var tool = draft.tool();
+        if (!held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) || player.getInventory().selected != tool.slot()) return false;
+        var contents = held.get(DataComponents.CONTAINER);
+        if (blueprintContents != contents) {
+            blueprintContents = contents;
+            var loaded = BlueprintPlacerItem.blueprint(held);
+            blueprintHash = loaded.isEmpty() ? null : BlueprintItem.definition(loaded).save().hashCode();
+        }
+        return Objects.equals(tool.blueprintHash(), blueprintHash)
+                && (blueprintHash != null || Objects.equals(tool.model(), RailPlacerItem.selectedModel(held)));
     }
 
     public boolean showsBlueprint(UUID revision) {
@@ -354,8 +389,9 @@ public final class ClientQuickTrackConstruction {
         if (draft != null && draft.blueprint() != null) BlueprintClient.quickDraft(null);
         world = null;
         draft = null;
-        blueprintTool = null;
+        queuedFeedback = null;
         blueprintContents = null;
+        blueprintHash = null;
         preview = QuickTrackConstructionRenderer.Preview.EMPTY;
         drag = null;
     }

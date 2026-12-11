@@ -174,6 +174,24 @@ final class TrainRouteWindow {
         return copy;
     }
 
+    /** Keep every current route occurrence while adding room for the proposed offsets and bogies. */
+    TrainRouteWindow extendForAdjustment(TrackGraph graph, TrainConsist original, TrainConsist proposed, double reference) {
+        double before = 0, after = 0;
+        for (double offset : TrainMotion.sampleOffsets(proposed)) {
+            double position = reference + offset;
+            before = Math.max(before, -position);
+            after = Math.max(after, position - route.getLength());
+        }
+        if (before == 0 && after == 0) return this;
+        var extension = TrackRoute.extend(graph, route.connections(), before, after, context(original, true));
+        var cursor = sampler.locate(progress);
+        var copy = new TrainRouteWindow(graph, extension.route(), 0,
+                before > 0 ? extension.startBoundary() : startBoundary,
+                after > 0 ? extension.endBoundary() : endBoundary, preparedSpeed);
+        copy.setProgress(copy.sampler().distance(new TrackCursor(cursor.segmentIndex() + extension.prefixCount(), cursor.distance())));
+        return copy;
+    }
+
     /** Keep the same physical segment occurrence while choosing a component's new reference car. */
     TrainRouteWindow rebased(TrackGraph graph, double originalProgress, List<TrainCarState> members, TrainConsist component) {
         var referenceCar = members.getFirst();

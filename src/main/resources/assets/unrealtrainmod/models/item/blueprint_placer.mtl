@@ -1,0 +1,54 @@
+newmtl Blue_button
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Blueprint_lines
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Graphite
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Green_button
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Grip_rubber
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Red_button
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Red_enamel
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Satin_aluminium
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Screen_blue
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Screen_grid
+Kd 1 1 1
+d 1
+map_Kd #texture
+
+newmtl Yellow_button
+Kd 1 1 1
+d 1
+map_Kd #texture

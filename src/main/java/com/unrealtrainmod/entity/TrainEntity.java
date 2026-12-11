@@ -26,6 +26,7 @@ import com.unrealtrainmod.compat.ir.IrVehicleState;
 import com.unrealtrainmod.compat.ir.IrReadout;
 import com.unrealtrainmod.compat.ir.IrControlSound;
 import com.unrealtrainmod.compat.rtm.E353Pantograph;
+import com.unrealtrainmod.compat.rtm.RtmVehicleControls;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.UUID;
 import java.util.Locale;
@@ -44,6 +45,7 @@ import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.server.level.TicketType;
 import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
@@ -53,6 +55,7 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -81,6 +84,10 @@ public final class TrainEntity extends Entity {
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
     private static final EntityDataAccessor<CompoundTag> PANTOGRAPH =
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
+    private static final EntityDataAccessor<CompoundTag> RTM_CONTROLS =
+            SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
+    private static final TicketType<UUID> RTM_CHUNK_TICKET =
+            TicketType.create("unrealtrainmod_rtm_vehicle", UUID::compareTo);
     /** Legacy RTM advances a door by one unit per tick for {@code MAX_DOOR_MOVE = 60} ticks. */
     private static final int DOOR_MOVE_TICKS = 60;
     private TrainAnchor railAnchor;
@@ -102,6 +109,8 @@ public final class TrainEntity extends Entity {
     private VehicleRuntimeState runtimeState = VehicleRuntimeState.IDLE;
     private final IrVehicleState irState = new IrVehicleState();
     private IrVehicleSnapshot irSnapshot = IrVehicleSnapshot.EMPTY;
+    private ChunkPos rtmTicketCenter;
+    private int rtmTicketRadius;
 
     public TrainEntity(EntityType<? extends TrainEntity> type, Level level) {
         super(type, level);
@@ -120,6 +129,7 @@ public final class TrainEntity extends Entity {
         builder.define(ROLLSIGN, 0);
         builder.define(RTM_SOUND_EVENTS, new CompoundTag());
         builder.define(PANTOGRAPH, new CompoundTag());
+        builder.define(RTM_CONTROLS, new CompoundTag());
     }
 
     public ResourceLocation getModelId() {
@@ -130,6 +140,7 @@ public final class TrainEntity extends Entity {
     public void setModelId(ResourceLocation id) {
         if (!id.equals(getModelId())) {
             entityData.set(ROLLSIGN, 0);
+            entityData.set(RTM_CONTROLS, new CompoundTag());
             if (announcementIndex() != 0) {
                 var announcement = entityData.get(RTM_SOUND_EVENTS).copy();
                 announcement.remove("Index");
@@ -345,6 +356,14 @@ public final class TrainEntity extends Entity {
     public long brakeRelease2SoundEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("BrakeRelease2"); }
     public long announcementEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("Events"); }
     public int announcementIndex() { return entityData.get(RTM_SOUND_EVENTS).getInt("Index"); }
+    public int playedAnnouncementIndex() { return entityData.get(RTM_SOUND_EVENTS).getInt("PlayedIndex"); }
+
+    public void selectAnnouncement(int index) {
+        if (level().isClientSide || announcementIndex() == index) return;
+        var tag = entityData.get(RTM_SOUND_EVENTS).copy();
+        tag.putInt("Index", index);
+        entityData.set(RTM_SOUND_EVENTS, tag);
+    }
 
     public void playRtmHorn() {
         if (level().isClientSide) return;
@@ -374,8 +393,53 @@ public final class TrainEntity extends Entity {
         if (level().isClientSide) return;
         var tag = entityData.get(RTM_SOUND_EVENTS).copy();
         tag.putInt("Index", index);
+        tag.putInt("PlayedIndex", index);
         tag.putLong("Events", tag.getLong("Events") + 1);
         entityData.set(RTM_SOUND_EVENTS, tag);
+    }
+
+    public int rtmInteriorLight() { return Math.clamp(entityData.get(RTM_CONTROLS).getInt("InteriorLight"), 0, 2); }
+    public int rtmChunkRadius() {
+        return Math.clamp(entityData.get(RTM_CONTROLS).getInt("ChunkRadius"), 0, RtmVehicleControls.MAX_CHUNK_RADIUS);
+    }
+    public CompoundTag rtmControlValues() { return entityData.get(RTM_CONTROLS); }
+    public int rtmCustomButton(int index) { return rtmControlValues().getInt("Button" + index); }
+
+    public void setRtmInteriorLight(int mode) { setRtmControl("InteriorLight", mode); }
+    public void setRtmChunkRadius(int radius) { setRtmControl("ChunkRadius", radius); }
+    public void setRtmCustomButton(int index, int value) { setRtmControl("Button" + index, value); }
+
+    private void setRtmControl(String key, int value) {
+        if (level().isClientSide || rtmControlValues().getInt(key) == value) return;
+        var next = rtmControlValues().copy();
+        if (value == 0) next.remove(key);
+        else next.putInt(key, value);
+        entityData.set(RTM_CONTROLS, next);
+    }
+
+    private void updateRtmChunkTicket(ServerLevel level) {
+        int radius = rtmChunkRadius();
+        var center = chunkPosition();
+        if (radius == rtmTicketRadius && (radius == 0 || center.equals(rtmTicketCenter))) return;
+        releaseRtmChunkTicket(level);
+        if (radius == 0) return;
+        // Region-ticket distance is measured from FULL, two levels beyond ENTITY_TICKING.
+        level.getChunkSource().addRegionTicket(RTM_CHUNK_TICKET, center, radius + 2, getUUID(), true);
+        rtmTicketCenter = center;
+        rtmTicketRadius = radius;
+    }
+
+    private void releaseRtmChunkTicket(ServerLevel level) {
+        if (rtmTicketCenter == null) return;
+        level.getChunkSource().removeRegionTicket(RTM_CHUNK_TICKET, rtmTicketCenter, rtmTicketRadius + 2, getUUID(), true);
+        rtmTicketCenter = null;
+        rtmTicketRadius = 0;
+    }
+
+    @Override
+    public void onRemovedFromLevel() {
+        if (level() instanceof ServerLevel server) releaseRtmChunkTicket(server);
+        super.onRemovedFromLevel();
     }
 
     public void setRailAnchor(TrainAnchor anchor) {
@@ -442,6 +506,8 @@ public final class TrainEntity extends Entity {
     public void tick() {
         super.tick();
         if (level() instanceof ServerLevel server) {
+            updateRtmChunkTicket(server);
+            if (rtmTicketRadius > 0) server.resetEmptyTime();
             // Vanilla player NBT can restore a riding relationship, but never a driver or passenger session.
             for (var passenger : List.copyOf(getPassengers())) {
                 if (passenger instanceof ServerPlayer player
@@ -595,6 +661,7 @@ public final class TrainEntity extends Entity {
         int announcementIndex = tag.getInt("RtmAnnouncementIndex");
         if (announcementIndex > 0) announcement.putInt("Index", announcementIndex);
         entityData.set(RTM_SOUND_EVENTS, announcement);
+        entityData.set(RTM_CONTROLS, tag.getCompound("RtmControls"));
         var storedTrainId = tag.get("TrainId");
         if (storedTrainId != null) {
             if (tag.hasUUID("TrainId")) trainId = tag.getUUID("TrainId");
@@ -639,6 +706,8 @@ public final class TrainEntity extends Entity {
         if (rollsignIndex() != 0) tag.putInt("Rollsign", rollsignIndex());
         int announcementIndex = announcementIndex();
         if (announcementIndex > 0) tag.putInt("RtmAnnouncementIndex", announcementIndex);
+        var rtmControls = rtmControlValues();
+        if (!rtmControls.isEmpty()) tag.put("RtmControls", rtmControls.copy());
         tag.put("IrControls", irState.saveValues());
         tag.putBoolean("FrontCouplingEnabled", frontCouplingEnabled);
         tag.putBoolean("RearCouplingEnabled", rearCouplingEnabled);

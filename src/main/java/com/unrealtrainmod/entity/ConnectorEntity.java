@@ -2,6 +2,7 @@
 package com.unrealtrainmod.entity;
 
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.registry.ModDataComponents;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WiringManager;
 import com.unrealtrainmod.wiring.WiringSavedData;
@@ -19,6 +20,7 @@ import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 
@@ -57,6 +59,12 @@ public final class ConnectorEntity extends Entity {
     }
     @Override protected void addAdditionalSaveData(CompoundTag tag) { if (node != null) tag.put("Connector", node.save()); }
     @Override public boolean isPickable() { return !isRemoved(); }
+    @Override public ItemStack getPickResult() {
+        if (node == null) return null;
+        var stack = new ItemStack(UnrealTrainMod.INSULATOR.get());
+        stack.set(ModDataComponents.SELECTED_CONNECTOR_MODEL.get(), node.model());
+        return stack;
+    }
     @Override public boolean shouldRenderAtSqrDistance(double distance) { return distance < 256 * 256; }
     @Override public InteractionResult interact(Player player, InteractionHand hand) {
         if (player instanceof ServerPlayer server) return WiringManager.interact(this, server, hand);

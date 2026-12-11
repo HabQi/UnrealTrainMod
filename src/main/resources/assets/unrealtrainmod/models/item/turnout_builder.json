@@ -1,3 +1,6 @@
 {
-  "parent": "minecraft:item/powered_rail"
+  "parent": "minecraft:item/generated",
+  "textures": {
+    "layer0": "unrealtrainmod:item/turnout_builder"
+  }
 }
