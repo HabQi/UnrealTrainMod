@@ -1,113 +1,97 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.compat.rtm;
 
-import com.google.gson.Gson;
-import com.google.gson.JsonArray;
+import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.unrealtrainmod.resource.PackageArchive;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.sound.VehicleSoundSequence;
 import java.io.IOException;
-import java.io.InputStreamReader;
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import net.minecraft.util.GsonHelper;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.resources.ResourceLocation;
 import org.slf4j.LoggerFactory;
 
-/** The original NJ01 clips and the reviewed RTM movement program in the owning package. */
-public record RtmVehicleSounds(VehicleSoundSequence doorOpen, VehicleSoundSequence doorClose,
+/** RTM one-shot events and optional NJ01 movement sounds. */
+public record RtmVehicleSounds(VehicleSoundSequence horn, VehicleSoundSequence brakeRelease,
+                               VehicleSoundSequence brakeRelease2, VehicleSoundSequence doorOpen,
+                               VehicleSoundSequence doorClose,
                                List<Announcement> announcements, PackageAsset movementScript,
                                Map<String, VehicleSoundSequence> loops) {
     public record Announcement(String name, VehicleSoundSequence sound) {}
 
     public static final int MOVEMENT_DISTANCE = 64;
     public static final int ANNOUNCEMENT_DISTANCE = 48;
+    private static final int HORN_DISTANCE = 64;
+    private static final int LOCAL_DISTANCE = 32;
     private static final String NJ01_SCRIPT = "scripts/sound_NJ01A.js";
-    private static final String NJ01_HASH = "0bfe9db370fe9d82a0d922700421c516d2c51cbd8ce8a3fce19bcf9233f32e1a";
 
-    static RtmVehicleSounds read(JsonObject json, PackageArchive archive, String prefix, PackageAsset config) {
-        try {
-            if (!NJ01_SCRIPT.equals(GsonHelper.getAsString(json, "soundScriptPath", ""))) return null;
-            // RTM IDs are case-sensitive in the original JSON and ZIP. Keep them as strings until resolved.
-            var events = readEvents(archive, prefix);
-            var doorOpen = resolve(doorEvent(json, "sound_DoorOpen"), events, archive, prefix, config, false, 32);
-            var doorClose = resolve(doorEvent(json, "sound_DoorClose"), events, archive, prefix, config, false, 32);
-            var announcements = new ArrayList<Announcement>();
-            var entries = json.has("sound_Announcement") ? GsonHelper.getAsJsonArray(json, "sound_Announcement") : new JsonArray();
+    static RtmVehicleSounds read(JsonObject json, PackageArchive archive, String prefix, PackageAsset config,
+                                 RtmSoundResources resources) {
+        boolean nj01 = NJ01_SCRIPT.equals(string(json.get("soundScriptPath")));
+        var horn = resolve(string(json.get("sound_Horn")), resources, archive, prefix, config, false, HORN_DISTANCE);
+        var brakeRelease = resolve(string(json.get("sound_BrakeRelease")), resources, archive, prefix, config, false, LOCAL_DISTANCE);
+        var brakeRelease2 = resolve(string(json.get("sound_BrakeRelease2")), resources, archive, prefix, config, false, LOCAL_DISTANCE);
+        var doorOpen = resolve(doorEvent(json, "sound_DoorOpen", nj01), resources, archive, prefix, config, false, LOCAL_DISTANCE);
+        var doorClose = resolve(doorEvent(json, "sound_DoorClose", nj01), resources, archive, prefix, config, false, LOCAL_DISTANCE);
+        var announcements = new ArrayList<Announcement>();
+        var announcementConfig = json.get("sound_Announcement");
+        if (announcementConfig != null && announcementConfig.isJsonArray()) {
+            var entries = announcementConfig.getAsJsonArray();
             for (var entry : entries) {
-                var pair = entry.getAsJsonArray();
-                if (pair.size() != 2) throw new IOException("Expected an announcement name and event");
-                announcements.add(new Announcement(pair.get(0).getAsString(),
-                        resolve(pair.get(1).getAsString(), events, archive, prefix, config, false, ANNOUNCEMENT_DISTANCE)));
-            }
-            var loops = new LinkedHashMap<String, VehicleSoundSequence>();
-            PackageAsset script = null;
-            try {
-                var candidate = archive.resolve(prefix, "minecraft:" + NJ01_SCRIPT);
-                try (var stream = archive.open(candidate.entry())) {
-                    if (!verifiedScript(stream.readAllBytes())) throw new IOException("Unsupported NJ01 sound script revision");
+                if (!entry.isJsonArray() || entry.getAsJsonArray().size() != 2) {
+                    LoggerFactory.getLogger(RtmVehicleSounds.class).warn(
+                            "RTM {}: invalid announcement at index {}", config, announcements.size());
+                    announcements.add(new Announcement("", null));
+                    continue;
                 }
-                script = candidate;
+                var pair = entry.getAsJsonArray();
+                announcements.add(new Announcement(string(pair.get(0)), resolve(string(pair.get(1)),
+                        resources, archive, prefix, config, false, ANNOUNCEMENT_DISTANCE)));
+            }
+        }
+        var loops = new LinkedHashMap<String, VehicleSoundSequence>();
+        PackageAsset script = null;
+        if (nj01) {
+            try {
+                script = archive.resolve(prefix, NJ01_SCRIPT);
                 for (String id : List.of("sounds:train.NJ01A", "sounds:train.NJ01RUN", "sounds:train.NJ01RUN2")) {
-                    var sequence = resolve(id, events, archive, prefix, config, true, MOVEMENT_DISTANCE);
+                    var sequence = resolve(id, resources, archive, prefix, config, true, MOVEMENT_DISTANCE);
                     if (sequence != null) loops.put(id, sequence);
                 }
             } catch (IOException exception) {
                 LoggerFactory.getLogger(RtmVehicleSounds.class).warn("RTM {}: skipping movement sound: {}", config, exception.getMessage());
             }
-            return new RtmVehicleSounds(doorOpen, doorClose, List.copyOf(announcements), script, Map.copyOf(loops));
-        } catch (IOException | RuntimeException exception) {
-            LoggerFactory.getLogger(RtmVehicleSounds.class).warn("RTM {}: skipping NJ01 sounds: {}", config, exception.getMessage());
-            return null;
         }
+        if (horn == null && brakeRelease == null && brakeRelease2 == null && doorOpen == null && doorClose == null
+                && announcements.isEmpty() && loops.isEmpty()) return null;
+        return new RtmVehicleSounds(horn, brakeRelease, brakeRelease2, doorOpen, doorClose,
+                List.copyOf(announcements), script, Map.copyOf(loops));
     }
 
-    public static boolean verifiedScript(byte[] bytes) {
-        try {
-            return NJ01_HASH.equals(HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
+    private static String string(JsonElement value) {
+        return value != null && value.isJsonPrimitive() && value.getAsJsonPrimitive().isString()
+                ? value.getAsString() : "";
     }
 
-    private static JsonObject readEvents(PackageArchive archive, String prefix) throws IOException {
-        var asset = archive.resolve(prefix, "sounds:sounds.json");
-        try (var reader = new InputStreamReader(archive.open(asset.entry()), StandardCharsets.UTF_8)) {
-            return new Gson().fromJson(reader, JsonObject.class);
-        }
+    private static String doorEvent(JsonObject json, String field, boolean nj01) {
+        String id = string(json.get(field));
+        return nj01 && (id.equals("rtm:train.door") || id.equals("train.door")) ? "sounds:train.door" : id;
     }
 
-    @SuppressWarnings("null") // GsonHelper uses the empty string for an absent event.
-    private static String doorEvent(JsonObject json, String field) {
-        String id = GsonHelper.getAsString(json, field, "");
-        return id.equals("rtm:train.door") ? "sounds:train.door" : id;
-    }
-
-    private static VehicleSoundSequence resolve(String id, JsonObject events, PackageArchive archive, String prefix,
+    private static VehicleSoundSequence resolve(String id, RtmSoundResources resources, PackageArchive archive, String prefix,
                                                 PackageAsset config, boolean loop, int distance) {
         if (id.isBlank()) return null;
+        if (!loop && id.startsWith("minecraft:")) {
+            var key = ResourceLocation.tryParse(id);
+            var event = key == null ? null : BuiltInRegistries.SOUND_EVENT.get(key);
+            if (event != null) return new VehicleSoundSequence(null, null, null, false, 1, distance, event);
+        }
         try {
-            if (!id.startsWith("sounds:")) throw new IOException("Unsupported sound namespace");
-            String key = id.substring("sounds:".length());
-            String clip;
-            if (events.has(key)) {
-                var choices = GsonHelper.getAsJsonArray(events.getAsJsonObject(key), "sounds");
-                if (choices.size() != 1 || !choices.get(0).isJsonPrimitive()) {
-                    throw new IOException("Expected one file in the NJ01 sound event");
-                }
-                clip = choices.get(0).getAsString();
-            } else {
-                // Three station events are absent from this manifest but have matching OGG entries.
-                clip = key.replace('.', '/');
-            }
-            var asset = archive.resolve(prefix, "sounds:sounds/" + clip + ".ogg");
-            return new VehicleSoundSequence(null, asset, null, loop, 1, distance);
+            return new VehicleSoundSequence(null, resources.resolve(archive, prefix, id), null, loop, 1, distance);
         } catch (IOException | RuntimeException exception) {
             LoggerFactory.getLogger(RtmVehicleSounds.class).warn("RTM {}: sound {} unavailable: {}", config, id, exception.getMessage());
             return null;

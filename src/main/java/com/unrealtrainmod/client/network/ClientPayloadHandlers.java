@@ -20,7 +20,7 @@ public final class ClientPayloadHandlers {
     public static void openModelSelector(PlayerInteractEvent.RightClickItem event) {
         var minecraft = Minecraft.getInstance();
         if (event.getLevel().isClientSide && event.getEntity() == minecraft.player && minecraft.screen == null
-                && event.getHand() == InteractionHand.MAIN_HAND && !event.getEntity().isShiftKeyDown()
+                && event.getHand() == InteractionHand.MAIN_HAND
                 && event.getEntity().hasPermissions(2) && event.getItemStack().is(UnrealTrainMod.RAIL_PLACER.get())) {
             minecraft.setScreen(new RailModelScreen(event.getEntity().getInventory().selected, event.getItemStack(), event.getLevel().dimension()));
         }

@@ -100,7 +100,7 @@ public final class ModelImporter {
                 }
             }
         }
-        return new ImportedModel(mesh, textures, geometry.irComponents());
+        return new ImportedModel(mesh, textures, geometry.irComponents(), geometry.materialNames());
     }
 
     private static VehicleGeometry loadGeometry(ModelSource source, boolean eliminate,

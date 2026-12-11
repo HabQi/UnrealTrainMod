@@ -5,7 +5,9 @@
 package com.unrealtrainmod.compat.rtm.script;
 
 import com.unrealtrainmod.compat.rtm.E353Pantograph;
-import com.unrealtrainmod.resource.PackageAsset;
+import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.State9Mode;
+import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.State10Mode;
+import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.VehicleOptions;
 import java.util.HashMap;
 import java.util.Map;
 import net.minecraft.nbt.CompoundTag;
@@ -18,16 +20,18 @@ public final class RtmVehicleView {
     public final int seatRotation = 0;
     public int pantograph_B = E353Pantograph.STEPS;
 
-    private final PackageAsset script;
+    private final VehicleOptions options;
     private final ResourceState resourceState = new ResourceState();
     private final Formation formation = new Formation(this);
     private int entityId, tick, light;
     private float speed, wheelRotation, doorLeft, doorRight;
     private int notch, reverser, doorState;
+    private byte lightMode, pantograph, destination, announcement;
 
-    RtmVehicleView(PackageAsset script) { this.script = script; }
+    RtmVehicleView(VehicleOptions options) { this.options = options; }
 
-    void update(int entityId, int tick, int light, float speed, int notch, int reverser, int doorState,
+    void update(int entityId, int tick, int light, float speed, int notch, int reverser, int doorState, int lightMode,
+                boolean pantographTargetRaised, int rollsignIndex, int announcementIndex,
                 float wheelRotation, float doorLeft, float doorRight, int formationIndex, int formationSize) {
         this.entityId = entityId;
         this.tick = tick;
@@ -36,6 +40,10 @@ public final class RtmVehicleView {
         this.notch = notch;
         this.reverser = reverser;
         this.doorState = doorState;
+        this.lightMode = (byte)lightMode;
+        this.pantograph = (byte)(pantographTargetRaised ? 1 : 0);
+        this.destination = (byte)Math.clamp(rollsignIndex, 0, Byte.MAX_VALUE);
+        this.announcement = (byte)Math.clamp(announcementIndex, 0, Byte.MAX_VALUE);
         this.wheelRotation = wheelRotation;
         this.doorLeft = doorLeft;
         this.doorRight = doorRight;
@@ -57,18 +65,27 @@ public final class RtmVehicleView {
     /** Legacy two-way selector: 0 = front (also native neutral), 1 = back. */
     public int getTrainDirection() { return reverser < 0 ? 1 : 0; }
 
-    public byte getTrainStateData(int id) { return getVehicleState(RtmTrainState.getStateType(id)); }
+    public byte getTrainStateData(int id) {
+        var type = RtmTrainState.getStateType(id);
+        if (type == RtmTrainState.TrainStateType.Role && options.state10() == State10Mode.REVERSER) return (byte)(1 - reverser);
+        return readState(type);
+    }
 
     public byte getVehicleState(RtmTrainState.TrainStateType type) {
+        if (type == RtmTrainState.TrainStateType.Announcement && options.state9() == State9Mode.FAN_RUNNING) return 1;
+        return readState(type);
+    }
+
+    private byte readState(RtmTrainState.TrainStateType type) {
         return switch (type) {
             case State_TrainDir -> (byte)getTrainDirection();
             case State_Notch -> (byte)notch;
             case State_Door -> (byte)doorState;
-            case State_Announcement -> {
-                ScriptDiagnostics.temporaryAnnouncement(script);
-                yield 1;
-            }
-            case State_Direction -> (byte)(1 - reverser);
+            case Light -> lightMode;
+            case Pantograph -> pantograph;
+            case Destination -> destination;
+            case Announcement -> announcement;
+            case Role -> formation.role();
         };
     }
 
@@ -113,6 +130,12 @@ public final class RtmVehicleView {
             this.index = index;
             if (this.size != size) entries.clear();
             this.size = size;
+        }
+
+        private byte role() {
+            // TrainConsist indexes from the reference rear toward the front. RTM defaults a missing role to 0.
+            if (size <= 1 || index == size - 1) return 0;
+            return (byte)(index == 0 ? 2 : 1);
         }
 
         public int size() { return size; }

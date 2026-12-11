@@ -55,15 +55,22 @@ public final class RailPlacerItem extends Item {
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         if (hand != InteractionHand.MAIN_HAND) return InteractionResultHolder.fail(player.getItemInHand(hand));
-        if (player instanceof ServerPlayer serverPlayer && (player.isShiftKeyDown() || !player.hasPermissions(2))) {
+        if (player instanceof ServerPlayer serverPlayer && !player.hasPermissions(2)) {
             TrackConstructionManager.place(serverPlayer);
         }
-        // Ordinary air use opens the client selector. It never places the pending line.
+        // Air use opens the client selector.
         return InteractionResultHolder.sidedSuccess(player.getItemInHand(hand), level.isClientSide);
     }
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines, TooltipFlag flags) {
+        appendSelectionTooltip(stack, lines);
+        for (String key : List.of("select", "place", "cancel", "permission")) {
+            lines.add(Component.translatable("item.unrealtrainmod.rail_placer." + key).withStyle(ChatFormatting.GRAY));
+        }
+    }
+
+    static void appendSelectionTooltip(ItemStack stack, List<Component> lines) {
         var selection = selection(stack);
         var id = selection.modelId();
         var definition = RailCatalog.find(id);
@@ -76,8 +83,5 @@ public final class RailPlacerItem extends Item {
             name = Component.translatable("gui.unrealtrainmod.rail_models.variant." + selection.variant().getSerializedName(), name);
         }
         lines.add(Component.translatable("item.unrealtrainmod.rail_placer.selected", name).withStyle(ChatFormatting.AQUA));
-        for (String key : List.of("select", "place", "cancel", "permission")) {
-            lines.add(Component.translatable("item.unrealtrainmod.rail_placer." + key).withStyle(ChatFormatting.GRAY));
-        }
     }
 }

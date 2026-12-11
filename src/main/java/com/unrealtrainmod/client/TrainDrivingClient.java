@@ -55,6 +55,7 @@ public final class TrainDrivingClient {
     private static final KeyMapping EMERGENCY = key("emergency", GLFW.GLFW_KEY_F);
     private static final KeyMapping DOOR_LEFT = key("door_left", GLFW.GLFW_KEY_J);
     private static final KeyMapping DOOR_RIGHT = key("door_right", GLFW.GLFW_KEY_K);
+    private static final KeyMapping HORN = key("horn", GLFW.GLFW_KEY_V);
     private static TrainControlSyncPayload snapshot;
     private static long sequence;
     private static int silence, heartbeat;
@@ -76,6 +77,7 @@ public final class TrainDrivingClient {
         event.register(EMERGENCY);
         event.register(DOOR_LEFT);
         event.register(DOOR_RIGHT);
+        event.register(HORN);
         TrainCursorClient.registerKey(event);
     }
 
@@ -145,7 +147,7 @@ public final class TrainDrivingClient {
         var mc = Minecraft.getInstance();
         return Component.translatable(PREFIX + "help", POWER.getTranslatedKeyMessage(), BRAKE.getTranslatedKeyMessage(),
                 REVERSER.getTranslatedKeyMessage(), EMERGENCY.getTranslatedKeyMessage(),
-                DOOR_LEFT.getTranslatedKeyMessage(), DOOR_RIGHT.getTranslatedKeyMessage(),
+                DOOR_LEFT.getTranslatedKeyMessage(), DOOR_RIGHT.getTranslatedKeyMessage(), HORN.getTranslatedKeyMessage(),
                 mc.options.keyShift.getTranslatedKeyMessage());
     }
 
@@ -191,7 +193,9 @@ public final class TrainDrivingClient {
             pendingLightVehicle = null;
             pendingLightMask = -1;
         }
-        for (var key : new KeyMapping[] {POWER, BRAKE, REVERSER, EMERGENCY, DOOR_LEFT, DOOR_RIGHT}) while (key.consumeClick()) { }
+        for (var key : new KeyMapping[] {POWER, BRAKE, REVERSER, EMERGENCY, DOOR_LEFT, DOOR_RIGHT, HORN}) {
+            while (key.consumeClick()) { }
+        }
         if (riding() && ++heartbeat >= 10) send(Action.HEARTBEAT);
     }
 
@@ -219,6 +223,7 @@ public final class TrainDrivingClient {
         press(power, brake, direction, stop);
         if (left) door(VehicleDoor.LEFT);
         if (right) door(VehicleDoor.RIGHT);
+        if (HORN.matches(key, scanCode)) send(Action.HORN);
     }
 
     public static void mousePressed(InputEvent.MouseButton.Pre event) {
@@ -227,11 +232,13 @@ public final class TrainDrivingClient {
         boolean power = POWER.matchesMouse(event.getButton()), brake = BRAKE.matchesMouse(event.getButton());
         boolean direction = REVERSER.matchesMouse(event.getButton()), stop = EMERGENCY.matchesMouse(event.getButton());
         boolean left = DOOR_LEFT.matchesMouse(event.getButton()), right = DOOR_RIGHT.matchesMouse(event.getButton());
-        if (power || brake || direction || stop || left || right) event.setCanceled(true);
+        boolean horn = HORN.matchesMouse(event.getButton());
+        if (power || brake || direction || stop || left || right || horn) event.setCanceled(true);
         if (event.getAction() != GLFW.GLFW_PRESS) return;
         press(power, brake, direction, stop);
         if (left) door(VehicleDoor.LEFT);
         if (right) door(VehicleDoor.RIGHT);
+        if (horn) send(Action.HORN);
     }
 
     public static void mouseScrolled(InputEvent.MouseScrollingEvent event) {

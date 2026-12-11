@@ -15,6 +15,7 @@ final class RtmScriptTypes {
     private static final List<Type> TYPES = List.of(
             new Type("org.lwjgl.opengl.GL11", GL11.class, "GL11"),
             new Type("jp.ngt.rtm.render.Parts", Parts.class, "Parts"),
+            new Type("jp.ngt.rtm.render.RenderPass", RenderPass.class, "RenderPass"),
             new Type("jp.ngt.rtm.rail.util.RailDir", RailDir.class, "RailDir"),
             new Type("jp.ngt.rtm.rail.util.RailPosition", RailPosition.class, "RailPosition"),
             new Type("jp.ngt.ngtlib.renderer.TESRRenderStats", TESRRenderStats.class, "TESRRenderStats"),

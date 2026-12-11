@@ -9,7 +9,7 @@ import com.unrealtrainmod.client.renderer.RenderBatch;
 import com.unrealtrainmod.client.renderer.SurfaceLighting;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot.Draw;
-import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot.Profile;
+import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.VehicleProfile;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.model.ModelSource;
@@ -44,24 +44,28 @@ public final class VehicleScriptLod {
 
     private final ModelSource asset;
     private final LoadedModel.Source source;
-    private final Profile profile;
+    private final VehicleProfile profile;
     private final VehicleScriptSnapshot.Capture capture;
+    private final String modelName;
     private final Collection<List<PreparedModel.RollsignFrame>> rollsigns;
     private ModelPreparation.Ticket<Result> pending;
     private Result result;
     private boolean unavailable;
     private VehicleLod reduction;
 
-    VehicleScriptLod(ModelSource asset, LoadedModel.Source source, Profile profile, VehicleScriptSnapshot.Capture capture,
-                     Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
+    VehicleScriptLod(ModelSource asset, LoadedModel.Source source, VehicleScriptSnapshot.Capture capture,
+                     String modelName, Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
         this.asset = asset;
         this.source = source;
-        this.profile = profile;
+        this.profile = asset.scriptOptions().profile();
         this.capture = capture;
+        this.modelName = modelName;
         this.rollsigns = rollsigns;
     }
 
-    boolean appliesTo(VehiclePartRole role) { return profile.appliesTo(role); }
+    boolean appliesTo(VehiclePartRole role) {
+        return (role == VehiclePartRole.BODY) == (profile.captureRole() == VehiclePartRole.BODY);
+    }
     boolean unavailable() { return unavailable; }
     public boolean usesE353Ranges() { return profile.usesE353Ranges(); }
     public boolean hasPantograph() { return profile.hasPantograph(); }
@@ -73,7 +77,8 @@ public final class VehicleScriptLod {
                 return new VehicleLod.Group(submission.baked() ? result.geometry() : source, draw.selection(),
                         draw.pose(), draw.light(), draw.directionalLighting(), null);
             }).toList();
-            reduction = new VehicleLod(source, asset.model(), packageDigest, profile.name(), groups, result.tiles(), rollsigns, List.of(), false);
+            String slot = profile.name() + ':' + asset.rendererPath().entry();
+            reduction = new VehicleLod(source, asset.model(), packageDigest, slot, groups, result.tiles(), rollsigns, List.of(), false);
         }
         return reduction;
     }
@@ -170,7 +175,7 @@ public final class VehicleScriptLod {
     private Result prepare() {
         VehicleScriptSnapshot.Captured captured;
         try {
-            captured = capture.capture(asset, source, profile);
+            captured = capture.capture(asset, source, modelName);
         } catch (IOException | LinkageError exception) {
             throw new IllegalStateException("Cannot capture " + asset.rendererPath(), exception);
         }

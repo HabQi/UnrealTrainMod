@@ -5,7 +5,13 @@
 package com.unrealtrainmod.sound;
 
 import com.unrealtrainmod.resource.PackageAsset;
+import net.minecraft.sounds.SoundEvent;
 
-/** Package-local clips and authored playback parameters; safe to load on either logical side. */
+/** Package clips or a registered one-shot event, with authored playback parameters. */
 public record VehicleSoundSequence(PackageAsset start, PackageAsset main, PackageAsset stop,
-                                   boolean looping, float volume, int distance) {}
+                                   boolean looping, float volume, int distance, SoundEvent event) {
+    public VehicleSoundSequence(PackageAsset start, PackageAsset main, PackageAsset stop,
+                                boolean looping, float volume, int distance) {
+        this(start, main, stop, looping, volume, distance, null);
+    }
+}

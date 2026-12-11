@@ -27,6 +27,7 @@ final class RailTrackGpuMesh extends TrackStaticMesh {
     @Override public AABB bounds() { return bounds; }
     @Override public TrackVector origin() { return data.origin(); }
     @Override public boolean isEmpty() { return data.batches().isEmpty(); }
+    @Override long triangleCount() { return data.triangleCount(); }
     @Override public int source() { return TrackRenderStats.RAIL_MODEL; }
     @Override public boolean texturesReady() {
         boolean ready = true;

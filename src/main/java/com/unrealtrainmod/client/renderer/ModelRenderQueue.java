@@ -41,7 +41,7 @@ import org.joml.Vector3f;
 /** One world view or one preview. No per-triangle objects and no vertex uploads on the normal GPU path. */
 public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private record Draw(RenderBatch batch, GpuModel.Part gpu, PoseStack.Pose pose, int light,
-                        boolean directionalLighting, float emission) {}
+                        boolean directionalLighting, float emission, PartSelection.Surface surface) {}
     private record MaterialKey(ResourceLocation texture, boolean doubleSided, int alphaPass,
                                boolean directionalLighting, float emission) {}
     private static final class PoseKey {
@@ -193,7 +193,8 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     @Override public void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                                           int light, boolean directionalLighting, SurfaceLighting lighting) {
         if (selection.batches().isEmpty()) return;
-        submitBatches(source.gpu(), selection.batches(), pose, lighting.light(light), directionalLighting, lighting.emission());
+        submitBatches(source.gpu(), selection.batches(), pose, lighting.light(light), directionalLighting,
+                lighting.emission(), selection.surface());
     }
 
     @Override public void submitFlare(IrLightingDefinition.Flare flare,
@@ -204,11 +205,11 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     /** Static geometry submission without a vehicle definition or named-part selection. */
     public void submitBatches(GpuModel gpu, List<RenderBatch> batches, PoseStack.Pose pose, int light,
                               boolean directionalLighting) {
-        submitBatches(gpu, batches, pose, light, directionalLighting, 0);
+        submitBatches(gpu, batches, pose, light, directionalLighting, 0, PartSelection.Surface.ALL);
     }
 
     private void submitBatches(GpuModel gpu, List<RenderBatch> batches, PoseStack.Pose pose, int light,
-                               boolean directionalLighting, float emission) {
+                               boolean directionalLighting, float emission, PartSelection.Surface surface) {
         RenderSystem.assertOnRenderThread();
         var frameStats = statistics();
         long enqueueStart = frameStats == null ? 0L : System.nanoTime();
@@ -225,7 +226,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             boolean emissive = batch.lightLayer().emissive();
             draws.add(new Draw(batch, customShader && gpu != null ? gpu.part(batch) : null, snapshot,
                     emissive ? LightTexture.FULL_BRIGHT : light,
-                    !emissive && directionalLighting && emission < 1, emissive ? 1 : emission));
+                    !emissive && directionalLighting && emission < 1, emissive ? 1 : emission, surface));
         }
         if (frameStats != null) frameStats.addEnqueue(System.nanoTime() - enqueueStart);
     }
@@ -511,7 +512,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     private boolean drawsOpaque(Draw draw) {
         var category = draw.batch().category();
-        return category == RenderCategory.CUTOUT || (category == RenderCategory.MIXED && customShader);
+        return draw.surface().opaque() && (category == RenderCategory.CUTOUT || (category == RenderCategory.MIXED && customShader));
     }
 
     private boolean instancingEnabled() {
@@ -575,7 +576,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private void drawStaticTranslucent() {
         var materials = new LinkedHashMap<MaterialKey, List<Draw>>();
         for (var draw : draws) {
-            if (draw.batch().category() != RenderCategory.CUTOUT && !draw.batch().isLightLayer()) {
+            if (draw.surface().translucent() && draw.batch().category() != RenderCategory.CUTOUT && !draw.batch().isLightLayer()) {
                 addMaterialDraw(materials, draw, true);
             }
         }
@@ -651,7 +652,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         triangles = 0;
         for (int d = 0; d < draws.size(); d++) {
             var draw = draws.get(d);
-            if (draw.batch().category() == RenderCategory.CUTOUT || draw.batch().isLightLayer()) continue;
+            if (!draw.surface().translucent() || draw.batch().category() == RenderCategory.CUTOUT || draw.batch().isLightLayer()) continue;
             float[] centers = draw.batch().centers();
             ensureCapacity(Math.addExact(triangles, centers.length / 3));
             var viewPose = new Matrix4f(modelView).mul(draw.pose().pose());

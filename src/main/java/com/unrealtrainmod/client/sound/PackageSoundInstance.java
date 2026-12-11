@@ -29,25 +29,36 @@ final class PackageSoundInstance extends AbstractTickableSoundInstance {
     private float baseVolume;
 
     PackageSoundInstance(TrainEntity entity, PackageSoundLibrary.Clip clip, boolean loop, int distance,
-                          float volume, float pitch) {
-        this(entity, clip, loop, distance, volume, pitch, new TrackVector(0, 0, 0));
+                          float volume, float pitch, TrackVector offset) {
+        this(entity, SoundEvent.createVariableRangeEvent(clip.id()),
+                new Sound(clip.id(), ConstantFloat.of(1), ConstantFloat.of(1), 1,
+                        Sound.Type.FILE, false, false, distance), loop, volume, pitch, offset);
     }
 
-    PackageSoundInstance(TrainEntity entity, PackageSoundLibrary.Clip clip, boolean loop, int distance,
-                          float volume, float pitch, TrackVector offset) {
-        super(SoundEvent.createVariableRangeEvent(clip.id()), SoundSource.NEUTRAL, RandomSource.create());
+    PackageSoundInstance(TrainEntity entity, SoundEvent soundEvent, float volume, float pitch, TrackVector offset) {
+        this(entity, soundEvent, null, false, volume, pitch, offset);
+    }
+
+    private PackageSoundInstance(TrainEntity entity, SoundEvent soundEvent, Sound packageSound, boolean loop,
+                                 float volume, float pitch, TrackVector offset) {
+        super(soundEvent, SoundSource.NEUTRAL, RandomSource.create());
         this.entity = entity;
         this.offset = offset;
         this.looping = loop;
-        this.sound = new Sound(clip.id(), ConstantFloat.of(1), ConstantFloat.of(1), 1,
-                Sound.Type.FILE, false, false, distance);
-        event = new WeighedSoundEvents(clip.id(), null);
-        event.addSound(sound);
+        if (packageSound == null) {
+            event = null;
+        } else {
+            this.sound = packageSound;
+            event = new WeighedSoundEvents(packageSound.getLocation(), null);
+            event.addSound(packageSound);
+        }
         update(volume, pitch);
         tick();
     }
 
-    @Override public WeighedSoundEvents resolve(SoundManager manager) { return event; }
+    @Override public WeighedSoundEvents resolve(SoundManager manager) {
+        return event == null ? super.resolve(manager) : event;
+    }
 
     void update(float volume, float pitch) {
         // Vanilla multiplies attenuation distance by volume above one; keep the authored radius fixed.

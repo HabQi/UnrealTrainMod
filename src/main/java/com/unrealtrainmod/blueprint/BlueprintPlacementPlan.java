@@ -5,7 +5,6 @@ import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WireData;
 import com.unrealtrainmod.wiring.WiringCatalog;
-import com.unrealtrainmod.wiring.WiringScriptPolicy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -79,7 +78,7 @@ public record BlueprintPlacementPlan(List<Station> stations, double length) {
                             UUID identity, HashSet<String> duplicates, int index) {
         var delta = b.wirePoint().subtract(a.wirePoint()); double distance = delta.length();
         if (distance < 1e-6 || distance > 256) throw new IllegalArgumentException("span@" + index);
-        if (!WiringScriptPolicy.of(WiringCatalog.find(edge.model()).renderer()).validSpan(delta)) throw new IllegalArgumentException("short_span@" + index);
+        if (!WiringCatalog.find(edge.model()).scriptPolicy().validSpan(delta)) throw new IllegalArgumentException("short_span@" + index);
         var first = a.id().compareTo(b.id()) < 0 ? a.id() : b.id(); var second = first.equals(a.id()) ? b.id() : a.id();
         String key = first + ":" + second + ":" + edge.model();
         if (!duplicates.add(key)) throw new IllegalArgumentException("duplicate@" + index);

@@ -25,7 +25,8 @@ final class TrackDrawQueue implements AutoCloseable {
     private record Draw(RenderType type, VertexBuffer buffer, Matrix4f modelView,
                         int source, int structure, int vertices, int triangles, int storedVertices,
                         float movement, IrisGeometryCache.Mesh cached, int light,
-                        TrackStaticMesh pending, TrackStaticBuffers.Range range, NativeTurnoutLoading.Trace loading) {}
+                        TrackStaticMesh pending, TrackStaticBuffers.Range range, NativeTurnoutLoading.Trace loading,
+                        TrackLodDiagnostics.Sample lodSample) {}
     private final List<Draw> requests = new ArrayList<>();
     private final LinkedHashMap<RenderType, List<Draw>> groups = new LinkedHashMap<>();
     private boolean resolved, iris;
@@ -41,13 +42,14 @@ final class TrackDrawQueue implements AutoCloseable {
 
     void addStatic(TrackStaticMesh mesh, Matrix4f modelView, int structure) {
         requests.add(new Draw(null, null, modelView, mesh.source(), structure, 0, 0, 0,
-                Float.NaN, null, 0, mesh, null, NativeTurnoutLoading.owner(mesh)));
+                Float.NaN, null, 0, mesh, null, NativeTurnoutLoading.owner(mesh), null));
     }
 
-    void resolve(TrackStaticBuffers buffers, TrackRenderStats stats) {
+    void resolve(TrackStaticBuffers buffers, TrackRenderStats stats, TrackLodDiagnostics lodDetails) {
         for (var request : requests) {
             if (request.pending() == null) { addResolved(request); continue; }
-            if (!buffers.enqueueRanges(request.pending(), this, request.modelView(), stats)) {
+            var lodSample = lodDetails == null ? null : lodDetails.sample(request.pending());
+            if (!buffers.enqueueRanges(request.pending(), this, request.modelView(), stats, lodSample)) {
                 if (stats != null) stats.pending();
             }
         }
@@ -55,11 +57,12 @@ final class TrackDrawQueue implements AutoCloseable {
         resolved = true;
     }
 
-    void addStaticRange(TrackStaticBuffers.Range range, Matrix4f modelView, TrackRenderStats stats, NativeTurnoutLoading.Trace loading) {
+    void addStaticRange(TrackStaticBuffers.Range range, Matrix4f modelView, TrackRenderStats stats,
+                        NativeTurnoutLoading.Trace loading, TrackLodDiagnostics.Sample lodSample) {
         var page = range.page();
         addResolved(new Draw(page.type, page.buffer, modelView, page.source, page.structure,
                 range.count(), range.count() / 3, range.storedVertices(),
-                Float.NaN, null, 0, null, range, loading));
+                Float.NaN, null, 0, null, range, loading, lodSample));
         if (stats != null && page.source == TrackRenderStats.RAIL_MODEL
                 && page.structure == TrackRenderStats.STRUCTURE_TRACK) stats.railChunkBatch(page.chunk, page.type);
     }
@@ -69,17 +72,17 @@ final class TrackDrawQueue implements AutoCloseable {
         var type = IrisCompat.active() ? IrisRenderTypes.get(ClientModelManager.WHITE, false, false, true)
                 : TrackRenderTypes.OPAQUE;
         add(new Draw(type, buffer, modelView, TrackRenderStats.NATIVE, structure,
-                stored, vertices / 2, stored, Float.NaN, null, 0, null, null, null));
+                stored, vertices / 2, stored, Float.NaN, null, 0, null, null, null, null));
     }
 
     void addMorph(VertexBuffer buffer, Matrix4f modelView, int structure, int vertices, float movement) {
         add(new Draw(TrackRenderTypes.MORPH, buffer, modelView, TrackRenderStats.NATIVE, structure,
-                vertices, vertices / 2, vertices, movement, null, 0, null, null, null));
+                vertices, vertices / 2, vertices, movement, null, 0, null, null, null, null));
     }
 
     void addCached(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f modelView, int light, NativeTurnoutLoading.Trace loading) {
         add(new Draw(type, null, modelView, TrackRenderStats.RAIL_MODEL, TrackRenderStats.STRUCTURE_ASSEMBLY,
-                mesh.vertices, mesh.vertices / 3, mesh.vertices, Float.NaN, mesh, light, null, null, loading));
+                mesh.vertices, mesh.vertices / 3, mesh.vertices, Float.NaN, mesh, light, null, null, loading, null));
     }
 
     private void add(Draw draw) {
@@ -136,10 +139,15 @@ final class TrackDrawQueue implements AutoCloseable {
                 try (var operation = NativeTurnoutLoading.firstDraw(draw.loading())) {
                     if (operation != null) operation.value("mergedInputRanges", end-i);
                     if (iris) {
-                        boolean changed = IrisDrawScope.current().drawTrackRanges(draw.buffer(), first, counts,
+                        var scope = IrisDrawScope.current();
+                        boolean changed = scope.drawTrackRanges(draw.buffer(), first, counts,
                                 draw.type(), draw.modelView(), projection);
-                        IrisRenderStats.gpu(triangles);
                         if (stats != null) { if (changed) stats.renderTypeSetup(); stats.irisShaderBind(); }
+                        if (!scope.trackRangesSubmitted()) {
+                            i = end;
+                            continue;
+                        }
+                        IrisRenderStats.gpu(triangles);
                     } else {
                         if (!state.prepareParts(draw.type(), draw.modelView(), projection)) {
                             i = end;
@@ -149,13 +157,19 @@ final class TrackDrawQueue implements AutoCloseable {
                         draw.range().page().buffer.drawRanges(first, counts, offsets, ranges);
                     }
                 }
-                for (int j = i; j < end; j++) NativeTurnoutLoading.submitted(draws.get(j).loading());
+                for (int j = i; j < end; j++) {
+                    var member = draws.get(j);
+                    NativeTurnoutLoading.submitted(member.loading());
+                    if (member.lodSample() != null) {
+                        member.lodSample().submitted(member.range().page().domain, member.triangles());
+                    }
+                }
                 if (stats != null) {
                     stats.ranges(end - i, ranges, ranges > 1 ? ranges : 0);
                     stats.drawn(draw.source(), draw.structure(), 1, vertices, triangles, stored, 0);
                     if (draw.structure() == TrackRenderStats.STRUCTURE_TRACK) {
                         stats.drawnLod(draw.range().page().domain == TrackStaticMesh.PageDomain.REDUCED_TRACK, triangles);
-                    } else stats.nativeLodStatic(draw.range().page().domain, triangles);
+                    } else stats.assemblyLodStatic(draw.range().page().domain, triangles);
                 }
                 i = end;
                 continue;

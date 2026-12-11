@@ -43,7 +43,7 @@ final class VehicleGeometryStaging implements AutoCloseable {
     private record PartLayout(int index, String name, boolean visible, List<BatchLayout> batches) {}
     private record BatchLayout(int mesh, int firstIndex, int indexCount, ResourceLocation texture, RenderCategory category,
                                MaterialRenderMode mode, boolean doubleSided, int centers, ModelLightLayer lightLayer,
-                               int opaqueLightCount) {}
+                               int opaqueLightCount, int materialId) {}
 
     private final ByteBuffer buffer = ByteBuffer.allocate(256 * 1024).order(ByteOrder.nativeOrder());
     private FileChannel spill;
@@ -122,7 +122,7 @@ final class VehicleGeometryStaging implements AutoCloseable {
                 });
                 batches.add(new BatchLayout(meshId, batch.firstIndex(), batch.indexCount(), batch.texture(),
                         batch.category(), batch.mode(), batch.doubleSided(), arrayIds.get(batch.centers()), batch.lightLayer(),
-                        batch.opaqueLightCount()));
+                        batch.opaqueLightCount(), batch.materialId()));
             }
             partLayouts.add(new PartLayout(part.index(), part.name(), part.visible(), batches));
         }
@@ -158,7 +158,7 @@ final class VehicleGeometryStaging implements AutoCloseable {
             for (var batch : part.batches()) {
                 batches.add(new RenderBatch(meshes[batch.mesh()], batch.firstIndex(), batch.indexCount(),
                         batch.texture(), batch.category(), batch.mode(), batch.doubleSided(),
-                        (float[])arrays[batch.centers()], batch.lightLayer(), batch.opaqueLightCount()));
+                        (float[])arrays[batch.centers()], batch.lightLayer(), batch.opaqueLightCount(), batch.materialId()));
             }
             parts.add(new ModelPart(part.index(), part.name(), part.visible(), batches));
         }

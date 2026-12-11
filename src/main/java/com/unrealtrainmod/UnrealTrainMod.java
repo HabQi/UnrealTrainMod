@@ -23,11 +23,13 @@ import com.unrealtrainmod.item.TicketItem;
 import com.unrealtrainmod.item.VehicleMoverItem;
 import com.unrealtrainmod.item.VehicleItem;
 import com.unrealtrainmod.item.TrackBuilderItem;
+import com.unrealtrainmod.item.QuickTrackBuilderItem;
 import com.unrealtrainmod.item.TurnoutBuilderItem;
 import com.unrealtrainmod.track.construction.TurnoutConstructionManager;
 import com.unrealtrainmod.item.TrackWrenchItem;
 import com.unrealtrainmod.item.RailPlacerItem;
 import com.unrealtrainmod.track.construction.TrackConstructionManager;
+import com.unrealtrainmod.track.construction.QuickTrackConstructionManager;
 import com.unrealtrainmod.track.block.TrackBlock;
 import com.unrealtrainmod.track.block.TrackBlockManager;
 import com.unrealtrainmod.registry.ModDataComponents;
@@ -85,6 +87,8 @@ public class UnrealTrainMod {
             "vehicle", VehicleItem::new, new Item.Properties().stacksTo(1));
     public static final DeferredItem<TrackBuilderItem> TRACK_BUILDER = ITEMS.registerItem(
             "track_builder", TrackBuilderItem::new, new Item.Properties().stacksTo(1));
+    public static final DeferredItem<QuickTrackBuilderItem> QUICK_TRACK_BUILDER = ITEMS.registerItem(
+            "quick_track_builder", QuickTrackBuilderItem::new, new Item.Properties().stacksTo(1));
     public static final DeferredItem<RailPlacerItem> RAIL_PLACER = ITEMS.registerItem(
             "rail_placer", RailPlacerItem::new, new Item.Properties().stacksTo(1));
     public static final DeferredItem<TrackWrenchItem> TRACK_WRENCH = ITEMS.registerItem(
@@ -117,6 +121,7 @@ public class UnrealTrainMod {
             .displayItems((parameters, output) -> {
                 output.accept(VEHICLE_PLACER.get());
                 output.accept(TRACK_BUILDER.get());
+                output.accept(QUICK_TRACK_BUILDER.get());
                 output.accept(RAIL_PLACER.get());
                 output.accept(TRACK_WRENCH.get());
                 output.accept(INSULATOR.get());
@@ -155,6 +160,7 @@ public class UnrealTrainMod {
         com.unrealtrainmod.wiring.WiringManager.register(NeoForge.EVENT_BUS);
         com.unrealtrainmod.blueprint.BlueprintManager.register(NeoForge.EVENT_BUS);
         TrackConstructionManager.register(NeoForge.EVENT_BUS);
+        QuickTrackConstructionManager.register(NeoForge.EVENT_BUS);
         TurnoutConstructionManager.register(NeoForge.EVENT_BUS);
         TrainManager.register(NeoForge.EVENT_BUS);
         TrainDiagnostics.register(NeoForge.EVENT_BUS);

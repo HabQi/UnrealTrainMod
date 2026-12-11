@@ -6,14 +6,18 @@ package com.unrealtrainmod.compat.rtm.script;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.VehicleScriptModel.MaterialPass;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
+import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.VehicleOptions;
 import com.unrealtrainmod.entity.TrainEntity;
+import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
 import com.unrealtrainmod.vehicle.VehiclePose;
 import java.io.IOException;
 import java.util.List;
 import javax.script.ScriptException;
+import net.minecraft.client.renderer.LightTexture;
 import org.joml.Vector3f;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -34,6 +38,7 @@ public final class VehicleScriptRuntime implements AutoCloseable {
     private final RtmScriptSource.Prepared prepared;
     private final String label;
     private final RtmVehicleAdapter adapter;
+    private final boolean singlePass;
     private boolean failed;
     private boolean hasPosition;
     private double lastX, lastY, lastZ, distance;
@@ -42,25 +47,27 @@ public final class VehicleScriptRuntime implements AutoCloseable {
     private float lastPartialTick = -1.0f;
 
     private VehicleScriptRuntime(RtmScriptInstance instance, VehicleScriptRenderer renderer, LoadedModel.Source source,
-                                 VehiclePartRole role, RtmScriptSource.Prepared prepared, PackageAsset script, String label) {
+                                 VehiclePartRole role, RtmScriptProgram program, String label,
+                                 VehicleOptions options) {
         this.instance = instance;
         this.renderer = renderer;
         this.source = source;
         this.role = role;
-        this.prepared = prepared;
+        this.prepared = program.prepared;
+        this.singlePass = options.profile().wholeModel();
         this.label = label;
-        this.adapter = new RtmVehicleAdapter(script, role);
+        this.adapter = new RtmVehicleAdapter(role, options);
     }
 
-    public static VehicleScriptRuntime create(RtmScriptCache cache, PackageAsset script, PackageAsset model, LoadedModel.Source source,
-                                              VehiclePartRole role, String label)
+    public static VehicleScriptRuntime create(RtmScriptCache cache, PackageAsset script, ModelSource model, LoadedModel.Source source,
+                                              VehiclePartRole role, String modelName, String label)
             throws IOException {
-        return create(cache.program(script), script, model, source, role, label);
+        return create(cache.program(script), script, model, source, role, modelName, label);
     }
 
-    static VehicleScriptRuntime create(RtmScriptProgram program, PackageAsset script, PackageAsset model,
-                                       LoadedModel.Source source, VehiclePartRole role, String label) throws IOException {
-        var renderer = new VehicleScriptRenderer(source, script + " model " + model);
+    static VehicleScriptRuntime create(RtmScriptProgram program, PackageAsset script, ModelSource model,
+                                       LoadedModel.Source source, VehiclePartRole role, String modelName, String label) throws IOException {
+        var renderer = new VehicleScriptRenderer(source, modelName, script + " model " + model.model());
         RtmScriptInstance instance = null;
         boolean transferred = false;
         try {
@@ -73,13 +80,16 @@ public final class VehicleScriptRuntime implements AutoCloseable {
                         + "'; expected " + RtmScript.VEHICLE_RENDERER);
             }
             if (!instance.hasFunction("init")) throw new IOException("Script entry check failed: missing init(par1, par2)");
-            instance.init();
+            var config = new VehicleScriptRenderer.Config(modelName, model.smoothing(), model.cullFaces());
+            var modelObject = renderer.getModelObject();
+            instance.init(new VehicleScriptRenderer.ModelSet(config, modelObject), modelObject);
             if (!instance.hasFunction("render")) {
                 throw new IOException("Script entry check failed: missing render(entity, pass, partialTick)");
             }
+            var options = model.scriptOptions();
             ScriptDiagnostics.scriptScope("vehicle", script, renderClass
-                    + "; render(entity, pass=0, partialTick) uses an isolated global, vehicle view, part draws, matrix and per-draw lighting state");
-            var runtime = new VehicleScriptRuntime(instance, renderer, source, role, program.prepared, script, label);
+                    + (options.profile().wholeModel() ? "; configured model-wide pass 0" : "; per-material render passes 0–4"));
+            var runtime = new VehicleScriptRuntime(instance, renderer, source, role, program, label, options);
             transferred = true;
             return runtime;
         } finally {
@@ -95,18 +105,25 @@ public final class VehicleScriptRuntime implements AutoCloseable {
                           float partialTick, PoseStack pose, int light) {
         if (failed) return false;
         updateWheel(entity, vehiclePose, partialTick);
-        var context = new ScriptDrawContext(renderer.parts(), pose, light);
+        var context = new ScriptDrawContext(renderer.parts(), pose);
         var vehicleView = adapter.sample(entity, partialTick, wheelDegrees(), light);
         boolean completed = false;
         try {
-            invoke(context, "render", vehicleView, partialTick);
+            if (singlePass) {
+                invoke(context, "render", vehicleView, partialTick, light, null);
+            } else {
+                int lights = queue.lights();
+                for (var material : source.scriptModel().passes()) {
+                    if (material.pass().enabled(lights)) invoke(context, "render", vehicleView, partialTick, light, material);
+                }
+            }
             context.submit(queue, source);
             completed = true;
             return true;
         } catch (Exception | LinkageError exception) {
             String location = RtmScript.describe(prepared, exception);
-            LOGGER.warn("Vehicle script {} render failed at {}; using the static model instead: {}",
-                    label, location, exception.getMessage());
+            LOGGER.warn("Vehicle script {} render failed in {} at {}; using the static model instead: {}",
+                    label, context.phase(), location, exception.getMessage());
             LOGGER.debug("Vehicle script render failure", exception);
             return false;
         } finally {
@@ -120,24 +137,29 @@ public final class VehicleScriptRuntime implements AutoCloseable {
     }
 
     List<VehicleScriptSnapshot.Draw> capture(String function, RtmVehicleView vehicleView) throws ScriptException, NoSuchMethodException {
-        var context = new ScriptDrawContext(renderer.parts(), new PoseStack(), VehicleScriptSnapshot.AMBIENT_LIGHT);
+        var context = new ScriptDrawContext(renderer.parts(), new PoseStack());
         try {
-            invoke(context, function, vehicleView, 0.0f);
+            invoke(context, function, vehicleView, 0.0f, VehicleScriptSnapshot.AMBIENT_LIGHT, null);
             return context.capture();
         } finally {
             context.restore();
         }
     }
 
-    private void invoke(ScriptDrawContext context, String function, RtmVehicleView vehicleView, float partialTick)
+    private void invoke(ScriptDrawContext context, String function, RtmVehicleView vehicleView, float partialTick,
+                        int light, MaterialPass material)
             throws ScriptException, NoSuchMethodException {
+        var pass = material == null ? RenderPass.NORMAL : material.pass();
+        renderer.currentMatId = material == null ? 0 : material.materialId();
+        context.begin(material, pass.layer().emissive() ? LightTexture.FULL_BRIGHT : light);
         renderer.context(context);
         GL11.attach(context);
         try {
-            instance.invoke(function, vehicleView, 0, partialTick);
+            instance.invoke(function, vehicleView, pass.id, partialTick);
         } finally {
             GL11.detach();
             renderer.context(null);
+            context.restoreTransform();
         }
     }
 

@@ -31,8 +31,8 @@ public final class NGTMath {
     public static float sin(float angle) { return getSinD(angle); }
     public static float cos(float angle) { return getCosD(angle); }
 
-    public static float getAtan2(double y, double x) { return (float)Mth.atan2(y, x); }
-    public static float getAtan2D(double y, double x) { return toDegrees(getAtan2(y, x)); }
+    public static float getAtan2(double y, double x) { return (float)Math.atan2(y, x); }
+    public static float getAtan2D(double y, double x) { return (float)Math.toDegrees(Math.atan2(y, x)); }
     public static float wrapAngle(float angle) { return Mth.wrapDegrees(angle); }
     public static int floor(float value) { return Mth.floor(value); }
     public static int floor(double value) { return Mth.floor(value); }

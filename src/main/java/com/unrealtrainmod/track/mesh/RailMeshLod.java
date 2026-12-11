@@ -2,27 +2,73 @@
 package com.unrealtrainmod.track.mesh;
 
 import com.unrealtrainmod.model.IndexedMesh;
+import com.unrealtrainmod.model.MeshOptimizer;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.joml.Vector3d;
+import org.joml.Vector3f;
 
 /** Immutable low-detail index variants, shared by all placements of one prepared rail model. */
 public final class RailMeshLod {
     private static final double EPSILON = 1e-6;
     private static final double MIN_AREA = 1e-12;
+    private static final int MIN_NATIVE_TRIANGLES = 12;
+    private final double period;
     private final Map<IndexedMesh, IndexedMesh> rigid = new ConcurrentHashMap<>();
-    private final Map<IndexedMesh, IndexedMesh> crossSection = new ConcurrentHashMap<>();
+    private final Map<IndexedMesh, IndexedMesh> curved = new ConcurrentHashMap<>();
 
-    public IndexedMesh rigid(IndexedMesh mesh) { return rigid.computeIfAbsent(mesh, source -> reduce(source, false)); }
+    public RailMeshLod(double period) { this.period = period; }
+
+    public IndexedMesh rigid(IndexedMesh mesh) { return rigid.computeIfAbsent(mesh, source -> simplify(source, false)); }
 
     IndexedMesh repeated(IndexedMesh mesh, boolean straight) {
-        // A curved sweep is affine across one cross-section only. Longitudinal samples must survive.
-        return straight ? rigid(mesh) : crossSection.computeIfAbsent(mesh, source -> reduce(source, true));
+        return straight ? rigid(mesh) : curved.computeIfAbsent(mesh, source -> simplify(source, true));
     }
 
+    /** Returns reduced indices into the already posed quads, preserving their original shading data. */
+    public static int[] reducePlacedTrack(TrackMeshData data) {
+        int count = data.vertexCount();
+        if (count / 2 <= MIN_NATIVE_TRIANGLES) return null;
+        float[] vertices = new float[count * 8];
+        int[] colors = new int[count], indices = new int[count / 4 * 6];
+        var normal = new Vector3f();
+        for (int first = 0, index = 0; first < count; first += 4) {
+            data.quadNormal(first, normal);
+            for (int vertex = first; vertex < first + 4; vertex++) {
+                int offset = vertex * 8;
+                vertices[offset] = data.x(vertex);
+                vertices[offset + 1] = data.y(vertex);
+                vertices[offset + 2] = data.z(vertex);
+                vertices[offset + 5] = normal.x;
+                vertices[offset + 6] = normal.y;
+                vertices[offset + 7] = normal.z;
+                colors[vertex] = data.baseColor(vertex);
+            }
+            indices[index++] = first;
+            indices[index++] = first + 1;
+            indices[index++] = first + 2;
+            indices[index++] = first;
+            indices[index++] = first + 2;
+            indices[index++] = first + 3;
+        }
+        int[] reduced = MeshOptimizer.simplifyRail(vertices, colors, indices, 0, true);
+        return reduced.length > 0 && reduced.length < indices.length ? reduced : null;
+    }
+
+    private IndexedMesh simplify(IndexedMesh mesh, boolean bent) {
+        if (mesh.indices().length / 3 > MIN_NATIVE_TRIANGLES && MeshOptimizer.available()) {
+            int[] indices = MeshOptimizer.simplifyRail(mesh.vertices(), mesh.colors(), mesh.indices(), period, bent);
+            if (indices.length > 0 && indices.length < mesh.indices().length) {
+                return new IndexedMesh(mesh.vertices(), mesh.colors(), indices);
+            }
+        }
+        return reduce(mesh, bent);
+    }
+
+    // Exact fallback for platforms without meshoptimizer and batches that it cannot simplify.
     private static IndexedMesh reduce(IndexedMesh mesh, boolean crossSectionOnly) {
         int[] indices = mesh.indices();
         if (indices.length < 9) return mesh;

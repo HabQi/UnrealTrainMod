@@ -307,13 +307,15 @@ public final class ModelCacheCodecs {
         for (int p = 0; p < partCount; p++) {
             String name = input.text();
             boolean visible = input.readBoolean();
-            int batchCount = input.count(30);
+            int batchCount = input.count(34);
             var batches = new ArrayList<ModelMesh.Batch>(batchCount);
             for (int b = 0; b < batchCount; b++) {
+                int materialIndex = input.readInt();
+                require(materialIndex >= -1, "Invalid mesh material index");
                 var material = material(input);
                 var mesh = readMeshBatch(input, block);
                 actualTriangles += mesh.indices().length / 3;
-                batches.add(new ModelMesh.Batch(material, mesh));
+                batches.add(new ModelMesh.Batch(materialIndex, material, mesh));
             }
             parts.add(new ModelMesh.Part(name, visible, List.copyOf(batches)));
         }
@@ -371,6 +373,7 @@ public final class ModelCacheCodecs {
             text(output, part.name()); output.writeBoolean(part.visible());
             output.writeInt(part.batches().size());
             for (var batch : part.batches()) {
+                output.writeInt(batch.materialIndex());
                 material(output, batch.material());
                 writeMeshBatch(output, block, batch.mesh());
             }

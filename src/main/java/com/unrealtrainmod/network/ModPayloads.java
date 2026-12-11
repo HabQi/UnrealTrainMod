@@ -5,6 +5,10 @@
 package com.unrealtrainmod.network;
 
 import com.unrealtrainmod.network.handler.ServerPayloadHandlers;
+import com.unrealtrainmod.network.payload.CancelTrackConstructionPayload;
+import com.unrealtrainmod.network.payload.ConfirmQuickTrackPayload;
+import com.unrealtrainmod.network.payload.EditQuickTrackPayload;
+import com.unrealtrainmod.network.payload.QuickTrackDraftPayload;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectTrainModelPayload;
 import com.unrealtrainmod.network.payload.SelectRailModelPayload;
@@ -43,7 +47,7 @@ public final class ModPayloads {
     private ModPayloads() {}
 
     public static void register(RegisterPayloadHandlersEvent event) {
-        var registrar = event.registrar("51");
+        var registrar = event.registrar("55");
         com.unrealtrainmod.wiring.WiringPayloads.register(registrar);
         com.unrealtrainmod.blueprint.BlueprintPayloads.register(registrar);
         registrar.playToServer(TrainControlInputPayload.TYPE, TrainControlInputPayload.STREAM_CODEC,
@@ -85,6 +89,14 @@ public final class ModPayloads {
                 (payload, context) -> NeoForge.EVENT_BUS.post(new TrackSyncEvent(payload)));
         registrar.playToServer(SetTrackCurvePayload.TYPE, SetTrackCurvePayload.STREAM_CODEC,
                 ServerPayloadHandlers::setTrackCurve);
+        registrar.playToServer(CancelTrackConstructionPayload.TYPE, CancelTrackConstructionPayload.STREAM_CODEC,
+                ServerPayloadHandlers::cancelTrackConstruction);
+        registrar.playToServer(ConfirmQuickTrackPayload.TYPE, ConfirmQuickTrackPayload.STREAM_CODEC,
+                ServerPayloadHandlers::confirmQuickTrack);
+        registrar.playToServer(EditQuickTrackPayload.TYPE, EditQuickTrackPayload.STREAM_CODEC,
+                ServerPayloadHandlers::editQuickTrack);
+        registrar.playToClient(QuickTrackDraftPayload.TYPE, QuickTrackDraftPayload.STREAM_CODEC,
+                (payload, context) -> NeoForge.EVENT_BUS.post(new TrackSyncEvent(payload)));
         registrar.playToClient(OpenTrackCurvePayload.TYPE, OpenTrackCurvePayload.STREAM_CODEC,
                 (payload, context) -> NeoForge.EVENT_BUS.post(new TrackSyncEvent(payload)));
         registrar.playToClient(TrackCurveResultPayload.TYPE, TrackCurveResultPayload.STREAM_CODEC,

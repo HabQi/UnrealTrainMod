@@ -143,7 +143,7 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
     }
     public void confirmPlacement(net.neoforged.neoforge.event.entity.player.PlayerInteractEvent.RightClickBlock event) {
         if (!event.getLevel().isClientSide() || event.getHand() != net.minecraft.world.InteractionHand.MAIN_HAND
-                || event.getEntity().isShiftKeyDown() || !event.getItemStack().is(UnrealTrainMod.RAIL_PLACER.get())
+                || !event.getItemStack().is(UnrealTrainMod.RAIL_PLACER.get())
                 || draft == null || event.getLevel() != world) return;
         event.setCanceled(true);
         event.setCancellationResult(net.minecraft.world.InteractionResult.SUCCESS);

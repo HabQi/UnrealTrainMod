@@ -63,7 +63,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                         RailMeshLod lod, Map<String, List<RailTrackMeshBuilder.Source>> nativeLod) implements AutoCloseable {
         public Model(List<Batch> batches, List<Part> parts, double padding, ModelBounds bounds, RailDefinition.Format format,
                      double period, boolean scripted, RailScriptRuntime script) {
-            this(batches, parts, padding, bounds, format, period, scripted, script, new RailMeshLod(), Map.of());
+            this(batches, parts, padding, bounds, format, period, scripted, script, new RailMeshLod(period), Map.of());
         }
 
         public Model {
@@ -131,7 +131,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
     @Override
     protected Prepared prepare(ResourceManager resources, ProfilerFiller profiler) {
         var models = new HashMap<ResourceLocation, Model>();
-        var scripts = new RtmScriptCache();
+        var scripts = RtmScriptCache.forRails();
         var railTextures = new RailTextures();
         var meshes = new HashMap<MeshKey, ModelMesh>();
         var sources = new HashMap<RailDefinition.Source, Model>();

@@ -7,6 +7,7 @@ package com.unrealtrainmod.client.track;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.gui.screen.TrackCurveScreen;
 import com.unrealtrainmod.network.TrackSyncEvent;
+import com.unrealtrainmod.network.payload.CancelTrackConstructionPayload;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Phase;
@@ -18,6 +19,7 @@ import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.geometry.VerticalTrackGeometry;
 import com.unrealtrainmod.track.TrackPlacementGeometry;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
+import com.unrealtrainmod.track.construction.TrackConstructionManager;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -26,7 +28,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
+import net.neoforged.neoforge.network.PacketDistributor;
+import org.lwjgl.glfw.GLFW;
 
 /** The local player's transient preview only. The server decides every endpoint and connection. */
 public final class ClientTrackConstruction {
@@ -44,6 +49,18 @@ public final class ClientTrackConstruction {
     private float selectionYaw;
 
     private ClientTrackConstruction() {}
+
+    public void onCancelInput(InputEvent.MouseButton.Pre event) {
+        if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT || event.getAction() != GLFW.GLFW_PRESS
+                || (event.getModifiers() & GLFW.GLFW_MOD_SHIFT) == 0) return;
+        var minecraft = Minecraft.getInstance();
+        var player = minecraft.player;
+        if (minecraft.screen != null || minecraft.getOverlay() != null || !minecraft.mouseHandler.isMouseGrabbed()
+                || player == null || !player.isAlive() || player.isSpectator() || !player.hasPermissions(2)
+                || !TrackConstructionManager.isConstructionTool(player.getMainHandItem())) return;
+        event.setCanceled(true);
+        PacketDistributor.sendToServer(CancelTrackConstructionPayload.INSTANCE);
+    }
 
     public void onSync(TrackSyncEvent event) {
         if (event.payload() instanceof OpenTrackCurvePayload open) {
@@ -171,6 +188,7 @@ public final class ClientTrackConstruction {
         startVerticalEdited = false;
         endVerticalEdited = false;
         updateGeometry();
+        if (previewFeedback == Feedback.READY) previewFeedback = draft.validation();
     }
 
     private void updateGeometry() {

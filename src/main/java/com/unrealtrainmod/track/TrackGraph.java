@@ -139,6 +139,57 @@ public final class TrackGraph {
         return insertSegment(segment);
     }
 
+    public record PreparedRoute(List<TrackNode> newNodes, List<TrackSegment> segments) {}
+
+    /** Prepares an open chain of ordinary segments, sharing one node at each interior anchor. */
+    public PreparedRoute prepareRoute(List<TrackPlacementEndpoint> endpoints, List<TrackGeometry> geometries,
+                                      double gauge, String modelId) {
+        if (geometries.isEmpty() || endpoints.size() != geometries.size() + 1) {
+            throw new IllegalArgumentException("Incomplete route");
+        }
+        var newNodes = new ArrayList<TrackNode>();
+        var routeNodes = new ArrayList<TrackNode>();
+        var nodeIds = new LinkedHashSet<UUID>();
+        for (var endpoint : endpoints) {
+            var node = placementNode(endpoint, gauge);
+            if (!node.position().equals(endpoint.position())) {
+                throw new TrackGraphException(TrackGraphException.Reason.INVALID_POSITION);
+            }
+            if (!nodeIds.add(node.id())) throw new TrackGraphException(TrackGraphException.Reason.SAME_NODE);
+            if (endpoint.nodeId() == null) {
+                if (nodes.containsKey(node.id())) throw new TrackGraphException(TrackGraphException.Reason.DUPLICATE_ID);
+                newNodes.add(node);
+            }
+            routeNodes.add(node);
+        }
+        var route = new ArrayList<TrackSegment>();
+        var segmentIds = new LinkedHashSet<UUID>();
+        for (int i = 0; i < geometries.size(); i++) {
+            var geometry = geometries.get(i);
+            if (geometry.getLength() > TrackPlacementGeometry.MAX_LENGTH) {
+                throw new TrackGraphException(TrackGraphException.Reason.VOLUME_TOO_LARGE);
+            }
+            var controls = TrackGeometryDefinition.from(geometry).controls();
+            var id = UUID.randomUUID();
+            if (!segmentIds.add(id)) throw new TrackGraphException(TrackGraphException.Reason.DUPLICATE_ID);
+            var segment = prepareSegment(id, routeNodes.get(i), routeNodes.get(i + 1),
+                    controls.isEmpty() ? null : controls.get(0), controls.isEmpty() ? null : controls.get(1),
+                    modelId, geometry);
+            validateExternalSegment(segment);
+            route.add(segment);
+        }
+        return new PreparedRoute(List.copyOf(newNodes), List.copyOf(route));
+    }
+
+    /** Commit the just-prepared route and its checked footprint before notifying segment observers. */
+    public void commitRoute(PreparedRoute route, Runnable installFootprint) {
+        for (var node : route.newNodes()) insertNode(node);
+        for (var segment : route.segments()) indexSegment(segment);
+        installFootprint.run();
+        onChange.run();
+        for (var segment : route.segments()) notifySegmentChange(new TrackSegmentChange(TrackSegmentChange.Type.ADDED, segment));
+    }
+
     private TrackNode placementNode(TrackPlacementEndpoint endpoint, double gauge) {
         TrackNode result = endpoint.nodeId() == null
                 ? new TrackNode(UUID.randomUUID(), endpoint.position(), gauge) : node(endpoint.nodeId());

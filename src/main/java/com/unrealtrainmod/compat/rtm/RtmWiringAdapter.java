@@ -13,6 +13,7 @@ import com.unrealtrainmod.resource.ResourceIds;
 import com.unrealtrainmod.resource.cache.ModelCache;
 import com.unrealtrainmod.resource.cache.ModelCacheCodecs;
 import com.unrealtrainmod.wiring.WiringDefinition;
+import com.unrealtrainmod.wiring.WiringScriptPolicy;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
@@ -63,6 +64,12 @@ final class RtmWiringAdapter {
             String script = GsonHelper.getAsString(model, "rendererPath", "");
             @SuppressWarnings("null") // An absent renderer path is the empty string.
             var renderer = script.isBlank() ? null : archive.resolve(prefix, script);
+            var scriptPolicy = wire ? RtmScriptProfiles.wire(prefix, asset, renderer) : WiringScriptPolicy.NATIVE;
+            if (wire && renderer != null && model.has("utmWireScript")) {
+                var options = GsonHelper.getAsJsonObject(model, "utmWireScript");
+                scriptPolicy = new WiringScriptPolicy(GsonHelper.getAsBoolean(options, "endpointOnly", scriptPolicy.endpointOnly()),
+                        number(options, "minimumLegacyBeamSpan", scriptPolicy.minimumLegacyBeamSpan()));
+            }
             Vec3 point = Vec3.ZERO;
             if (!wire && json.has("wirePos")) {
                 var a = GsonHelper.getAsJsonArray(json, "wirePos");
@@ -86,7 +93,7 @@ final class RtmWiringAdapter {
             }
             ModelBounds box = bounds.build();
             definitions.put(id, new WiringDefinition(id, name, wire, config,
-                    RtmButtonTexture.read(json, archive, prefix, config), asset, data, textures, renderer,
+                    RtmButtonTexture.read(json, archive, prefix, config), asset, data, textures, renderer, scriptPolicy,
                     GsonHelper.getAsBoolean(json, "smoothing", true), GsonHelper.getAsBoolean(json, "doCulling", true),
                     GsonHelper.getAsString(json, "tags", ""), box == null ? new ModelBounds(-.125f, -.125f, -.125f, .125f, .125f, .125f) : box,
                     point, GsonHelper.getAsString(json, "connectorType", "Relay"), section, deflection, length, yOffset,

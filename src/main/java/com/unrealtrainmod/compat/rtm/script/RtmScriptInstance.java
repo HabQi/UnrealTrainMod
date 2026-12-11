@@ -68,9 +68,11 @@ final class RtmScriptInstance implements AutoCloseable {
         return ((Invocable)program.engine).invokeMethod(global, name, arguments);
     }
 
-    void init() throws IOException {
+    void init() throws IOException { init(null, null); }
+
+    void init(Object modelSet, Object modelObject) throws IOException {
         try {
-            invoke("init", null, null);
+            invoke("init", modelSet, modelObject);
         } catch (ScriptException | NoSuchMethodException | RuntimeException | LinkageError exception) {
             throw program.failure("init", exception);
         }

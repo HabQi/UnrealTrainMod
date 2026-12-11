@@ -5,18 +5,51 @@
 package com.unrealtrainmod.compat.rtm.script;
 
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.VehicleScriptModel;
 import java.util.List;
 
-/** Legacy {@code VehiclePartsRenderer} subset used by the first vehicle script chain. */
+/** Legacy {@code VehiclePartsRenderer} for the current vehicle slot. */
 public final class VehicleScriptRenderer extends RtmPartsRenderer {
-    /** The compatibility renderer invokes one script callback for the whole model. */
-    public final int currentMatId = 0;
+    public int currentMatId;
 
+    private final VehicleScriptModel.ModelObject modelObject;
+    private final String modelName;
     private ScriptDrawContext context;
     private final ScriptPartResolver parts;
 
-    VehicleScriptRenderer(LoadedModel.Source source, String modelLabel) {
+    VehicleScriptRenderer(LoadedModel.Source source, String modelName, String modelLabel) {
+        this.modelObject = source.scriptModel().object();
+        this.modelName = modelName;
         parts = new ScriptPartResolver(source, modelLabel);
+    }
+
+    public VehicleScriptModel.ModelObject getModelObject() { return modelObject; }
+    public String getModelName() { return modelName; }
+    public String[] getAllObjNames() { return modelObject.getAllObjNames(); }
+
+    public static final class ModelSet {
+        public final VehicleScriptModel.ModelObject modelObj;
+        private final Config config;
+
+        ModelSet(Config config, VehicleScriptModel.ModelObject modelObj) {
+            this.config = config;
+            this.modelObj = modelObj;
+        }
+
+        public Config getConfig() { return config; }
+    }
+
+    public static final class Config {
+        public final String trainName;
+        public final boolean smoothing, doCulling;
+
+        Config(String trainName, boolean smoothing, boolean doCulling) {
+            this.trainName = trainName;
+            this.smoothing = smoothing;
+            this.doCulling = doCulling;
+        }
+
+        public String getName() { return trainName; }
     }
 
     void context(ScriptDrawContext value) { context = value; }

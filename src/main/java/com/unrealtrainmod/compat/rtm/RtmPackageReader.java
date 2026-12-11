@@ -9,6 +9,11 @@ import com.unrealtrainmod.resource.PackageArchive;
 import com.unrealtrainmod.resource.cache.ModelCache;
 import com.unrealtrainmod.track.model.RailDefinition;
 import com.unrealtrainmod.vehicle.VehicleDefinition;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 import net.minecraft.resources.ResourceLocation;
@@ -21,6 +26,8 @@ public final class RtmPackageReader {
             "^([^/]+/)?(?:mods/RTM/rail/|assets/minecraft/models/json/)ModelRail[^/]*\\.json$");
     private final RtmVehicleAdapter vehicles;
     private final RtmRailAdapter rails;
+    private final LoadReport report;
+    private final RtmSoundResources sounds = new RtmSoundResources();
     private static final Pattern WIRING = Pattern.compile(
             "^([^/]+/)?(?:mods/RTM/(?:stuff|wire)/|assets/minecraft/models/json/)(ModelConnector|ModelWire)[^/]*\\.json$");
     private final RtmWiringAdapter wiring;
@@ -29,12 +36,32 @@ public final class RtmPackageReader {
                             Map<ResourceLocation, RailDefinition> rails,
                             Map<ResourceLocation, com.unrealtrainmod.wiring.WiringDefinition> wiring,
                             LoadReport report, ModelCache cache) {
-        this.vehicles = new RtmVehicleAdapter(vehicles, report, cache);
+        this.report = report;
+        this.vehicles = new RtmVehicleAdapter(vehicles, report, cache, sounds);
         this.rails = new RtmRailAdapter(rails, report, cache);
         this.wiring = new RtmWiringAdapter(wiring, report, cache);
     }
 
-    public void read(PackageArchive archive) {
+    public void read(List<Path> paths) {
+        var modelPackages = new ArrayList<Path>();
+        for (var path : paths) {
+            try (var archive = new PackageArchive(path)) {
+                sounds.index(archive);
+                if (path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")) modelPackages.add(path);
+            } catch (IOException | RuntimeException exception) {
+                report.archiveFailed(true, path, exception);
+            }
+        }
+        for (var path : modelPackages) {
+            try (var archive = new PackageArchive(path)) {
+                readModels(archive);
+            } catch (IOException | RuntimeException exception) {
+                report.archiveFailed(true, path, exception);
+            }
+        }
+    }
+
+    private void readModels(PackageArchive archive) {
         for (String entry : archive.entries()) {
             var matcher = WIRING.matcher(entry);
             if (matcher.matches()) wiring.read(archive, entry, matcher.group(1) == null ? "" : matcher.group(1),

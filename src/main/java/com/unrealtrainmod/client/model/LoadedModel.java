@@ -206,19 +206,20 @@ public final class LoadedModel {
         private final Map<RigidKey, VehicleLod> lods = new HashMap<>();
         private final VehicleScriptLod scriptLod;
 
-        public Source(ModelSource asset, PreparedModel prepared, VehicleScriptSnapshot.Capture capture) {
+        public Source(ModelSource asset, PreparedModel prepared, VehicleScriptSnapshot.Capture capture, String modelName) {
             super(prepared.batches());
             this.asset = asset.model();
             this.prepared = prepared;
-            var profile = VehicleScriptSnapshot.Profile.forSource(asset);
-            scriptLod = profile == null ? null : new VehicleScriptLod(asset, this, profile, capture,
-                    profile.appliesTo(VehiclePartRole.BODY) ? prepared.rollsigns().values() : List.of());
+            var profile = asset.scriptOptions().profile();
+            scriptLod = profile.capturesLod() ? new VehicleScriptLod(asset, this, capture, modelName,
+                    profile.captureRole() == VehiclePartRole.BODY ? prepared.rollsigns().values() : List.of()) : null;
         }
         public List<ModelPart> parts() { return prepared.parts(); }
         public PartSelection visibleParts() { return prepared.visibleParts(); }
         public Map<Set<String>, PartSelection> bodyParts() { return prepared.bodyParts(); }
         public Map<VehicleAction, ActionSelection> actionSelections() { return prepared.actionSelections(); }
         public Map<String, PartSelection> partsByName() { return prepared.partsByName(); }
+        public VehicleScriptModel scriptModel() { return prepared.scriptModel(); }
         public Map<IrVehicleDefinition, IrModelBinding> irBindings() { return prepared.irBindings(); }
         public boolean hasScriptLod() { return scriptLod != null; }
         Map<com.unrealtrainmod.model.IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles() { return prepared.tiles(); }
@@ -259,7 +260,7 @@ public final class LoadedModel {
     }
 
     public record Instance(Source model, VehicleDefinition.Instance definition, PartSelection visibleParts,
-                           IrModelBinding irBinding, List<PreparedModel.RollsignFrame> rollsigns) {
+                           IrModelBinding irBinding, List<PreparedModel.RollsignFrame> rollsigns, String modelName) {
         public ModelData.Position offset() { return definition.offset(); }
         private boolean hasRenderScript() { return definition.source().rendererPath() != null; }
         public VehicleScriptLod scriptLod() {

@@ -1,11 +1,8 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.compat.rtm.script;
 
-import com.unrealtrainmod.compat.rtm.RtmVehicleSounds;
 import com.unrealtrainmod.resource.PackageAsset;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.util.List;
 import javax.script.ScriptException;
 
 /** One client-side instance of the original NJ01 sound updater. */
@@ -16,15 +13,6 @@ public final class RtmSoundScriptRuntime implements AutoCloseable {
 
     @FunctionalInterface
     public interface LoopOutput { void set(String id, double volume, double pitch); }
-
-    public static RtmScriptCache cache() {
-        return new RtmScriptCache(asset -> {
-            byte[] bytes;
-            try (var input = asset.open()) { bytes = input.readAllBytes(); }
-            if (!RtmVehicleSounds.verifiedScript(bytes)) throw new IOException("NJ01 sound script no longer matches the supported revision");
-            return new RtmScriptSource.Prepared(asset.entry(), new String(bytes, StandardCharsets.UTF_8), List.of());
-        });
-    }
 
     public static RtmSoundScriptRuntime request(RtmScriptCache cache, PackageAsset asset, LoopOutput output) throws IOException {
         if (!cache.isReady(asset) && !cache.isFailed(asset)) {

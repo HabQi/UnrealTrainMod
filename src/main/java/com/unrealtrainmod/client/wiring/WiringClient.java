@@ -144,7 +144,7 @@ public final class WiringClient {
     public static List<WiringGeometry.Draw> wireDraws(UUID id, WiringModelManager.Model model,
             ConnectorData first, ConnectorData second, long tick, float partialTick) {
         var span = SPANS.computeIfAbsent(id, key -> new Span());
-        boolean share = com.unrealtrainmod.wiring.WiringScriptPolicy.of(model.definition().renderer()).endpointOnly();
+        boolean share = model.definition().scriptPolicy().endpointOnly();
         var shape = share ? new ShapeKey(model, second.wirePoint().subtract(first.wirePoint())) : null;
         if (shape != null) {
             if (shape.equals(span.shape)) return SHAPES.get(shape).draws;

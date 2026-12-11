@@ -87,12 +87,14 @@ public final class RailScriptRuntime implements AutoCloseable {
                 + (runtime.hasRenderRailStatic ? "; renderRailStatic builds cached geometry at Pass 0"
                         : "; no renderRailStatic, default static repetition is used")
                 + (runtime.hasShouldRenderObject ? "; shouldRenderObject filters renderStaticParts" : "; no object filter")
-                + (runtime.hasRenderRailDynamic ? "; renderRailDynamic captures tick snapshots for turnout views" : ""));
+                + (runtime.prepared.missingRailLibrary() ? "; missing LibRenderRail.js, using simplified turnout geometry"
+                        : runtime.hasRenderRailDynamic ? "; renderRailDynamic captures tick snapshots for turnout views" : ""));
         return runtime;
     }
 
     /** Shares compiled code, never the tile, global variables, lists or failure state. */
     public RailScriptRuntime newTurnout(RailTurnoutView view, float movement) throws IOException {
+        if (prepared.missingRailLibrary()) throw new IOException("Neither the rail package nor UTM supplied LibRenderRail.js");
         return create(program, railName, label + " [turnout " + view.owner() + "/" + view.control() + "]", sources, view, movement);
     }
 

@@ -17,6 +17,7 @@ import com.unrealtrainmod.item.RailPlacerItem;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.RailModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectRailModelPayload;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
@@ -28,13 +29,14 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-/** All catalog entries are selectable. The draft is applied to the held item only after server acknowledgement. */
+/** The available models depend on the held tool. */
 public final class RailModelScreen extends BaseTrainScreen {
     private final int slot;
     private final ItemStack originalStack;
     private final ResourceKey<Level> dimension;
     private final PreviewCamera camera = new PreviewCamera();
-    private final java.util.List<RailSelection> models = RailSelection.all();
+    private final List<RailSelection> models;
+    private final boolean quick;
     private RailSelection selected;
     private TrainListWidget<RailSelection> list;
     private EditBox search;
@@ -51,6 +53,10 @@ public final class RailModelScreen extends BaseTrainScreen {
         this.slot = slot;
         this.dimension = dimension;
         originalStack = stack;
+        quick = stack.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get());
+        var available = RailSelection.all();
+        models = quick ? available.stream().filter(model -> model.rail() != null && model.variant() == null).toList()
+                : available;
         var selection = RailPlacerItem.selection(stack);
         selected = models.stream().filter(model -> model.matches(selection)).findFirst().orElse(null);
         if (selected == null && !models.isEmpty()) selected = models.getFirst();
@@ -121,7 +127,7 @@ public final class RailModelScreen extends BaseTrainScreen {
         pendingRequest = UUID.randomUUID();
         status = Component.translatable("gui.unrealtrainmod.models.pending");
         updateWidgets();
-        PacketDistributor.sendToServer(new SelectRailModelPayload(pendingRequest, slot, selected.id(), selected.variant()));
+        PacketDistributor.sendToServer(new SelectRailModelPayload(pendingRequest, slot, quick, selected.id(), selected.variant()));
     }
 
     public void acceptResult(RailModelSelectionResultPayload payload) {
@@ -138,7 +144,7 @@ public final class RailModelScreen extends BaseTrainScreen {
         var player = client.player;
         var level = client.level;
         if (player == null || !player.isAlive() || level == null || !level.dimension().equals(dimension)
-                || player.getInventory().selected != slot || !player.getMainHandItem().is(UnrealTrainMod.RAIL_PLACER.get())
+                || player.getInventory().selected != slot || !player.getMainHandItem().is(originalStack.getItem())
                 || !player.hasPermissions(2) || (pendingRequest == null && player.getMainHandItem() != originalStack)) {
             onClose();
             return;

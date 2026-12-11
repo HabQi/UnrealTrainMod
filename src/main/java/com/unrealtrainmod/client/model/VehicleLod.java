@@ -14,6 +14,7 @@ import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.compat.ir.IrLightingDefinition;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptSnapshot;
 import com.unrealtrainmod.model.IndexedMesh;
+import com.unrealtrainmod.model.MeshOptimizer;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.cache.ModelCache;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
@@ -58,7 +59,7 @@ public final class VehicleLod {
         }
     }
     record Candidate(Replacement[] replacements, long originalTriangles, long triangles, long bytes) {}
-    private static final String CACHE_RECIPE = VehicleMeshOptimizer.RECIPE + "-planar-regions-1";
+    private static final String CACHE_RECIPE = MeshOptimizer.VEHICLE_RECIPE + "-planar-regions-1";
     private static final org.slf4j.Logger LOGGER = LoggerFactory.getLogger(VehicleLod.class);
 
     private record NativeCopy(LoadedModel.Geometry geometry, Map<PartSelection, PartSelection> selections, int batches, long bytes) {}
@@ -365,7 +366,7 @@ public final class VehicleLod {
     }
 
     private Candidate prepareCandidate() {
-        if (!voxel && !VehicleMeshOptimizer.available()) return null;
+        if (!voxel && !MeshOptimizer.available()) return null;
         try (var cache = new ModelCache("vehicle LOD2")) {
             String key = (voxel ? VehicleVoxelLod.RECIPE : CACHE_RECIPE) + ":" + slot + ":" + fingerprint();
             boolean[] generated = {false};
@@ -477,7 +478,7 @@ public final class VehicleLod {
 
     private static RenderBatch withMesh(RenderBatch batch, IndexedMesh mesh, ResourceLocation texture) {
         return new RenderBatch(mesh, 0, mesh.indices().length, texture, batch.category(), batch.mode(),
-                batch.doubleSided(), batch.centers(), batch.lightLayer(), batch.opaqueLightCount());
+                batch.doubleSided(), batch.centers(), batch.lightLayer(), batch.opaqueLightCount(), batch.materialId());
     }
 
     private static boolean reducible(RenderBatch batch) { return batch.category() == RenderCategory.CUTOUT && !batch.isLightLayer(); }
@@ -531,7 +532,7 @@ public final class VehicleLod {
                 continue;
             }
             var compact = compact(mesh, remaining, 0, remaining.length, sourceVertices);
-            var output = VehicleMeshOptimizer.simplify(compact.vertices(), compact.colors(), compact.indices(),
+            var output = MeshOptimizer.simplifyVehicle(compact.vertices(), compact.colors(), compact.indices(),
                     tile.scaleU(), tile.scaleV(), error);
             maxError = Math.max(maxError, error[0]);
             for (int index : output) reduced.add(sourceVertices.getInt(index));

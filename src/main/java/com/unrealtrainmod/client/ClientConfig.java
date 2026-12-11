@@ -164,6 +164,12 @@ public final class ClientConfig {
             .translation("unrealtrainmod.configuration.logTrackRenderStats")
             .define("logTrackRenderStats", false);
 
+    public static final ModConfigSpec.BooleanValue LOG_TRACK_LOD_DETAILS = BUILDER
+            .comment("Sample ordinary track LOD by segment and chunk in the main view every five seconds.",
+                    "Prepares missing comparison meshes in the background to report both triangle counts.")
+            .translation("unrealtrainmod.configuration.logTrackLodDetails")
+            .define("logTrackLodDetails", false);
+
     public static final ModConfigSpec.BooleanValue SHOW_ACTIVATION_WARNING = BUILDER
             .comment("Show a flashing authentication key prompt in the top-left corner of the HUD.",
                     "Visual effect only; no activation is required.")

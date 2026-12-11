@@ -6,6 +6,7 @@ package com.unrealtrainmod.compat.rtm.script;
 
 import com.unrealtrainmod.resource.PackageAsset;
 import java.io.IOException;
+import java.io.InputStream;
 import java.nio.ByteBuffer;
 import java.nio.charset.CharacterCodingException;
 import java.nio.charset.Charset;
@@ -18,17 +19,14 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.zip.ZipFile;
 
-/**
- * Reads one legacy script and its {@code //include} dependencies from the owning ZIP. A missing
- * Minecraft LibRenderRail include can use the built-in rail animation library; no cross-package search is performed.
- */
+/** Reads legacy scripts and their ZIP-local includes, with a built-in fallback for the rail library. */
 public final class RtmScriptSource {
     private static final Pattern INCLUDE = Pattern.compile(
             "^\\s*//\\s*include\\s*(?:<([^>]+)>|\"([^\"]+)\"|'([^']+)'|(\\S+))\\s*(?://.*)?$",
             Pattern.CASE_INSENSITIVE);
     private static final int MAX_DEPTH = 16;
     private static final String LEGACY_RAIL_LIBRARY = "assets/minecraft/scripts/LibRenderRail.js";
-    private static final String RAIL_LIBRARY_RESOURCE = "assets/unrealtrainmod/compat/rtm/scripts/LibRenderRail.js";
+    private static final String RAIL_LIBRARY_RESOURCE = "/assets/unrealtrainmod/compat/rtm/scripts/LibRenderRail.js";
     private static final String BUILTIN_RAIL_LIBRARY = "builtin:" + RAIL_LIBRARY_RESOURCE;
 
     /**
@@ -42,7 +40,7 @@ public final class RtmScriptSource {
         @Override public String toString() { return file + ":" + line; }
     }
 
-    public record Prepared(String primaryFile, String source, List<Segment> segments) {
+    public record Prepared(String primaryFile, String source, List<Segment> segments, boolean missingRailLibrary) {
         public Prepared {
             segments = List.copyOf(segments);
         }
@@ -60,50 +58,46 @@ public final class RtmScriptSource {
 
     private RtmScriptSource() {}
 
-    public static Prepared load(PackageAsset asset) throws IOException {
+    static Prepared load(PackageAsset asset, boolean keepStaticRailScript) throws IOException {
         var output = new ArrayList<String>();
         var segments = new ArrayList<Segment>();
         try (var zip = new ZipFile(asset.archive().toFile())) {
-            var read = new ReadState(output, segments, zip, asset);
+            var read = new ReadState(output, segments, zip, keepStaticRailScript);
             read.file(asset.entry(), new HashSet<>(), 0);
             read.finish();
+            if (output.isEmpty()) throw new IOException("Script is empty: " + asset);
+            return new Prepared(asset.entry(), String.join("\n", output), segments, read.missingRailLibrary);
         }
-        if (output.isEmpty()) throw new IOException("Script is empty: " + asset);
-        return new Prepared(asset.entry(), String.join("\n", output), segments);
     }
 
     private static final class ReadState {
         private final List<String> output;
         private final List<Segment> segments;
         private final ZipFile zip;
-        private final PackageAsset asset;
+        private final boolean keepStaticRailScript;
+        private boolean missingRailLibrary;
         private String segmentFile;
         private int segmentStart;
         private int segmentFileLine;
 
-        private ReadState(List<String> output, List<Segment> segments, ZipFile zip, PackageAsset asset) {
+        private ReadState(List<String> output, List<Segment> segments, ZipFile zip, boolean keepStaticRailScript) {
             this.output = output;
             this.segments = segments;
             this.zip = zip;
-            this.asset = asset;
+            this.keepStaticRailScript = keepStaticRailScript;
         }
 
         private void file(String entry, Set<String> stack, int depth) throws IOException {
             if (depth > MAX_DEPTH) throw new IOException("Script include nesting is too deep at " + entry);
             if (!stack.add(entry)) throw new IOException("Script include cycle at " + entry);
             byte[] bytes;
-            if (entry.equals(BUILTIN_RAIL_LIBRARY)) {
-                try (var input = RtmScriptSource.class.getResourceAsStream("/" + RAIL_LIBRARY_RESOURCE)) {
-                    if (input == null) throw new IOException("Missing built-in script resource: " + entry);
-                    bytes = input.readAllBytes();
+            try (var input = open(entry)) {
+                if (input == null) {
+                    missingRailLibrary = true;
+                    stack.remove(entry);
+                    return;
                 }
-                ScriptDiagnostics.builtinLibrary(asset, entry);
-            } else {
-                var zipEntry = zip.getEntry(entry);
-                if (zipEntry == null || zipEntry.isDirectory()) throw new IOException("Missing script entry: " + entry);
-                try (var input = zip.getInputStream(zipEntry)) {
-                    bytes = input.readAllBytes();
-                }
+                bytes = input.readAllBytes();
             }
             String source = decode(bytes, entry);
             int lineNumber = 1;
@@ -118,13 +112,9 @@ public final class RtmScriptSource {
                             break;
                         }
                     }
-                    String resolved = reference == null ? null : resolve(entry, reference);
-                    if (resolved == null) {
-                        throw new IOException("Included script not found from " + entry + ": " + reference);
-                    }
                     // Preserve the directive's line position before splicing the included file in.
                     append(entry, lineNumber, "");
-                    file(resolved, stack, depth + 1);
+                    include(entry, reference, stack, depth + 1);
                     lineNumber++;
                     continue;
                 }
@@ -132,6 +122,13 @@ public final class RtmScriptSource {
                 lineNumber++;
             }
             stack.remove(entry);
+        }
+
+        private InputStream open(String entry) throws IOException {
+            if (entry.equals(BUILTIN_RAIL_LIBRARY)) return RtmScriptSource.class.getResourceAsStream(RAIL_LIBRARY_RESOURCE);
+            var zipEntry = zip.getEntry(entry);
+            if (zipEntry == null || zipEntry.isDirectory()) throw new IOException("Missing script entry: " + entry);
+            return zip.getInputStream(zipEntry);
         }
 
         private void append(String file, int lineNumber, String line) {
@@ -152,14 +149,14 @@ public final class RtmScriptSource {
             segmentFile = null;
         }
 
-        private String resolve(String from, String reference) {
-            String value = reference.trim();
+        private void include(String from, String reference, Set<String> stack, int depth) throws IOException {
+            String value = reference;
             if ((value.startsWith("<") && value.endsWith(">"))
                     || (value.startsWith("\"") && value.endsWith("\""))
                     || (value.startsWith("'") && value.endsWith("'"))) {
                 value = value.substring(1, value.length() - 1);
             }
-            if (value.isEmpty()) return null;
+            if (value.isEmpty()) throw new IOException("Empty script include in " + from);
             value = value.replace('\\', '/');
             int slash = from.lastIndexOf('/');
             var candidates = new ArrayList<String>(4);
@@ -178,16 +175,17 @@ public final class RtmScriptSource {
             for (String candidate : candidates) {
                 if (candidate == null) continue;
                 var entry = zip.getEntry(candidate);
-                if (entry != null && !entry.isDirectory()) return candidate;
-            }
-            // Every package-local candidate takes precedence over the one supported built-in library.
-            for (String candidate : candidates) {
-                if (candidate != null && (candidate.equals(LEGACY_RAIL_LIBRARY)
-                        || candidate.endsWith("/" + LEGACY_RAIL_LIBRARY))) {
-                    return BUILTIN_RAIL_LIBRARY;
+                if (entry != null && !entry.isDirectory()) {
+                    file(candidate, stack, depth);
+                    return;
                 }
             }
-            return null;
+            if (keepStaticRailScript && candidates.stream().anyMatch(candidate -> candidate != null
+                    && (candidate.equals(LEGACY_RAIL_LIBRARY) || candidate.endsWith("/" + LEGACY_RAIL_LIBRARY)))) {
+                file(BUILTIN_RAIL_LIBRARY, stack, depth);
+                return;
+            }
+            throw new IOException("Included script not found from " + from + ": " + reference);
         }
     }
 

@@ -14,7 +14,7 @@ import java.util.Map;
 /** Prepared once on resource reload. Source coordinates are scaled to blocks without changing the origin. */
 public record ModelMesh(List<Part> parts, int triangleCount, int fanFallbackCount) {
     public record Part(String name, boolean visible, List<Batch> batches) {}
-    public record Batch(ModelData.Material material, IndexedMesh mesh) {}
+    public record Batch(int materialIndex, ModelData.Material material, IndexedMesh mesh) {}
 
     public ModelMesh(List<Part> parts, int triangleCount) {
         this(parts, triangleCount, 0);
@@ -100,7 +100,8 @@ public record ModelMesh(List<Part> parts, int triangleCount, int fanFallbackCoun
                 }
                 triangles += corners.length / 3;
             }
-            parts.add(new Part(part.name(), part.visible(), batches.values().stream().map(BatchBuilder::build).toList()));
+            parts.add(new Part(part.name(), part.visible(), batches.entrySet().stream()
+                    .map(entry -> entry.getValue().build(entry.getKey())).toList()));
         }
         if (triangles == 0) throw new IOException("Model contains no renderable faces");
         return new ModelMesh(List.copyOf(parts), triangles, fanFallbacks);
@@ -207,6 +208,6 @@ public record ModelMesh(List<Part> parts, int triangleCount, int fanFallbackCoun
         private final ModelData.Material material;
         private final IndexedMesh.Builder mesh = new IndexedMesh.Builder();
         private BatchBuilder(ModelData.Material material) { this.material = material; }
-        private Batch build() { return new Batch(material, mesh.build()); }
+        private Batch build(int materialIndex) { return new Batch(materialIndex, material, mesh.build()); }
     }
 }

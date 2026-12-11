@@ -14,12 +14,12 @@ import java.util.Map;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.LoggerFactory;
 
-/** Vehicle-local NJ01 sound playback, driven by client ticks and server event counters. */
+/** Vehicle-local RTM playback, driven by client ticks and server event counters. */
 final class RtmVehicleSoundPlayer {
     private static final TrackVector ORIGIN = new TrackVector(0, 0, 0);
     final TrainEntity entity;
     final RtmVehicleSounds definition;
-    private final SoundSequencePlayer open, close;
+    private final SoundSequencePlayer horn, brakeRelease, brakeRelease2, open, close;
     private final Map<String, Loop> loops = new HashMap<>();
     private SoundSequencePlayer announcement;
     private RtmSoundScriptRuntime script;
@@ -29,6 +29,9 @@ final class RtmVehicleSoundPlayer {
     RtmVehicleSoundPlayer(TrainEntity entity, RtmVehicleSounds definition) {
         this.entity = entity;
         this.definition = definition;
+        horn = new SoundSequencePlayer(definition.horn());
+        brakeRelease = new SoundSequencePlayer(definition.brakeRelease());
+        brakeRelease2 = new SoundSequencePlayer(definition.brakeRelease2());
         open = new SoundSequencePlayer(definition.doorOpen());
         close = new SoundSequencePlayer(definition.doorClose());
         definition.loops().forEach((id, sequence) -> loops.put(id, new Loop(sequence)));
@@ -36,6 +39,9 @@ final class RtmVehicleSoundPlayer {
 
     void tick(Vec3 listener, boolean enabled, RtmScriptCache scripts) {
         double distanceSquared = PackageSoundInstance.position(entity, ORIGIN).distanceToSqr(listener);
+        horn.updateEvent(entity, entity.hornSoundEvents(), distanceSquared, enabled);
+        brakeRelease.updateEvent(entity, entity.brakeReleaseSoundEvents(), distanceSquared, enabled);
+        brakeRelease2.updateEvent(entity, entity.brakeRelease2SoundEvents(), distanceSquared, enabled);
         open.updateEvent(entity, entity.doorOpenSoundEvents(), distanceSquared, enabled);
         close.updateEvent(entity, entity.doorCloseSoundEvents(), distanceSquared, enabled);
         updateAnnouncement(distanceSquared, enabled);
@@ -91,6 +97,9 @@ final class RtmVehicleSoundPlayer {
     }
 
     void close() {
+        horn.close();
+        brakeRelease.close();
+        brakeRelease2.close();
         open.close();
         close.close();
         if (announcement != null) announcement.close();

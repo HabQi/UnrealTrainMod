@@ -13,4 +13,10 @@ import net.minecraft.resources.ResourceLocation;
 public record RailTrackMeshData(TrackVector origin, TrackMeshData.Bounds bounds, List<Batch> batches) {
     public record Batch(ResourceLocation texture, boolean doubleSided, IndexedMesh mesh) {}
     public RailTrackMeshData { batches = List.copyOf(batches); }
+
+    public long triangleCount() {
+        long count = 0;
+        for (var batch : batches) count += batch.mesh().indices().length / 3;
+        return count;
+    }
 }

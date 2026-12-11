@@ -115,7 +115,6 @@ public final class WiringModelManager extends SimplePreparableReloadListener<Wir
         generation++;
         WiringClient.clearRuntimes();
         WiringRenderCache.clear();
-        com.unrealtrainmod.wiring.WiringScriptPolicy.clear();
         var manager = Minecraft.getInstance().getTextureManager(); textures.forEach(manager::release);
         textures.clear(); models.clear();
     }

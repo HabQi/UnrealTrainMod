@@ -35,7 +35,8 @@ final class OpaqueBatchMerger {
             return new Key(region == null ? batch.texture() : region.texture(), batch.mode(), batch.doubleSided());
         }
     }
-    private record Range(int part, int firstIndex, int indexCount) {}
+    private record PartKey(Key state, int materialId) {}
+    private record Range(int part, int materialId, int firstIndex, int indexCount) {}
     private record PartBatches(ModelPart part, List<RenderBatch> batches) {}
     private record VertexSource(float[] vertices, ResourceLocation texture) {}
 
@@ -69,14 +70,16 @@ final class OpaqueBatchMerger {
             }
         }
 
-        var replacements = new ArrayList<Map<Key, RenderBatch>>();
+        var replacements = new ArrayList<Map<PartKey, RenderBatch>>();
         for (int i = 0; i < parts.size(); i++) replacements.add(new HashMap<>());
         var visibleByState = new HashMap<Key, RenderBatch>();
         var tiles = new HashMap<IndexedMesh, List<TileRange>>();
         for (var group : groups.values()) {
             var mesh = group.pack(regions, sourceTiles, textures, voxelLod);
             for (var range : group.ranges) {
-                replacements.get(range.part()).put(group.key, group.batch(mesh, range.firstIndex(), range.indexCount()));
+                var key = new PartKey(group.key, range.materialId());
+                replacements.get(range.part()).put(key,
+                        group.batch(mesh, range.firstIndex(), range.indexCount()).withMaterialId(range.materialId()));
             }
             if (group.visibleIndexCount > 0) {
                 visibleByState.put(group.key, group.batch(mesh, 0, group.visibleIndexCount));
@@ -91,7 +94,7 @@ final class OpaqueBatchMerger {
             for (var batch : part.batches()) {
                 if (batch.category() == RenderCategory.CUTOUT) {
                     var key = Key.of(batch, regions);
-                    var replacement = replacements.get(part.index()).remove(key);
+                    var replacement = replacements.get(part.index()).remove(new PartKey(key, batch.materialId()));
                     if (replacement != null) batches.add(replacement);
                     if (part.visible()) {
                         var combined = visibleByState.remove(key);
@@ -153,7 +156,13 @@ final class OpaqueBatchMerger {
             int nextVertex = 0, nextIndex = 0;
             for (var part : parts) {
                 int first = nextIndex;
+                int materialId = part.batches().getFirst().materialId();
                 for (var batch : part.batches()) {
+                    if (batch.materialId() != materialId) {
+                        ranges.add(new Range(part.part().index(), materialId, first, nextIndex - first));
+                        first = nextIndex;
+                        materialId = batch.materialId();
+                    }
                     var mesh = batch.mesh();
                     var region = regions.get(batch.texture());
                     float[] sourceVertices = mesh.vertices();
@@ -189,7 +198,7 @@ final class OpaqueBatchMerger {
                     }
                     tiles.add(new TileRange(tile, tileFirst, nextIndex));
                 }
-                ranges.add(new Range(part.part().index(), first, nextIndex - first));
+                ranges.add(new Range(part.part().index(), materialId, first, nextIndex - first));
                 if (part.part().visible()) visibleIndexCount = nextIndex;
             }
             return new IndexedMesh(vertices, colors, indices);

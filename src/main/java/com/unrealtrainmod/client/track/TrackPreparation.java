@@ -2,17 +2,22 @@
 package com.unrealtrainmod.client.track;
 
 import com.unrealtrainmod.client.ModelPreparation;
+import com.unrealtrainmod.client.track.ClientTrackCache.OrdinaryChunk;
 import com.unrealtrainmod.compat.rtm.script.RailStaticSnapshot;
+import com.unrealtrainmod.model.MeshOptimizer;
+import com.unrealtrainmod.track.assembly.TrackAssemblyInstance;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.mesh.NativeDiamondLayout;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipLayout;
 import com.unrealtrainmod.track.mesh.NativeCrossoverLayout;
 import com.unrealtrainmod.track.mesh.NativeTurnoutLayout;
+import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
 import com.unrealtrainmod.track.mesh.RailTrackMeshData;
 import com.unrealtrainmod.track.mesh.TrackMeshBuilder;
 import com.unrealtrainmod.track.mesh.TrackMeshData;
 import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
+import com.unrealtrainmod.track.model.RailDefinition;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -24,10 +29,14 @@ import net.minecraft.world.level.ChunkPos;
 
 /** Immutable inputs in, complete CPU appearances out. No worker accesses a level or a live cache. */
 final class TrackPreparation {
-    record Mesh(TrackMeshData normal, TrackMeshData reverse, RailTrackMeshData rail) {
+    record Mesh(TrackMeshData normal, TrackMeshData reverse, RailTrackMeshData rail, int[] triangles) {
+        Mesh(TrackMeshData normal, TrackMeshData reverse, RailTrackMeshData rail) {
+            this(normal, reverse, rail, null);
+        }
+
         TrackRenderMesh create(TrackStaticMesh.PageDomain domain) {
             return rail != null ? new RailTrackGpuMesh(rail, domain) : reverse != null
-                    ? new TrackMorphMesh(normal, reverse) : new TrackGpuMesh(normal);
+                    ? new TrackMorphMesh(normal, reverse) : new TrackGpuMesh(normal, triangles, domain);
         }
         long bytes() {
             if (rail != null) return size(rail);
@@ -35,14 +44,18 @@ final class TrackPreparation {
         }
     }
 
-    record OrdinaryRequest(long chunk, ClientTrackCache.OrdinaryChunk owner, boolean reduced) {}
-    record OrdinaryMesh(OrdinaryRequest request, Mesh mesh, RuntimeException failure) {
+    record OrdinaryRequest(long chunk, OrdinaryChunk owner, boolean reduced, boolean comparison) {}
+    record OrdinaryMesh(OrdinaryRequest request, Mesh mesh, RuntimeException failure, long comparisonTriangles) {
         long bytes() { return mesh == null ? 0 : mesh.bytes(); }
+    }
+
+    record ScriptedTurnoutMesh(RailTrackMeshData full, RailTrackMeshData reduced) {
+        long bytes() { return size(full) + (full == reduced ? 0 : size(reduced)); }
     }
 
     static final class Result implements AutoCloseable {
         final Map<Long, List<Mesh>> meshes = new LinkedHashMap<>();
-        final Map<Long, RailTrackMeshData> far = new LinkedHashMap<>();
+        final Map<Long, Mesh> far = new LinkedHashMap<>();
         NativeTurnoutRenderState turnout;
         NativeCrossoverRenderState crossover;
         NativeDiamondRenderState diamond;
@@ -50,12 +63,15 @@ final class TrackPreparation {
         long bytes() {
             long bytes = 0;
             for (var group : meshes.values()) for (var mesh : group) bytes += mesh.bytes();
-            for (var data : far.values()) bytes += size(data);
+            for (var mesh : far.values()) {
+                if (mesh.rail() != null) bytes += size(mesh.rail());
+                else if (mesh.triangles() != null) bytes += (long)mesh.triangles().length * Integer.BYTES;
+            }
             return bytes;
         }
-        void nativeMeshes(long chunk, RailTrackMeshData full, RailTrackMeshData reduced) {
+        void fixedMeshes(long chunk, RailTrackMeshData full, RailTrackMeshData reduced) {
             meshes.put(chunk, List.of(new Mesh(null, null, full)));
-            far.put(chunk, reduced);
+            far.put(chunk, new Mesh(null, null, reduced));
         }
         @Override public void close() {
             if (turnout != null) turnout.close();
@@ -86,11 +102,15 @@ final class TrackPreparation {
             var result = new ArrayList<OrdinaryMesh>(requests.size());
             for (var request : requests) {
                 try {
-                    var mesh = ordinary(geometry, gauge, model, snapshot, request.chunk(), request.reduced());
-                    result.add(new OrdinaryMesh(request, mesh, null));
+                    var mesh = ordinary(geometry, gauge, model, snapshot, request.chunk(), request.reduced(), request.comparison());
+                    if (request.comparison()) {
+                        result.add(new OrdinaryMesh(request, null, null, mesh.rail().triangleCount()));
+                    } else {
+                        result.add(new OrdinaryMesh(request, mesh, null, OrdinaryChunk.COMPARISON_UNBUILT));
+                    }
                 } catch (RuntimeException exception) {
-                    result.add(new OrdinaryMesh(request, null, exception));
-                    if (snapshot != null && !request.reduced()) break;
+                    result.add(new OrdinaryMesh(request, null, exception, OrdinaryChunk.COMPARISON_FAILED));
+                    if (snapshot != null && !request.reduced() && !request.comparison()) break;
                 }
             }
             return result;
@@ -104,6 +124,10 @@ final class TrackPreparation {
                 var request = output.request();
                 var owner = request.owner();
                 if (entry.variants.get(request.chunk()) != owner) continue;
+                if (request.comparison()) {
+                    owner.comparisonTriangles(request.reduced(), output.comparisonTriangles());
+                    continue;
+                }
                 if (output.failure() != null) {
                     owner.fail(request.reduced());
                     org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn("Cannot prepare track {} chunk {} LOD{}",
@@ -134,6 +158,7 @@ final class TrackPreparation {
         if (entry.preparation == null) {
             var data = entry.data;
             var geometries = entry.geometries;
+            boolean custom = entry.customGeometry();
             var missing = new LinkedHashSet<>(chunks); missing.removeAll(entry.meshes.keySet());
             var turnout = entry.nativeState;
             var crossover = entry.crossoverState;
@@ -157,7 +182,7 @@ final class TrackPreparation {
                                 missing.addAll(state.fixed.keySet());
                                 missing.addAll(state.fixedLod.keySet());
                             }
-                            for (long chunk : missing) result.nativeMeshes(chunk, state.fixedData(chunk), state.buildLodData(chunk));
+                            for (long chunk : missing) result.fixedMeshes(chunk, state.fixedData(chunk), state.buildLodData(chunk));
                         } else if (NativeTurnoutCatalog.isCrossover(data.modelId())) {
                             if (crossover == null) result.crossover = new NativeCrossoverRenderState(
                                     NativeCrossoverLayout.build(data.geometry(), data.gauge()), model, TrackStaticBuffers.WORLD);
@@ -173,7 +198,7 @@ final class TrackPreparation {
                                 var empty = new RailTrackMeshData(new com.unrealtrainmod.track.geometry.TrackVector(
                                         ChunkPos.getX(chunk) * 16.0, Math.floor(state.layout.origin().y() / 16) * 16, ChunkPos.getZ(chunk) * 16.0),
                                         new TrackMeshData.Bounds(0, 0, 0, 0, 0, 0), List.of());
-                                result.nativeMeshes(chunk, full.getOrDefault(chunk, empty), far.getOrDefault(chunk, empty));
+                                result.fixedMeshes(chunk, full.getOrDefault(chunk, empty), far.getOrDefault(chunk, empty));
                             }
                         } else if (NativeTurnoutCatalog.isDiamond(data.modelId())) {
                             if (diamond == null) result.diamond = new NativeDiamondRenderState(NativeDiamondLayout.build(data.geometry(), data.gauge()), model);
@@ -182,21 +207,35 @@ final class TrackPreparation {
                                 missing.addAll(state.layout.chunks());
                                 missing.addAll(state.railChunks());
                             }
-                            for (long chunk : missing) result.nativeMeshes(chunk, state.buildData(chunk), state.buildLodData(chunk));
+                            for (long chunk : missing) result.fixedMeshes(chunk, state.buildData(chunk), state.buildLodData(chunk));
                         } else {
                             if (turnout == null) result.turnout = new NativeTurnoutRenderState(NativeTurnoutLayout.build(data.geometry(), data.gauge()), model);
                             var state = turnout == null ? result.turnout : turnout;
-                            for (long chunk : missing) result.nativeMeshes(chunk, state.buildData(chunk), state.buildLodData(chunk));
+                            for (long chunk : missing) result.fixedMeshes(chunk, state.buildData(chunk), state.buildLodData(chunk));
                         }
                     } else if (data.definition().type() == com.unrealtrainmod.track.assembly.TrackAssemblyType.SIMPLE_TURNOUT) {
+                        if (custom && model != null && model.format() == RailDefinition.Format.IR_OBJ
+                                && irTurnout(result, data, model, missing)) return result;
+                        boolean reduce = custom && MeshOptimizer.available();
                         for (long chunk : missing) {
                             int x = ChunkPos.getX(chunk), z = ChunkPos.getZ(chunk);
-                            result.meshes.put(chunk, List.of(new Mesh(TrackMeshBuilder.buildTurnout(data, x, z, false), null, null),
+                            var fixed = TrackMeshBuilder.buildTurnout(data, x, z, false);
+                            result.meshes.put(chunk, List.of(new Mesh(fixed, null, null),
                                     new Mesh(TrackMeshBuilder.buildTurnout(data, x, z, true, 0), TrackMeshBuilder.buildTurnout(data, x, z, true, 1), null)));
+                            if (reduce) {
+                                int[] triangles = null;
+                                try { triangles = RailMeshLod.reducePlacedTrack(fixed); }
+                                catch (RuntimeException exception) {
+                                    org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn(
+                                            "Cannot simplify custom turnout {} chunk {}; keeping its fixed geometry",
+                                            data.id(), new ChunkPos(chunk), exception);
+                                }
+                                result.far.put(chunk, new Mesh(fixed, null, null, triangles));
+                            }
                         }
                     } else for (long chunk : missing) {
                         var group = new ArrayList<Mesh>();
-                        for (var geometry : geometries) group.add(ordinary(geometry, data.gauge(), nativeFailed ? null : model, null, chunk, false));
+                        for (var geometry : geometries) group.add(ordinary(geometry, data.gauge(), nativeFailed ? null : model, null, chunk, false, false));
                         result.meshes.put(chunk, List.copyOf(group));
                     }
                     return result;
@@ -216,7 +255,9 @@ final class TrackPreparation {
             if (result.crossover != null || result.diamond != null || result.doubleSlip != null) entry.chunks.addAll(result.far.keySet());
             boolean nativeLayout = entry.nativeState != null || entry.crossoverState != null || entry.diamondState != null
                     || entry.doubleSlipState != null;
-            var domain = nativeLayout ? TrackStaticMesh.PageDomain.FIXED_TURNOUT : TrackStaticMesh.PageDomain.FIXED;
+            boolean custom = entry.customGeometry();
+            var domain = nativeLayout ? TrackStaticMesh.PageDomain.FIXED_TURNOUT
+                    : custom ? TrackStaticMesh.PageDomain.CUSTOM_TURNOUT : TrackStaticMesh.PageDomain.FIXED;
             for (var group : result.meshes.entrySet()) if (entry.chunks.contains(group.getKey())) {
                 var meshes = group.getValue().stream().map(mesh -> mesh.create(domain)).toList();
                 entry.meshes.put(group.getKey(), meshes.stream().filter(mesh -> !(mesh instanceof TrackMorphMesh)).toList());
@@ -224,9 +265,10 @@ final class TrackPreparation {
                 if (!moving.isEmpty()) entry.tongues.put(group.getKey(), moving);
                 var far = result.far.get(group.getKey());
                 if (far != null) {
-                    var mesh = new RailTrackGpuMesh(far, TrackStaticMesh.PageDomain.REDUCED_TURNOUT);
-                    entry.nativeLod.removeChunk(group.getKey());
-                    entry.nativeLod.fixed.put(group.getKey(), mesh);
+                    var mesh = (TrackStaticMesh)far.create(custom ? TrackStaticMesh.PageDomain.REDUCED_CUSTOM_TURNOUT
+                            : TrackStaticMesh.PageDomain.REDUCED_TURNOUT);
+                    entry.lod.removeChunk(group.getKey());
+                    entry.lod.fixed.put(group.getKey(), mesh);
                     NativeTurnoutLoading.associate(mesh, entry.loading);
                 }
             }
@@ -238,18 +280,53 @@ final class TrackPreparation {
         return entry.meshes.keySet().containsAll(chunks);
     }
 
+    private static boolean irTurnout(Result result, TrackAssemblyInstance data,
+                                     ClientRailModelManager.Model model, Set<Long> chunks) {
+        var paths = data.geometry().paths();
+        var main = paths.get("straight").getFirst();
+        var branch = paths.get("diverging").getFirst();
+        var sources = railSources(model);
+        double scale = model.scaleForGauge(data.gauge()), period = model.period();
+        var id = data.id();
+        try {
+            for (long chunk : chunks) {
+                int x = ChunkPos.getX(chunk), z = ChunkPos.getZ(chunk);
+                var full = RailTrackMeshBuilder.buildTurnout(main, branch, sources, x, z, scale, period, null);
+                var reduced = full;
+                try { reduced = RailTrackMeshBuilder.buildTurnout(main, branch, sources, x, z, scale, period, model.lod()); }
+                catch (RuntimeException exception) {
+                    org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn(
+                            "Cannot simplify IR turnout {} chunk {}; keeping its static model",
+                            id, new ChunkPos(chunk), exception);
+                }
+                result.fixedMeshes(chunk, full, reduced);
+            }
+            return true;
+        } catch (IllegalArgumentException exception) {
+            org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn(
+                    "Cannot prepare IR turnout {}; using the simple turnout geometry", id, exception);
+            result.meshes.clear();
+            result.far.clear();
+            return false;
+        }
+    }
+
+    private static List<RailTrackMeshBuilder.Source> railSources(ClientRailModelManager.Model model) {
+        return model.batches().stream().map(batch -> new RailTrackMeshBuilder.Source("", batch.texture(),
+                batch.doubleSided(), batch.mesh())).toList();
+    }
+
     private static Mesh ordinary(TrackGeometry geometry, double gauge, ClientRailModelManager.Model model,
-                                 RailStaticSnapshot snapshot, long chunk, boolean reduced) {
+                                 RailStaticSnapshot snapshot, long chunk, boolean reduced, boolean comparison) {
         int x = ChunkPos.getX(chunk), z = ChunkPos.getZ(chunk);
         var lod = reduced && model != null ? model.lod() : null;
         if (snapshot != null) return new Mesh(null, null, snapshot.build(x, z, lod));
         if (model != null) {
-            var sources = model.batches().stream().map(batch -> new RailTrackMeshBuilder.Source("", batch.texture(),
-                    batch.doubleSided(), batch.mesh())).toList();
+            var sources = railSources(model);
             try { return new Mesh(null, null, RailTrackMeshBuilder.build(geometry, sources, x, z,
                     model.scaleForGauge(gauge), model.period(), RailTrackMeshBuilder.Filter.ALL, lod)); }
             catch (IllegalArgumentException exception) {
-                if (reduced) throw exception;
+                if (reduced || comparison) throw exception;
                 org.slf4j.LoggerFactory.getLogger(TrackPreparation.class).warn("Cannot prepare rail model; using native geometry", exception);
             }
         }

@@ -77,7 +77,7 @@ public final class TrainEntity extends Entity {
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
     private static final EntityDataAccessor<Integer> ROLLSIGN =
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.INT);
-    private static final EntityDataAccessor<CompoundTag> RTM_ANNOUNCEMENT =
+    private static final EntityDataAccessor<CompoundTag> RTM_SOUND_EVENTS =
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
     private static final EntityDataAccessor<CompoundTag> PANTOGRAPH =
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
@@ -118,7 +118,7 @@ public final class TrainEntity extends Entity {
         builder.define(LIGHTS, (byte) 0);
         builder.define(IR_STATE, new CompoundTag());
         builder.define(ROLLSIGN, 0);
-        builder.define(RTM_ANNOUNCEMENT, new CompoundTag());
+        builder.define(RTM_SOUND_EVENTS, new CompoundTag());
         builder.define(PANTOGRAPH, new CompoundTag());
     }
 
@@ -130,6 +130,11 @@ public final class TrainEntity extends Entity {
     public void setModelId(ResourceLocation id) {
         if (!id.equals(getModelId())) {
             entityData.set(ROLLSIGN, 0);
+            if (announcementIndex() != 0) {
+                var announcement = entityData.get(RTM_SOUND_EVENTS).copy();
+                announcement.remove("Index");
+                entityData.set(RTM_SOUND_EVENTS, announcement);
+            }
             var folded = new CompoundTag();
             pantograph.load(folded, "", level().getGameTime());
             entityData.set(PANTOGRAPH, folded);
@@ -335,15 +340,42 @@ public final class TrainEntity extends Entity {
 
     public long doorOpenSoundEvents() { return entityData.get(DOOR_STATE).getLong("OpenSounds"); }
     public long doorCloseSoundEvents() { return entityData.get(DOOR_STATE).getLong("CloseSounds"); }
-    public long announcementEvents() { return entityData.get(RTM_ANNOUNCEMENT).getLong("Events"); }
-    public int announcementIndex() { return entityData.get(RTM_ANNOUNCEMENT).getInt("Index"); }
+    public long hornSoundEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("Horn"); }
+    public long brakeReleaseSoundEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("BrakeRelease"); }
+    public long brakeRelease2SoundEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("BrakeRelease2"); }
+    public long announcementEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("Events"); }
+    public int announcementIndex() { return entityData.get(RTM_SOUND_EVENTS).getInt("Index"); }
+
+    public void playRtmHorn() {
+        if (level().isClientSide) return;
+        var model = VehicleCatalog.find(getModelId());
+        if (model != null && model.rtmSounds() != null && model.rtmSounds().horn() != null) {
+            recordRtmSound("Horn");
+        }
+    }
+
+    public void playRtmBrakeRelease(boolean fromFirstNotch) {
+        if (level().isClientSide) return;
+        var model = VehicleCatalog.find(getModelId());
+        if (model == null || model.rtmSounds() == null) return;
+        var sounds = model.rtmSounds();
+        if ((fromFirstNotch ? sounds.brakeRelease() : sounds.brakeRelease2()) != null) {
+            recordRtmSound(fromFirstNotch ? "BrakeRelease" : "BrakeRelease2");
+        }
+    }
+
+    private void recordRtmSound(String key) {
+        var tag = entityData.get(RTM_SOUND_EVENTS).copy();
+        tag.putLong(key, tag.getLong(key) + 1);
+        entityData.set(RTM_SOUND_EVENTS, tag);
+    }
 
     public void playAnnouncement(int index) {
         if (level().isClientSide) return;
-        var tag = new CompoundTag();
+        var tag = entityData.get(RTM_SOUND_EVENTS).copy();
         tag.putInt("Index", index);
-        tag.putLong("Events", announcementEvents() + 1);
-        entityData.set(RTM_ANNOUNCEMENT, tag);
+        tag.putLong("Events", tag.getLong("Events") + 1);
+        entityData.set(RTM_SOUND_EVENTS, tag);
     }
 
     public void setRailAnchor(TrainAnchor anchor) {
@@ -559,7 +591,10 @@ public final class TrainEntity extends Entity {
         rightDoor.load(tag, "DoorRight", doorNow);
         doorStateLoaded = false;
         doorOpenSounds = doorCloseSounds = 0;
-        entityData.set(RTM_ANNOUNCEMENT, new CompoundTag());
+        var announcement = new CompoundTag();
+        int announcementIndex = tag.getInt("RtmAnnouncementIndex");
+        if (announcementIndex > 0) announcement.putInt("Index", announcementIndex);
+        entityData.set(RTM_SOUND_EVENTS, announcement);
         var storedTrainId = tag.get("TrainId");
         if (storedTrainId != null) {
             if (tag.hasUUID("TrainId")) trainId = tag.getUUID("TrainId");
@@ -602,6 +637,8 @@ public final class TrainEntity extends Entity {
         var pantographTag = entityData.get(PANTOGRAPH);
         if (!pantographTag.isEmpty()) tag.put("E353Pantograph", pantographTag.copy());
         if (rollsignIndex() != 0) tag.putInt("Rollsign", rollsignIndex());
+        int announcementIndex = announcementIndex();
+        if (announcementIndex > 0) tag.putInt("RtmAnnouncementIndex", announcementIndex);
         tag.put("IrControls", irState.saveValues());
         tag.putBoolean("FrontCouplingEnabled", frontCouplingEnabled);
         tag.putBoolean("RearCouplingEnabled", rearCouplingEnabled);

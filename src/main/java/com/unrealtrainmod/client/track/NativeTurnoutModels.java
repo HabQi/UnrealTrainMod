@@ -134,7 +134,7 @@ public final class NativeTurnoutModels {
         var batches = example.batches().stream().map(batch ->
                 new ClientRailModelManager.Batch(batch.mesh(), batch.texture(), batch.doubleSided())).toList();
         return new ClientRailModelManager.Model(batches, parts, Math.max(padding, 6.5), bounds,
-                RailDefinition.Format.IR_OBJ, 0.5, false, null, new RailMeshLod(), Map.copyOf(lod));
+                RailDefinition.Format.IR_OBJ, 0.5, false, null, new RailMeshLod(0.5), Map.copyOf(lod));
     }
 
     private static float[] readParameters(ResourceManager resources, String directory, PartResource entry,

@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
 /** Startup metadata and authored geometry. Wire positions are already measured in blocks. */
 public record WiringDefinition(ResourceLocation id, String name, boolean wire, PackageAsset config,
         PackageAsset buttonTexture, PackageAsset model, ModelData geometry, Map<String, Texture> textures,
-        PackageAsset renderer, boolean smoothing, boolean culling, String tags, ModelBounds bounds,
+        PackageAsset renderer, WiringScriptPolicy scriptPolicy, boolean smoothing, boolean culling, String tags, ModelBounds bounds,
         Vec3 wirePos, String connectorType, double sectionLength, double deflection, double lengthCoefficient,
         double yOffset, boolean useCustomColor) {
     public record Texture(PackageAsset asset, List<String> flags) {

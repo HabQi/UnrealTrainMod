@@ -77,15 +77,12 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
                 }
             }
             var scriptCapture = new VehicleScriptSnapshot.Capture();
-            for (var entry : prepared.sources().entrySet()) {
-                var source = entry.getValue();
-                uploaded.put(entry.getKey(), new LoadedModel.Source(entry.getKey(), source, scriptCapture));
-            }
             var loaded = new HashMap<ResourceLocation, LoadedModel>();
             for (var vehicle : prepared.vehicles()) {
                 var instances = vehicle.parts().stream()
                         .map(instance -> {
-                            var source = uploaded.get(instance.source());
+                            var source = uploaded.computeIfAbsent(instance.source(), asset ->
+                                    new LoadedModel.Source(asset, prepared.sources().get(asset), scriptCapture, vehicle.name()));
                             var irBinding = source.irBindings().get(vehicle.ir());
                             var selection = irBinding == null ? source.visibleParts() : irBinding.staticParts().get(instance.role());
                             // This selection is only submitted for static fallback. Scripts select named parts
@@ -96,7 +93,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
                                 selection = source.bodyParts().getOrDefault(Set.copyOf(names), source.visibleParts());
                             }
                             var rollsigns = source.rollsigns(instance.role() == VehiclePartRole.BODY ? vehicle.rollsign() : null);
-                            return new LoadedModel.Instance(source, instance, selection, irBinding, rollsigns);
+                            return new LoadedModel.Instance(source, instance, selection, irBinding, rollsigns, vehicle.name());
                         }).toList();
                 loaded.put(vehicle.id(), new LoadedModel(instances, vehicle.bounds(), vehicle.ir()));
             }

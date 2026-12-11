@@ -18,11 +18,19 @@ import net.minecraft.resources.ResourceLocation;
 
 /** Immutable selection of source-local parts, shared by GPU and buffered rendering. */
 public final class PartSelection implements IntPredicate {
+    public enum Surface {
+        ALL, OPAQUE, TRANSLUCENT;
+
+        public boolean opaque() { return this != TRANSLUCENT; }
+        public boolean translucent() { return this != OPAQUE; }
+    }
+
     record Packed(PartSelection selection, long indexBytes) {}
     private record CutoutKey(IndexedMesh mesh, ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided) {}
     private final List<ModelPart> parts;
     private final List<RenderBatch> batches;
     private final List<RenderBatch> irisBatches;
+    private final Surface surface;
     private final BitSet indices = new BitSet();
 
     PartSelection(List<ModelPart> parts, List<RenderBatch> batches) {
@@ -30,9 +38,18 @@ public final class PartSelection implements IntPredicate {
     }
 
     PartSelection(List<ModelPart> parts, List<RenderBatch> batches, List<RenderBatch> irisBatches) {
+        this(parts, batches, irisBatches, Surface.ALL);
+    }
+
+    PartSelection(List<ModelPart> parts, List<RenderBatch> batches, Surface surface) {
+        this(parts, batches, batches, surface);
+    }
+
+    private PartSelection(List<ModelPart> parts, List<RenderBatch> batches, List<RenderBatch> irisBatches, Surface surface) {
         this.parts = List.copyOf(parts);
         this.batches = List.copyOf(batches);
         this.irisBatches = irisBatches == batches ? this.batches : List.copyOf(irisBatches);
+        this.surface = surface;
         for (var part : parts) indices.set(part.index());
     }
 
@@ -150,6 +167,7 @@ public final class PartSelection implements IntPredicate {
     public List<ModelPart> parts() { return parts; }
     public List<RenderBatch> batches() { return batches; }
     public List<RenderBatch> irisBatches() { return irisBatches; }
+    public Surface surface() { return surface; }
     @Override public boolean test(int index) { return indices.get(index); }
 }
 

@@ -21,13 +21,6 @@ public final class ScriptDiagnostics {
         if (REPORTED.add(api)) LOGGER.warn("RTM script API {} is not replayed; {}", api, fallback);
     }
 
-    public static void temporaryAnnouncement(PackageAsset script) {
-        if (REPORTED.add("announcement|" + script)) LOGGER.warn(
-                "RTM script {}!{} reads State_Announcement (9): using temporary value 1; "
-                        + "vehicle state control, synchronisation and persistence are not implemented",
-                script.archive(), script.entry());
-    }
-
     /** A registered name that matches no prepared model part. Reported once per model and name. */
     public static void missingPart(String model, String name) {
         String key = "part|" + model + "|" + name;
@@ -57,14 +50,6 @@ public final class ScriptDiagnostics {
         if (REPORTED.add(key)) {
             LOGGER.info("RTM {} script {}!{}: {}", kind, script.archive(), script.entry(), summary);
         }
-    }
-
-    /** Reports the built-in rail replacement once per owning script and resource reload. */
-    public static void builtinLibrary(PackageAsset script, String library) {
-        String key = "builtin-library|" + script + "|" + library;
-        if (REPORTED.add(key)) LOGGER.info(
-                "RTM script {}!{} uses {}: cached static rails and rigid WTRE turnout animation helpers",
-                script.archive(), script.entry(), library);
     }
 
     public static void clear() { REPORTED.clear(); }

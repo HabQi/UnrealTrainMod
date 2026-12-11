@@ -46,14 +46,8 @@ public final class ResourceLoader {
         var wiring = new LinkedHashMap<ResourceLocation, com.unrealtrainmod.wiring.WiringDefinition>();
         var rtm = new RtmPackageReader(vehicles, rails, wiring, report, cache);
         var ir = new IrPackageReader(vehicles, rails, report, cache);
-        for (var path : archives(rtmDirectory, report)) {
-            try (var archive = new PackageArchive(path)) {
-                rtm.read(archive);
-            } catch (IOException | RuntimeException exception) {
-                report.archiveFailed(true, path, exception);
-            }
-        }
-        for (var path : archives(irDirectory, report)) {
+        rtm.read(archives(rtmDirectory, report, true));
+        for (var path : archives(irDirectory, report, false)) {
             try (var archive = new PackageArchive(path)) {
                 ir.read(archive);
             } catch (IOException | RuntimeException exception) {
@@ -87,12 +81,15 @@ public final class ResourceLoader {
         report.logSummary(LoadReport.Kind.IR_RAIL, irDirectory, irModels + " unique OBJ models; name must contain rail or Rail");
     }
 
-    private static List<Path> archives(Path directory, LoadReport report) {
+    private static List<Path> archives(Path directory, LoadReport report, boolean includeJars) {
         try {
             Files.createDirectories(directory);
             try (var files = Files.list(directory)) {
                 return files.filter(Files::isRegularFile)
-                        .filter(path -> path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip"))
+                        .filter(path -> {
+                            String name = path.getFileName().toString().toLowerCase(Locale.ROOT);
+                            return name.endsWith(".zip") || includeJars && name.endsWith(".jar");
+                        })
                         .sorted(Comparator.comparing(path -> path.getFileName().toString())).toList();
             }
         } catch (IOException | RuntimeException exception) {

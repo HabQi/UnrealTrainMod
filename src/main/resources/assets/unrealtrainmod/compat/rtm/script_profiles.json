@@ -1,0 +1,88 @@
+{
+  "vehicles": [
+    {
+      "models": ["zhuanxiangjia1.mqo"],
+      "scripts": ["chelun1.js"],
+      "profile": "WHOLE_MODEL"
+    },
+    {
+      "models": ["zhuanxiangjia2.mqo"],
+      "scripts": ["chelun1.js"],
+      "profile": "STATIC_BOGIE"
+    },
+    {
+      "models": ["yw25b.mqoz", "yz25b.mqoz", "yz25b1.mqoz", "yz25b2.mqoz", "yz25b3.mqoz", "yz25b4.mqoz", "yz25b5.mqoz"],
+      "scripts": ["render_25b1.js"],
+      "profile": "STATIC_BODY",
+      "state9": "FAN_RUNNING"
+    },
+    {
+      "models": ["E353bogie_F.mqo", "E353bogie_M.mqo"],
+      "scripts": ["E353/Render_DT80.js"],
+      "profile": "E353_BOGIE"
+    },
+    {
+      "models": ["E353_1.mqoz"],
+      "scripts": ["E353/Render_E353_1.js"],
+      "profile": "WHOLE_MODEL",
+      "state10": "REVERSER"
+    },
+    {
+      "models": ["E353_2.mqoz"],
+      "scripts": ["E353/Render_E353_2.js", "E353/Render_E353_2_w51.js"],
+      "profile": "PANTOGRAPHS"
+    },
+    {
+      "models": ["E353_3.mqoz"],
+      "scripts": ["E353/Render_E353_3.js"],
+      "profile": "WHOLE_MODEL",
+      "state10": "REVERSER"
+    },
+    {
+      "models": ["E353_4.mqoz"],
+      "scripts": ["E353/Render_E353_4.js"],
+      "profile": "WHOLE_MODEL",
+      "state10": "REVERSER"
+    },
+    {
+      "models": ["E353_5.mqoz"],
+      "scripts": ["E353/Render_E353_5.js", "E353/Render_E353_5_w51.js"],
+      "profile": "PANTOGRAPHS"
+    },
+    {
+      "models": ["E353_6.mqoz"],
+      "scripts": ["E353/Render_E353_6.js"],
+      "profile": "WHOLE_MODEL"
+    },
+    {
+      "models": ["E353_7.mqoz"],
+      "scripts": ["E353/Render_E353_7.js", "E353/Render_E353_7_w51.js"],
+      "profile": "PANTOGRAPH_FRONT"
+    },
+    {
+      "models": ["E353_9.mqoz"],
+      "scripts": ["E353/Render_E353_9.js"],
+      "profile": "WHOLE_MODEL"
+    }
+  ],
+  "wires": [
+    {
+      "models": ["Model_none.mqo"],
+      "script": "Renderjiechuwang.js",
+      "endpointOnly": true,
+      "minimumLegacyBeamSpan": 0
+    },
+    {
+      "models": ["wire1.mqo", "wire10.mqo", "henggan1.mqo", "henggan2.mqo", "wire6.mqo", "wire7.mqo", "wire9.mqo"],
+      "script": "renderBeam1.js",
+      "endpointOnly": true,
+      "minimumLegacyBeamSpan": 2
+    },
+    {
+      "models": ["wire2.mqo", "wire2b.mqo", "wire3.mqo", "wire4.mqo", "wire8.mqo", "henggan4.mqo"],
+      "script": "renderBeam2.js",
+      "endpointOnly": true,
+      "minimumLegacyBeamSpan": 4
+    }
+  ]
+}

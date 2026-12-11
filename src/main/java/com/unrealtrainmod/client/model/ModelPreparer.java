@@ -50,9 +50,10 @@ public final class ModelPreparer {
     public record PreparedReload(Map<ModelSource, PreparedModel> sources,
                                  List<VehicleDefinition> vehicles, Map<ResourceLocation, PreparedTexture> images) {}
 
-    private record ClassifiedSource(List<ModelPart> parts, List<IrModelComponent> irComponents, boolean voxelLod) {}
+    private record ClassifiedSource(List<ModelPart> parts, List<IrModelComponent> irComponents, List<String> materialNames,
+                                    boolean voxelLod) {}
     private record PendingSource(VehicleGeometryStaging.Entry geometry, List<IrModelComponent> irComponents,
-                                 boolean voxelLod) {}
+                                 List<String> materialNames, boolean voxelLod) {}
     private record GeometryOptions(boolean eliminateContacts, int maxTextureSize) {}
 
     private ModelPreparer() {}
@@ -124,7 +125,7 @@ public final class ModelPreparer {
                 iterator.remove();
                 try {
                     var classified = restoreSource(source, staged, staging, textures, cache, options);
-                    prepared.put(source, prepareSource(source, classified.parts(), classified.irComponents(),
+                    prepared.put(source, prepareSource(source, classified.parts(), classified.irComponents(), classified.materialNames(),
                             classified.voxelLod(), regions, actions.getOrDefault(source, List.of()),
                             irDefinitions.getOrDefault(source, Set.of()), irPreparer,
                             rollsigns.getOrDefault(source, Set.of()), textures, cache.digest(source.model().archive())));
@@ -166,7 +167,8 @@ public final class ModelPreparer {
     }
 
     private static PendingSource stage(ClassifiedSource classified, VehicleGeometryStaging staging) {
-        return new PendingSource(staging.store(classified.parts()), classified.irComponents(), classified.voxelLod());
+        return new PendingSource(staging.store(classified.parts()), classified.irComponents(),
+                classified.materialNames(), classified.voxelLod());
     }
 
     private static ClassifiedSource restoreSource(ModelSource source, PendingSource pending, VehicleGeometryStaging staging,
@@ -174,7 +176,7 @@ public final class ModelPreparer {
         if (pending == null) return classifySource(source, textures, cache, options, null);
         try {
             var parts = staging.take(pending.geometry());
-            if (parts != null) return new ClassifiedSource(parts, pending.irComponents(), pending.voxelLod());
+            if (parts != null) return new ClassifiedSource(parts, pending.irComponents(), pending.materialNames(), pending.voxelLod());
         } catch (IOException exception) {
             checkCancelled();
             LOGGER.warn("Cannot read staged vehicle geometry for {}; reading its source again", source.model(), exception);
@@ -211,6 +213,7 @@ public final class ModelPreparer {
         var summaries = new LinkedHashMap<String, MaterialSummary>();
         int[] counts = new int[RenderCategory.values().length];
         boolean ir = source.format() == ModelSource.Format.IR_OBJ;
+        boolean scripted = source.rendererPath() != null;
         var alignment = new VehicleVoxelLod.Alignment();
         boolean littleTilesMaterial = false;
         for (var part : mesh.parts()) {
@@ -219,6 +222,7 @@ public final class ModelPreparer {
             boolean measureAlignment = ir && part.visible();
             for (var batch : part.batches()) {
                 var material = batch.material();
+                int materialId = scripted ? batch.materialIndex() : -1;
                 if (ir && !littleTilesMaterial) littleTilesMaterial = material.name().startsWith("littletiles_");
                 var modes = source.materialRenderModes();
                 var mode = modes.getOrDefault(material.name(), modes.get("default"));
@@ -278,7 +282,7 @@ public final class ModelPreparer {
                     counts[category.ordinal()] += selected.size() / 3;
                     // Categories retain the same vertex/color arrays; upload these vertices only once.
                     var selectedMesh = new IndexedMesh(original.vertices(), original.colors(), selected.toIntArray());
-                    batches.add(new RenderBatch(selectedMesh, texture, category, mode, doubleSided));
+                    batches.add(new RenderBatch(selectedMesh, texture, category, mode, doubleSided).withMaterialId(materialId));
                 }
                 if (lights != null) {
                     var lightTextures = new EnumMap<ModelLightLayer, TexturePool.Entry>(ModelLightLayer.class);
@@ -338,7 +342,8 @@ public final class ModelPreparer {
                             lightMesh = new IndexedMesh(original.vertices(), colors, lightIndices);
                             lightMeshes.add(lightMesh);
                         }
-                        batches.add(RenderBatch.light(lightMesh, lightTexture.id(), doubleSided, layer, opaqueLightCount));
+                        batches.add(RenderBatch.light(lightMesh, lightTexture.id(), doubleSided, layer, opaqueLightCount)
+                                .withMaterialId(materialId));
                     }
                 }
             }
@@ -357,11 +362,12 @@ public final class ModelPreparer {
             LOGGER.info("Vehicle LOD strategy {} mode={} reason={} axisAlignedTriangles={}/{}", source.model(),
                     voxelLod ? "voxel" : "standard", reason, alignment.axialTriangles(), alignment.triangles());
         }
-        return new ClassifiedSource(List.copyOf(parts), imported.irComponents(), voxelLod);
+        return new ClassifiedSource(List.copyOf(parts), imported.irComponents(),
+                scripted ? imported.materialNames() : List.of(), voxelLod);
     }
 
     private static PreparedModel prepareSource(ModelSource source, List<ModelPart> parts,
-                                               List<IrModelComponent> irComponents, boolean voxelLod,
+                                               List<IrModelComponent> irComponents, List<String> materialNames, boolean voxelLod,
                                                Map<ResourceLocation, TextureAtlas.Region> regions,
                                                List<VehicleActions> actions, Set<IrVehicleDefinition> irDefinitions,
                                                IrModelPreparer irPreparer, Set<RtmRollsign> rollsigns, TexturePool textures,
@@ -374,7 +380,7 @@ public final class ModelPreparer {
         var packingOrder = ir ? IrModelPreparer.rigidOrder(parts, namedComponents) : parts;
         var merged = OpaqueBatchMerger.merge(parts, packingOrder, regions, textures, voxelLod);
         var visible = merged.parts().stream().filter(ModelPart::visible).toList();
-        var named = new HashMap<String, List<ModelPart>>();
+        var named = new LinkedHashMap<String, List<ModelPart>>();
         var allBatches = new ArrayList<RenderBatch>();
         for (var part : merged.parts()) {
             allBatches.addAll(part.batches());
@@ -390,6 +396,8 @@ public final class ModelPreparer {
             partsByName.put(name, selection);
             allBatches.addAll(selection.batches());
         });
+        var scriptModel = source.rendererPath() == null ? null
+                : VehicleScriptModel.prepare(source, materialNames, named, partsByName);
         // Body exclusions depend on names, while node selections retain each action object's identity.
         var actionSets = new LinkedHashSet<Set<String>>();
         for (var action : actions) {
@@ -448,7 +456,7 @@ public final class ModelPreparer {
                 source.model(), beforeAtlas, mergedVisible.size());
         return new PreparedModel(merged.parts(), visibleSelection, Map.copyOf(bodySelections),
                 Collections.unmodifiableMap(actionSelections), Map.copyOf(partsByName), irBindings,
-                Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), packageDigest, voxelLod);
+                Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), packageDigest, voxelLod, scriptModel);
     }
 
     /** Resolve one ordered selection per node; repeated names intentionally retain repeated geometry. */

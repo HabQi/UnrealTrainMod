@@ -90,12 +90,20 @@ final class SoundSequencePlayer {
         }
         if (voice != null) {
             voice.update(volume * definition.volume(), pitch);
-            if (phase != Phase.MAIN || oneShot || !definition.looping()) {
+            if (definition.event() != null) {
+                if (!Minecraft.getInstance().getSoundManager().isActive(voice)) phase(Phase.DONE);
+            } else if (phase != Phase.MAIN || oneShot || !definition.looping()) {
                 remaining -= pitch;
                 if (remaining <= 0) phase(next());
             }
         }
         if (voice != null || phase == Phase.IDLE || phase == Phase.DONE) return;
+        if (definition.event() != null) {
+            phase(Phase.MAIN);
+            voice = new PackageSoundInstance(entity, definition.event(), volume * definition.volume(), pitch, offset);
+            Minecraft.getInstance().getSoundManager().play(voice);
+            return;
+        }
         if (!prepared) {
             start = clip(definition.start());
             main = clip(definition.main());

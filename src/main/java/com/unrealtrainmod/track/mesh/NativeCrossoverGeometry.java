@@ -1,7 +1,6 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.track.mesh;
 
-import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.awt.geom.Area;
@@ -13,9 +12,6 @@ import static com.unrealtrainmod.track.mesh.NativePlanarGeometry.*;
 /** Source-profile rail connections between the ordinary turnout and diamond's actual end sections. */
 public final class NativeCrossoverGeometry {
     private NativeCrossoverGeometry() {}
-    public record Result(Map<String,IndexedMesh> fixed, Map<String,IndexedMesh> blades) {
-        public Result { fixed = Collections.unmodifiableMap(new LinkedHashMap<>(fixed)); blades = Map.copyOf(blades); }
-    }
     public record Rail(TrackVector position, double yaw, int side, double length, NativeRailCurve curve,
                        double startMiter, double endMiter) {}
 

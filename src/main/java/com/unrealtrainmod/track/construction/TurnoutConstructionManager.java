@@ -78,7 +78,6 @@ public final class TurnoutConstructionManager {
     public static void interact(ServerPlayer player, UseOnContext context) {
         if (!player.isAlive() || !player.hasPermissions(2)) { clear(player, Feedback.NO_PERMISSION); return; }
         if (!player.getMainHandItem().is(UnrealTrainMod.TURNOUT_BUILDER.get())) return;
-        if (player.isShiftKeyDown()) { TrackConstructionManager.cancel(player); cancel(player); return; }
         Session s = SESSIONS.get(player.getUUID());
         if (s != null && !s.matches(player)) { clear(player, Feedback.CLEARED); s = null; }
         if (context == null) {
@@ -142,6 +141,7 @@ public final class TurnoutConstructionManager {
             s.invalidate();
             if (newDraft) {
                 TrackConstructionManager.cancel(player);
+                QuickTrackConstructionManager.cancel(player);
                 SESSIONS.put(player.getUUID(), s);
             }
             publish(player, s, validate(player, s));
@@ -299,7 +299,6 @@ public final class TurnoutConstructionManager {
 
     public static void edit(ServerPlayer player) {
         var s = SESSIONS.get(player.getUUID());
-        if (player.isShiftKeyDown()) { cancel(player); return; }
         if (s == null || !s.matches(player)) { clear(player, Feedback.NO_DRAFT); return; }
         if (!player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) { publish(player, s, Feedback.INVALID_ITEM); return; }
         validate(player, s);
@@ -379,13 +378,12 @@ public final class TurnoutConstructionManager {
         TrackConstructionManager.curveResult(player, payload, true, feedback);
     }
 
-    /** Native item interaction handles cancellation and re-sync when no client revision was supplied. */
+    /** Native item interaction re-syncs the draft when no client revision was supplied. */
     public static void place(ServerPlayer player) {
         var s = SESSIONS.get(player.getUUID());
         if (s == null) return;
         if (!s.matches(player)) { clear(player, Feedback.NO_PERMISSION); return; }
         if (!player.getMainHandItem().is(UnrealTrainMod.RAIL_PLACER.get())) { publish(player, s, Feedback.INVALID_ITEM); return; }
-        if (player.isShiftKeyDown()) { cancel(player); return; }
         publish(player, s, validate(player, s));
     }
 
@@ -393,7 +391,7 @@ public final class TurnoutConstructionManager {
         var s = SESSIONS.get(player.getUUID());
         if (s == null || !s.dimension().equals(payload.dimension())) return;
         if (!s.matches(player)) { clear(player, Feedback.NO_PERMISSION); return; }
-        if (!player.getMainHandItem().is(UnrealTrainMod.RAIL_PLACER.get()) || player.isShiftKeyDown()) return;
+        if (!player.getMainHandItem().is(UnrealTrainMod.RAIL_PLACER.get())) return;
         if (!player.canInteractWithBlock(payload.clicked(), 0) || !TrackBlockManager.hasLoadedChunk(s.level, payload.clicked())) {
             publish(player, s, Feedback.INVALID_POINT); return;
         }

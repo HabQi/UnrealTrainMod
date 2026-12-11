@@ -14,7 +14,7 @@ public final class RtmTrainState {
     private RtmTrainState() {}
 
     public enum TrainStateType {
-        State_TrainDir(0), State_Notch(1), State_Door(4), State_Announcement(9), State_Direction(10);
+        State_TrainDir(0), State_Notch(1), State_Door(4), Light(5), Pantograph(6), Destination(8), Announcement(9), Role(10);
 
         public final int id;
 

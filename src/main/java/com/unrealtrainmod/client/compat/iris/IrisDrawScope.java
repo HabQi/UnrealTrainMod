@@ -48,6 +48,7 @@ public final class IrisDrawScope implements AutoCloseable {
     private int backgroundFramebuffer;
     private boolean retainShader;
     private int lastDrawAppliedProgram = -1;
+    private boolean trackRangesSubmitted;
     private final Map<Integer, int[]> constants = new LinkedHashMap<>();
     private RenderType activeType;
     private ShaderInstance appliedShader;
@@ -145,8 +146,11 @@ public final class IrisDrawScope implements AutoCloseable {
     /** Track-owned expanded geometry retains per-vertex UV2 and Iris attributes in its private VAO. */
     public boolean drawTrackRanges(VertexBuffer buffer, IntBuffer first, IntBuffer counts, RenderType type,
                                    Matrix4f modelView, Matrix4f projection) {
+        trackRangesSubmitted = false;
         return drawInternal(buffer, null, 0, 0, type, modelView, projection, 0, first, first.remaining(), counts);
     }
+
+    public boolean trackRangesSubmitted() { return trackRangesSubmitted; }
 
     boolean drawCachedRange(IrisGeometryCache.Mesh mesh, int firstVertex, int vertices, RenderType type,
                             Matrix4f modelView, Matrix4f projection, int light) {
@@ -205,6 +209,7 @@ public final class IrisDrawScope implements AutoCloseable {
         if (trackCounts != null) {
             if (rangeCount == 1) GL11.glDrawArrays(GL11.GL_TRIANGLES, ranges.get(0), trackCounts.get(0));
             else GL14.glMultiDrawArrays(GL11.GL_TRIANGLES, ranges, trackCounts);
+            trackRangesSubmitted = true;
         } else if (ranges != null) {
             long address = MemoryUtil.memAddress(ranges);
             GL14.nglMultiDrawArrays(GL11.GL_TRIANGLES, address, address + (long) rangeCount * Integer.BYTES, rangeCount);

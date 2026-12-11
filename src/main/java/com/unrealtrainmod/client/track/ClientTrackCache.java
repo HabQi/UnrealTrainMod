@@ -146,10 +146,12 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
             if (!entry.chunks.remove(chunk)) continue;
             closeMeshes(entry.meshes.remove(chunk));
             closeMeshes(entry.tongues.remove(chunk));
-            entry.nativeLod.removeChunk(chunk);
+            entry.lod.removeChunk(chunk);
             if (entry.script != null) {
                 var mesh = entry.script.meshes.remove(chunk);
                 if (mesh != null) mesh.close();
+                var reduced = entry.script.reducedMeshes.remove(chunk);
+                if (reduced != null) reduced.close();
                 if (entry.script.parts != null) entry.script.parts.removeChunk(chunk);
             }
             if (entry.nativeState != null) entry.nativeState.removeChunk(chunk);
@@ -218,7 +220,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         for (var entry : assemblies.values()) {
             entry.meshes.values().forEach(group -> group.forEach(TrackRenderMesh::close));
             entry.tongues.values().forEach(group -> group.forEach(TrackRenderMesh::close));
-            entry.nativeLod.releaseGpu();
+            entry.lod.releaseGpu();
             if (entry.nativeState != null) entry.nativeState.invalidateGpu();
             if (entry.crossoverState != null) entry.crossoverState.invalidateGpu();
             if (entry.doubleSlipState != null) entry.doubleSlipState.invalidateGpu();
@@ -226,6 +228,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
                 NativeTurnoutLoading.associate(mesh, entry.loading);
             if (entry.script != null) {
                 entry.script.meshes.values().forEach(TrackRenderMesh::close);
+                entry.script.reducedMeshes.values().forEach(TrackRenderMesh::close);
                 if (entry.script.parts != null) entry.script.parts.invalidateInstances();
             }
         }
@@ -302,7 +305,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         final Set<Long> chunks = new LinkedHashSet<>();
         final Map<Long, List<TrackRenderMesh>> meshes = new HashMap<>();
         final Map<Long, List<TrackRenderMesh>> tongues = new HashMap<>();
-        final NativeAssemblyLod nativeLod = new NativeAssemblyLod();
+        final AssemblyLod lod = new AssemblyLod();
         final Map<String, TurnoutAnimation> animations = new LinkedHashMap<>();
         final TurnoutEntry script;
         NativeTurnoutRenderState nativeState;
@@ -343,6 +346,11 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
                         || !id.startsWith("unrealtrainmod:rtm/rail/"));
         }
 
+        boolean customGeometry() {
+            return data.definition() == TrackAssemblyDefinition.CUSTOM
+                    && !com.unrealtrainmod.track.model.NativeTurnoutCatalog.contains(data.modelId());
+        }
+
         AABB broadBounds() {
             if (crossoverState != null) return crossoverState.layout.bounds();
             if (diamondState != null) return diamondState.layout.bounds();
@@ -367,6 +375,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         boolean prepared() { return script != null && script.prepared(); }
 
         void activateScripts() {
+            lod.close();
             clearFallback();
             scriptActive = true;
         }
@@ -377,6 +386,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
                     data.id(), turnout.view.control(), phase, failure == null ? "script capture failed" : failure.getMessage());
             if (failure != null) LOGGER.debug("Turnout view failure", failure);
             scriptFailed = true;
+            if (scriptActive) lod.close();
             scriptActive = false;
             script.close();
         }
@@ -391,7 +401,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
             generation++;
             if (preparation != null) { preparation.close(); preparation = null; }
             visibilityFrame = -1; visible = false;
-            nativeLod.close(); clearFallback();
+            lod.close(); clearFallback();
             diamondState = null;
             if (crossoverState != null) { crossoverState.close(); crossoverState = null; }
             if (doubleSlipState != null) { doubleSlipState.close(); doubleSlipState = null; }
@@ -405,17 +415,18 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
 
         void failDiamond(IllegalArgumentException failure) {
             LOGGER.warn("Native diamond {} uses simplified fallback: {}", data.id(), failure.getMessage());
-            nativeLod.close(); clearFallback(); diamondState = null; nativeFailed = true;
+            lod.close(); clearFallback(); diamondState = null; nativeFailed = true;
         }
     }
 
     /** A single ordinary-turnout script; the parent owns its control timeline and chunk lifetime. */
     static final class TurnoutEntry implements AutoCloseable {
-        com.unrealtrainmod.client.ModelPreparation.Ticket<Map<Long, com.unrealtrainmod.track.mesh.RailTrackMeshData>> preparation;
+        com.unrealtrainmod.client.ModelPreparation.Ticket<Map<Long, TrackPreparation.ScriptedTurnoutMesh>> preparation;
         final AssemblyEntry owner;
         final RailTurnoutView view;
         final Set<Long> chunks;
         final Map<Long, TrackStaticMesh> meshes = new HashMap<>();
+        final Map<Long, TrackStaticMesh> reducedMeshes = new HashMap<>();
         final TurnoutAnimation animation;
         RailStaticSnapshot staticSnapshot;
         TrackPartSnapshot previousSnapshot, currentSnapshot;
@@ -481,6 +492,8 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
             if (preparation != null) { preparation.close(); preparation = null; }
             meshes.values().forEach(TrackRenderMesh::close);
             meshes.clear();
+            reducedMeshes.values().forEach(TrackRenderMesh::close);
+            reducedMeshes.clear();
             staticSnapshot = null;
             previousSnapshot = currentSnapshot = null;
             captureTick = Long.MIN_VALUE;
@@ -493,8 +506,12 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
     }
 
     static final class OrdinaryChunk {
+        static final long COMPARISON_UNBUILT = -1;
+        static final long COMPARISON_FAILED = -2;
         TrackStaticMesh full, reduced, active;
         boolean preferReduced, fullFailed, reducedFailed;
+        private long fullComparison = COMPARISON_UNBUILT, reducedComparison = COMPARISON_UNBUILT;
+        double lodDistanceSquared;
         long frame = -1;
 
         TrackStaticMesh mesh(boolean reduced) { return reduced ? this.reduced : full; }
@@ -505,6 +522,13 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
         }
 
         boolean failed(boolean reduced) { return reduced ? reducedFailed : fullFailed; }
+
+        long comparisonTriangles(boolean reduced) { return reduced ? reducedComparison : fullComparison; }
+
+        void comparisonTriangles(boolean reduced, long triangles) {
+            if (reduced) reducedComparison = triangles;
+            else fullComparison = triangles;
+        }
 
         void fail(boolean reduced) {
             if (reduced) reducedFailed = true;

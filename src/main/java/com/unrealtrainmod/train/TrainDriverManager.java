@@ -258,6 +258,10 @@ public final class TrainDriverManager {
                 controlChange = false;
                 entity.setPantographRaised(action == TrainControlInputPayload.Action.PANTOGRAPH_RAISE);
             }
+            case HORN -> {
+                controlChange = false;
+                entity.playRtmHorn();
+            }
             case POWER_HANDLE_BEGIN, BRAKE_HANDLE_BEGIN -> {
                 controlChange = false;
                 var driver = action == TrainControlInputPayload.Action.POWER_HANDLE_BEGIN ? IrReadout.THROTTLE : IrReadout.TRAIN_BRAKE;
@@ -268,6 +272,9 @@ public final class TrainDriverManager {
         }
         if (controlChange && feedback == Feedback.NONE) {
             train.setControl(new TrainControlState(reverser, power, brake, emergency));
+            if (!emergency && (old.emergencyBrake() || brake < old.trainBrake())) {
+                entity.playRtmBrakeRelease(!old.emergencyBrake() && brakeNotch == 1);
+            }
             if (old.throttle() != train.control().throttle() && !manager.irControls().holdingNative(player, IrReadout.THROTTLE)) {
                 entity.clickIrControlSound(null, IrReadout.THROTTLE, session.front.sign(),
                         (float)old.throttle(), (float)train.control().throttle());

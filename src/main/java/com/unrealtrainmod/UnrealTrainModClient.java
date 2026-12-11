@@ -29,6 +29,7 @@ import com.unrealtrainmod.client.renderer.instancing.InstancedModelShader;
 import com.unrealtrainmod.client.track.ClientTrackCache;
 import com.unrealtrainmod.client.track.ClientRailModelManager;
 import com.unrealtrainmod.client.track.ClientTrackConstruction;
+import com.unrealtrainmod.client.track.ClientQuickTrackConstruction;
 import com.unrealtrainmod.client.track.TrackConstructionRenderer;
 import com.unrealtrainmod.client.track.ClientTurnoutConstruction;
 import com.unrealtrainmod.client.track.TurnoutConstructionRenderer;
@@ -87,6 +88,9 @@ public class UnrealTrainModClient {
 
     @SubscribeEvent
     static void registerPassengerKeys(RegisterKeyMappingsEvent event) { TrainPassengerPoseClient.registerKeys(event); }
+
+    @SubscribeEvent
+    static void registerTrackKeys(RegisterKeyMappingsEvent event) { ClientQuickTrackConstruction.registerKeys(event); }
 
     @SubscribeEvent
     static void registerShaders(RegisterShadersEvent event) {
@@ -193,10 +197,19 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(ClientTrackCache.INSTANCE::onTick);
         NeoForge.EVENT_BUS.addListener(TrackWorldRenderer::render);
         NeoForge.EVENT_BUS.addListener(ClientTrackConstruction.INSTANCE::onSync);
+        NeoForge.EVENT_BUS.addListener(ClientTrackConstruction.INSTANCE::onCancelInput);
         NeoForge.EVENT_BUS.addListener(ClientTrackConstruction.INSTANCE::onTick);
         NeoForge.EVENT_BUS.addListener(ClientTrackConstruction.INSTANCE::onLevelUnload);
         NeoForge.EVENT_BUS.addListener(ClientTrackConstruction.INSTANCE::onClone);
         NeoForge.EVENT_BUS.addListener(ClientTrackConstruction.INSTANCE::onLogout);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onSync);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onUse);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onMouseRelease);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onKeyRelease);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onTick);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onLevelUnload);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onClone);
+        NeoForge.EVENT_BUS.addListener(ClientQuickTrackConstruction.INSTANCE::onLogout);
         NeoForge.EVENT_BUS.addListener(TrackConstructionRenderer::render);
         NeoForge.EVENT_BUS.addListener(com.unrealtrainmod.client.track.TotalStationRenderer::onLevelUnload);
         NeoForge.EVENT_BUS.addListener(com.unrealtrainmod.client.track.TotalStationRenderer::onFramePost);
@@ -226,6 +239,7 @@ public class UnrealTrainModClient {
         ClientRailModelManager.INSTANCE.close();
         ClientButtonTextureManager.INSTANCE.close();
         ClientTrackConstruction.INSTANCE.clear();
+        ClientQuickTrackConstruction.INSTANCE.clear();
         ClientTurnoutConstruction.INSTANCE.clear();
         com.unrealtrainmod.client.ModelPreparation.shutdown();
     }

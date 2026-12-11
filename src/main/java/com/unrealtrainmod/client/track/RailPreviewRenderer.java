@@ -107,7 +107,7 @@ public final class RailPreviewRenderer implements AutoCloseable {
             if (mesh.isEmpty()) return;
             queue.begin();
             queue.addStatic(mesh, new Matrix4f(pose.last().pose()), TrackRenderStats.STRUCTURE_TRACK);
-            queue.resolve(buffers, null);
+            queue.resolve(buffers, null, null);
             try {
                 queue.drawPreview(state, RenderSystem.getProjectionMatrix());
             } finally {

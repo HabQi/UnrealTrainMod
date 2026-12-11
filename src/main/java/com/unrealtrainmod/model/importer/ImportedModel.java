@@ -13,7 +13,7 @@ import java.util.Map;
 
 /** Block-space geometry and resolved material bindings, without client rendering resources. */
 public record ImportedModel(ModelMesh mesh, Map<ModelData.Material, ModelTexture> textures,
-                            List<IrModelComponent> irComponents) {
+                            List<IrModelComponent> irComponents, List<String> materialNames) {
     public ImportedModel {
         textures = Map.copyOf(textures);
         irComponents = List.copyOf(irComponents);

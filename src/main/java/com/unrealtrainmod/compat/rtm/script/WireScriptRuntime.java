@@ -24,7 +24,9 @@ public final class WireScriptRuntime implements AutoCloseable {
     private List<WiringGeometry.Draw> retained;
 
     public WireScriptRuntime(RtmScriptCache cache, WiringModelManager.Model model) throws IOException {
-        this.model = model; endpointOnly = com.unrealtrainmod.wiring.WiringScriptPolicy.of(model.definition().renderer()).endpointOnly(); program = cache.program(model.definition().renderer());
+        this.model = model;
+        endpointOnly = model.definition().scriptPolicy().endpointOnly();
+        program = cache.program(model.definition().renderer());
         instance = new RtmScriptInstance(program); renderer = new WireScriptRenderer(model, instance);
         var ps = new java.util.TreeSet<Integer>(); ps.add(0); ps.add(model.firstTexture().pass());
         model.batches().forEach(b -> ps.add(b.material().pass())); passes = List.copyOf(ps);

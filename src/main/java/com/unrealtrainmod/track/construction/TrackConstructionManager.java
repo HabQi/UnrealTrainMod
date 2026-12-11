@@ -34,6 +34,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.context.UseOnContext;
 import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
@@ -73,13 +74,15 @@ public final class TrackConstructionManager {
     }
 
     private static void rightClickBlock(PlayerInteractEvent.RightClickBlock event) {
-        if (event.getHand() == InteractionHand.MAIN_HAND
-                && (event.getItemStack().is(UnrealTrainMod.TRACK_BUILDER.get())
-                || event.getItemStack().is(UnrealTrainMod.RAIL_PLACER.get())
-                || event.getItemStack().is(UnrealTrainMod.TURNOUT_BUILDER.get())
-                || event.getItemStack().is(UnrealTrainMod.TRACK_WRENCH.get()))) {
+        if (event.getHand() == InteractionHand.MAIN_HAND && isConstructionTool(event.getItemStack())) {
             event.setUseBlock(TriState.FALSE);
         }
+    }
+
+    public static boolean isConstructionTool(ItemStack stack) {
+        return stack.is(UnrealTrainMod.TRACK_BUILDER.get()) || stack.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get())
+                || stack.is(UnrealTrainMod.RAIL_PLACER.get()) || stack.is(UnrealTrainMod.TURNOUT_BUILDER.get())
+                || stack.is(UnrealTrainMod.TRACK_WRENCH.get());
     }
 
     public static void interact(ServerPlayer player, UseOnContext context) {
@@ -95,11 +98,6 @@ public final class TrackConstructionManager {
         if (session != null && !session.matches(player)) {
             clear(player, Feedback.CLEARED);
             session = null;
-        }
-        if (player.isShiftKeyDown()) {
-            TurnoutConstructionManager.cancel(player);
-            clear(player, Feedback.CANCELLED);
-            return;
         }
         if (context == null) {
             publish(player, session, Feedback.SELECT_POINT);
@@ -128,6 +126,7 @@ public final class TrackConstructionManager {
         }
         if (session == null) {
             TurnoutConstructionManager.cancel(player);
+            QuickTrackConstructionManager.cancel(player);
             session = new Session(player, selected);
             session.gauge = selected.nodeId() == null ? DEFAULT_GAUGE : graph.node(selected.nodeId()).gauge();
             initializeHorizontal(graph, session, true);
@@ -206,7 +205,7 @@ public final class TrackConstructionManager {
         return endpoint.nodeId() == null ? null : graph.node(endpoint.nodeId()).verticalCurve();
     }
 
-    private static boolean flatPort(TrackGraph graph, TrackPlacementEndpoint endpoint) {
+    static boolean flatPort(TrackGraph graph, TrackPlacementEndpoint endpoint) {
         return endpoint != null && endpoint.nodeId() != null && !graph.assembliesAtPort(endpoint.nodeId()).isEmpty();
     }
 
@@ -222,7 +221,7 @@ public final class TrackConstructionManager {
         }
     }
 
-    private static TrackVerticalCurveParameters inferVertical(TrackGraph graph, TrackPlacementEndpoint endpoint, double length) {
+    static TrackVerticalCurveParameters inferVertical(TrackGraph graph, TrackPlacementEndpoint endpoint, double length) {
         if (endpoint == null || endpoint.nodeId() == null) return null;
         if (!graph.assembliesAtPort(endpoint.nodeId()).isEmpty()) {
             var outward = outwardHorizontal(graph, endpoint);
@@ -289,16 +288,13 @@ public final class TrackConstructionManager {
 
     public static void edit(ServerPlayer player) {
         if (TurnoutConstructionManager.hasDraft(player)) { TurnoutConstructionManager.edit(player); return; }
+        if (QuickTrackConstructionManager.hasDraft(player)) { QuickTrackConstructionManager.hintEdit(player); return; }
         if (!player.isAlive() || !player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) {
             publish(player, SESSIONS.get(player.getUUID()), Feedback.INVALID_ITEM);
             return;
         }
         if (!player.hasPermissions(2)) {
             clear(player, Feedback.NO_PERMISSION);
-            return;
-        }
-        if (player.isShiftKeyDown()) {
-            clear(player, Feedback.CANCELLED);
             return;
         }
         Session session = SESSIONS.get(player.getUUID());
@@ -339,7 +335,8 @@ public final class TrackConstructionManager {
 
     public static void editOrSwitch(ServerPlayer player, UseOnContext context) {
         Session session = SESSIONS.get(player.getUUID());
-        if (player.isShiftKeyDown() || context == null || TurnoutConstructionManager.hasDraft(player)
+        if (context == null || TurnoutConstructionManager.hasDraft(player)
+                || QuickTrackConstructionManager.hasDraft(player)
                 || (session != null && session.matches(player))) {
             edit(player);
         } else {
@@ -478,10 +475,6 @@ public final class TrackConstructionManager {
         }
         if (!player.hasPermissions(2)) {
             clear(player, Feedback.NO_PERMISSION);
-            return;
-        }
-        if (player.isShiftKeyDown()) {
-            clear(player, Feedback.CANCELLED);
             return;
         }
         Session session = SESSIONS.get(player.getUUID());
@@ -658,6 +651,14 @@ public final class TrackConstructionManager {
                 session != null && session.startFlatPort, session != null && session.endFlatPort,
                 session != null && session.startVerticalInferred, session != null && session.endVerticalInferred,
                 session == null ? Feedback.START : session.validation));
+    }
+
+    public static void cancelCurrentDraft(ServerPlayer player) {
+        if (!player.isAlive() || player.isSpectator() || !player.hasPermissions(2)
+                || !isConstructionTool(player.getMainHandItem())) return;
+        cancel(player);
+        TurnoutConstructionManager.cancel(player);
+        QuickTrackConstructionManager.cancel(player);
     }
 
     public static void cancel(ServerPlayer player) {

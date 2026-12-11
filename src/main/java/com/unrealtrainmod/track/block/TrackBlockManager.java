@@ -12,7 +12,9 @@ import com.unrealtrainmod.track.TrackGraph;
 import com.unrealtrainmod.track.TrackGraphException;
 import com.unrealtrainmod.track.TrackSegment;
 import com.unrealtrainmod.track.TrackSegmentChange;
+import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.persistence.TrackSavedData;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.HashSet;
@@ -54,7 +56,8 @@ public final class TrackBlockManager {
     public static boolean hasLoadedChunk(ServerLevel level, BlockPos pos) {
         int chunkX = SectionPos.blockToSectionCoord(pos.getX());
         int chunkZ = SectionPos.blockToSectionCoord(pos.getZ());
-        return level.getChunkSource().hasChunk(chunkX, chunkZ);
+        var source = level.getChunkSource();
+        return source.hasChunk(chunkX, chunkZ) && source.getChunkNow(chunkX, chunkZ) != null;
     }
 
     private static void levelUnloaded(LevelEvent.Unload event) {
@@ -119,10 +122,72 @@ public final class TrackBlockManager {
         prepareVolumes(segments);
     }
 
+    public record RouteFootprint(List<Map<BlockPos, Integer>> volumes, Map<Integer, TrackGraphException.Reason> failures) {}
+
+    /** Checks ordinary route spans independently so the preview can identify every failed span. */
+    public RouteFootprint checkRoute(List<TrackGeometry> spans) {
+        var checked = new ArrayList<Map<BlockPos, Integer>>(spans.size());
+        var failures = new HashMap<Integer, TrackGraphException.Reason>();
+        var cells = new HashSet<BlockPos>();
+        var trains = new ArrayList<AABB>();
+        for (var entity : level.getAllEntities()) {
+            if (entity instanceof TrainEntity train && !train.isRemoved()
+                    && (train.getRailAnchor() != null || train.hasInvalidAnchor())) {
+                trains.add(TrackReservationManager.area(train));
+            }
+        }
+        for (int i = 0; i < spans.size(); i++) {
+            Map<BlockPos, Integer> volume = Map.of();
+            try {
+                if (spans.get(i) != null) {
+                    volume = TrackBlockVolume.create(spans.get(i));
+                    if (cells.size() <= TrackSavedData.MAX_VOLUME_BLOCKS) cells.addAll(volume.keySet());
+                    if (cells.size() > TrackSavedData.MAX_VOLUME_BLOCKS) {
+                        throw new TrackGraphException(TrackGraphException.Reason.VOLUME_TOO_LARGE);
+                    }
+                    validateVolume(volume);
+                    if (hasRouteVehicle(volume, trains)) {
+                        throw new TrackGraphException(TrackGraphException.Reason.VEHICLE_PRESENT);
+                    }
+                }
+            } catch (TrackGraphException exception) {
+                failures.put(i, exception.reason());
+            }
+            checked.add(volume);
+        }
+        return new RouteFootprint(List.copyOf(checked), Map.copyOf(failures));
+    }
+
+    private static boolean hasRouteVehicle(Map<BlockPos, Integer> volume, List<AABB> trains) {
+        if (trains.isEmpty()) return false;
+        AABB bounds = null;
+        for (var pos : volume.keySet()) {
+            var cell = new AABB(pos).expandTowards(0, 4, 0);
+            bounds = bounds == null ? cell : bounds.minmax(cell);
+        }
+        if (bounds == null) return false;
+        for (var train : trains) {
+            if (!train.intersects(bounds)) continue;
+            for (var pos : volume.keySet()) {
+                if (train.intersects(pos.getX(), pos.getY(), pos.getZ(), pos.getX() + 1, pos.getY() + 5, pos.getZ() + 1)) return true;
+            }
+        }
+        return false;
+    }
+
+    public void commitRoute(TrackGraph.PreparedRoute route, RouteFootprint footprint) {
+        if (!footprint.failures().isEmpty()) throw new IllegalArgumentException("Unchecked route");
+        var batch = new HashMap<UUID, Map<BlockPos, Integer>>();
+        for (int i = 0; i < route.segments().size(); i++) {
+            batch.put(route.segments().get(i).id(), footprint.volumes().get(i));
+        }
+        graph.commitRoute(route, () -> install(batch));
+    }
+
     @SuppressWarnings("null") // Each prepared segment contributes cells to the batch bounds.
     private Map<UUID, Map<BlockPos, Integer>> prepareVolumes(List<TrackSegment> segments) {
         var batch = new HashMap<UUID, Map<BlockPos, Integer>>();
-        for (var segment : segments) batch.put(segment.id(), prepareVolume(segment));
+        for (var segment : segments) batch.put(segment.id(), prepareVolume(segment.geometry()));
         if (segments.size() > 1) {
             AABB bounds = null;
             for (var volume : batch.values()) {
@@ -142,16 +207,26 @@ public final class TrackBlockManager {
         return batch;
     }
 
-    private Map<BlockPos, Integer> prepareVolume(TrackSegment segment) {
-        Map<BlockPos, Integer> volume = TrackBlockVolume.create(segment.geometry());
+    private Map<BlockPos, Integer> prepareVolume(TrackGeometry geometry) {
+        Map<BlockPos, Integer> volume = TrackBlockVolume.create(geometry);
+        validateVolume(volume);
+        return volume;
+    }
+
+    private void validateVolume(Map<BlockPos, Integer> volume) {
         for (BlockPos pos : volume.keySet()) {
             if (level.isOutsideBuildHeight(pos) || !level.getWorldBorder().isWithinBounds(pos)) {
                 throw new TrackGraphException(TrackGraphException.Reason.INVALID_POSITION);
             }
             if (!hasLoadedChunk(level, pos)) throw new TrackGraphException(TrackGraphException.Reason.UNLOADED_VOLUME);
         }
-        // Shared cells remain in each segment's volume so either segment can be removed independently.
-        return volume;
+    }
+
+    private void install(Map<UUID, Map<BlockPos, Integer>> batch) {
+        batch.forEach((segment, volume) -> { volumes.put(segment, volume); index(segment, volume); });
+        var positions = new HashSet<BlockPos>();
+        for (var volume : batch.values()) positions.addAll(volume.keySet());
+        for (BlockPos pos : positions) update(pos, true);
     }
 
     private void changed(TrackSegmentChange change) {
@@ -161,10 +236,7 @@ public final class TrackBlockManager {
             if (!prepared.containsKey(id)) return;
             var batch = new HashMap<>(prepared);
             prepared.clear();
-            batch.forEach((segment, volume) -> { volumes.put(segment, volume); index(segment, volume); });
-            var positions = new HashSet<BlockPos>();
-            for (var volume : batch.values()) positions.addAll(volume.keySet());
-            for (BlockPos pos : positions) update(pos, true);
+            install(batch);
         } else {
             Map<BlockPos, Integer> volume = volumes.remove(id);
             // Segments from saves predating world blocks have no volume.

@@ -87,10 +87,14 @@ abstract class ScriptMatrixContext {
     abstract void discard();
 
     final void restore() {
+        restoreTransform();
+        discard();
+    }
+
+    final void restoreTransform() {
         if (compiling != null) { compiling.delete(); compiling = null; }
         while (depth > 0) { pose.popPose(); depth--; }
         pose.last().pose().set(entryPose);
         pose.last().normal().set(entryNormal);
-        discard();
     }
 }

@@ -37,6 +37,7 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.world.level.ChunkPos;
 import org.joml.Matrix4f;
+import org.joml.Vector3f;
 
 /** Chunk/material pages with source-local visibility and transactional replacement of range views. */
 final class TrackStaticBuffers implements AutoCloseable {
@@ -82,16 +83,23 @@ final class TrackStaticBuffers implements AutoCloseable {
         final Group group;
         final IndexedMesh rail;
         final TrackMeshData nativeData;
+        final int[] nativeTriangles;
         List<Range> ranges = List.of();
         private int normalFace = -1;
+        private final Vector3f normal = new Vector3f();
         private float nx, ny, nz;
-        Part(TrackStaticMesh owner, Group group, IndexedMesh rail, TrackMeshData nativeData) {
+        Part(TrackStaticMesh owner, Group group, IndexedMesh rail, TrackMeshData nativeData, int[] nativeTriangles) {
             this.owner = owner; this.group = group; this.rail = rail; this.nativeData = nativeData;
+            this.nativeTriangles = nativeTriangles;
         }
-        int count() { return rail == null ? nativeData.vertexCount() / 4 * 6 : rail.indices().length; }
+        int count() {
+            if (rail != null) return rail.indices().length;
+            return nativeTriangles == null ? nativeData.vertexCount() / 4 * 6 : nativeTriangles.length;
+        }
         int index(int reference, boolean iris) {
-            return rail == null ? reference / 6 * 4 + (iris ? IRIS_CORNERS : QUAD_INDICES)[reference % 6]
-                    : rail.indices()[reference];
+            if (rail != null) return rail.indices()[reference];
+            if (nativeTriangles != null) return nativeTriangles[reference];
+            return reference / 6 * 4 + (iris ? IRIS_CORNERS : QUAD_INDICES)[reference % 6];
         }
         void collect(int vertex, boolean iris, TrackVector origin, FloatArrayList output, IntArrayList colors, LongArrayList samples) {
             double x, y, z;
@@ -108,17 +116,8 @@ final class TrackStaticBuffers implements AutoCloseable {
                 x = nativeData.x(vertex); y = nativeData.y(vertex); z = nativeData.z(vertex);
                 int face = vertex / 4 * 4;
                 if (face != normalFace) {
-                    double ax = nativeData.x(face + 1) - nativeData.x(face);
-                    double ay = nativeData.y(face + 1) - nativeData.y(face);
-                    double az = nativeData.z(face + 1) - nativeData.z(face);
-                    double bx = nativeData.x(face + 2) - nativeData.x(face);
-                    double by = nativeData.y(face + 2) - nativeData.y(face);
-                    double bz = nativeData.z(face + 2) - nativeData.z(face);
-                    double cx = ay * bz - az * by, cy = az * bx - ax * bz, cz = ax * by - ay * bx;
-                    double length = Math.sqrt(cx * cx + cy * cy + cz * cz);
-                    nx = length == 0 ? 0 : (float)(cx / length);
-                    ny = length == 0 ? 0 : (float)(cy / length);
-                    nz = length == 0 ? 0 : (float)(cz / length);
+                    nativeData.quadNormal(face, normal);
+                    nx = normal.x; ny = normal.y; nz = normal.z;
                     normalFace = face;
                 }
                 int corner = vertex % 4;
@@ -414,10 +413,10 @@ final class TrackStaticBuffers implements AutoCloseable {
 
     boolean needsPageBuild() { return requestedBuilds; }
 
-    void add(TrackStaticMesh owner, TrackMeshData data, int structure) {
+    void add(TrackStaticMesh owner, TrackMeshData data, int[] triangles, int structure) {
         var group = group(owner, structure, iris
                 ? IrisRenderTypes.get(ClientModelManager.WHITE, false, false, true) : TrackRenderTypes.OPAQUE);
-        var part = new Part(owner, group, null, data);
+        var part = new Part(owner, group, null, data, triangles);
         group.parts.add(part); group.changed();
         sources.put(owner, List.of(part));
     }
@@ -429,7 +428,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             var type = iris ? IrisRenderTypes.get(batch.texture(), batch.doubleSided(), false, false)
                     : TrackRenderTypes.textured(batch.texture(), batch.doubleSided());
             var group = group(owner, structure, type);
-            var part = new Part(owner, group, batch.mesh(), null);
+            var part = new Part(owner, group, batch.mesh(), null, null);
             group.parts.add(part); group.changed(); parts.add(part);
         }
         sources.put(owner, parts);
@@ -496,7 +495,8 @@ final class TrackStaticBuffers implements AutoCloseable {
         return false;
     }
 
-    boolean enqueueRanges(TrackStaticMesh mesh, TrackDrawQueue queue, Matrix4f modelView, TrackRenderStats stats) {
+    boolean enqueueRanges(TrackStaticMesh mesh, TrackDrawQueue queue, Matrix4f modelView, TrackRenderStats stats,
+                          TrackLodDiagnostics.Sample lodSample) {
         if (!ready(mesh)) { NativeTurnoutLoading.pending(mesh); return false; }
         NativeTurnoutLoading.ready(mesh);
         var parts = sources.get(mesh);
@@ -506,7 +506,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             // Page vertices are relative to the chunk in X/Z and already world-height in Y.
             var view = source.x() == page.x() && source.z() == page.z() ? modelView
                     : new Matrix4f(modelView).translate((float)(page.x() - source.x()), 0, (float)(page.z() - source.z()));
-            queue.addStaticRange(range, view, stats, NativeTurnoutLoading.owner(mesh));
+            queue.addStaticRange(range, view, stats, NativeTurnoutLoading.owner(mesh), lodSample);
         }
         return true;
     }

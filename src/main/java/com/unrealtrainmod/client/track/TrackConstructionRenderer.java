@@ -18,6 +18,7 @@ import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.geometry.VerticalTrackGeometry;
 import java.util.ArrayList;
+import java.util.function.IntFunction;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.world.phys.Vec3;
@@ -30,10 +31,9 @@ public final class TrackConstructionRenderer {
     public static void render(RenderLevelStageEvent event) {
         if (event.getStage() != RenderLevelStageEvent.Stage.AFTER_SOLID_BLOCKS) return;
         var state = ClientTrackConstruction.INSTANCE;
-        if (!state.isActive()) return;
-        var draft = state.draft();
-        boolean invalid = draft.end() != null && state.previewFeedback() != Feedback.READY;
-        float red = invalid ? 1 : 0.2f, green = invalid ? 0.2f : 1;
+        var quick = ClientQuickTrackConstruction.INSTANCE;
+        boolean showQuick = quick.isActive();
+        if (!showQuick && !state.isActive()) return;
         var previousShader = RenderSystem.getShader();
         float[] previousColor = RenderSystem.getShaderColor().clone();
         var modelView = RenderSystem.getModelViewStack();
@@ -43,6 +43,13 @@ public final class TrackConstructionRenderer {
         try (var bytes = new ByteBufferBuilder(4096)) {
             RenderSystem.setShaderColor(1, 1, 1, 1);
             var buffers = MultiBufferSource.immediate(bytes);
+            if (showQuick) {
+                QuickTrackConstructionRenderer.render(event, buffers, quick.draft(), quick.preview());
+                return;
+            }
+            var draft = state.draft();
+            boolean invalid = draft.end() != null && state.previewFeedback() != Feedback.READY;
+            float red = invalid ? 1 : 0.2f, green = invalid ? 0.2f : 1;
             Vec3 camera = event.getCamera().getPosition();
             var stations = new ArrayList<TotalStationRenderer.Placement>(2);
             stations.add(TotalStationRenderer.placement(draft.start().position(), state.stationDirection(true)));
@@ -56,23 +63,7 @@ public final class TrackConstructionRenderer {
             var geometry = state.geometry();
             if (geometry != null) {
                 int steps = Math.max(1, (int)Math.ceil(geometry.getLength() / 0.5));
-                TrackPose a = geometry.sample(0);
-                double railCenter = (draft.gauge() + RAIL_WIDTH) / 2;
-                TrackVector[][] previous = {section(a, -railCenter), section(a, railCenter)};
-                for (int step = 1; step <= steps; step++) {
-                    TrackPose b = geometry.sample(geometry.getLength() * step / steps);
-                    line(lines, a.position(), b.position(), camera, red, green);
-                    for (int side = 0; side < 2; side++) {
-                        TrackVector[] start = previous[side], end = section(b, side == 0 ? -railCenter : railCenter);
-                        for (int i = 0; i < 4; i++) {
-                            line(lines, start[i], end[i], camera, red, green);
-                            if (step == 1) line(lines, start[i], start[(i + 1) % 4], camera, red, green);
-                            if (step == steps) line(lines, end[i], end[(i + 1) % 4], camera, red, green);
-                        }
-                        previous[side] = end;
-                    }
-                    a = b;
-                }
+                rails(lines, camera, steps, step -> geometry.sample(geometry.getLength() * step / steps), red, green);
             } else if (draft.end() != null) {
                 line(lines, draft.start().position(), draft.end().position(), camera, red, green);
             }
@@ -97,6 +88,26 @@ public final class TrackConstructionRenderer {
             RenderSystem.applyModelViewMatrix();
             RenderSystem.setShader(() -> previousShader);
             RenderSystem.setShaderColor(previousColor[0], previousColor[1], previousColor[2], previousColor[3]);
+        }
+    }
+
+    static void rails(VertexConsumer lines, Vec3 camera, int steps, IntFunction<TrackPose> sample, float red, float green) {
+        TrackPose a = sample.apply(0);
+        double railCenter = (a.gauge() + RAIL_WIDTH) / 2;
+        TrackVector[][] previous = {section(a, -railCenter), section(a, railCenter)};
+        for (int step = 1; step <= steps; step++) {
+            TrackPose b = sample.apply(step);
+            line(lines, a.position(), b.position(), camera, red, green);
+            for (int side = 0; side < 2; side++) {
+                TrackVector[] start = previous[side], end = section(b, side == 0 ? -railCenter : railCenter);
+                for (int i = 0; i < 4; i++) {
+                    line(lines, start[i], end[i], camera, red, green);
+                    if (step == 1) line(lines, start[i], start[(i + 1) % 4], camera, red, green);
+                    if (step == steps) line(lines, end[i], end[(i + 1) % 4], camera, red, green);
+                }
+                previous[side] = end;
+            }
+            a = b;
         }
     }
 
@@ -156,7 +167,7 @@ public final class TrackConstructionRenderer {
                 x + radius, y + radius, z + radius, red, green, blue, 1);
     }
 
-    private static void line(VertexConsumer lines, TrackVector a, TrackVector b, Vec3 camera, float red, float green) {
+    static void line(VertexConsumer lines, TrackVector a, TrackVector b, Vec3 camera, float red, float green) {
         line(lines, a, b, camera, red, green, 0.2f);
     }
 

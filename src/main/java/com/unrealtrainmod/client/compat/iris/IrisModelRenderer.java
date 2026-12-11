@@ -49,12 +49,14 @@ public final class IrisModelRenderer {
         private PoseStack.Pose pose;
         private int light;
         private float emission;
+        private PartSelection.Surface surface;
 
-        void set(RenderBatch batch, PoseStack.Pose pose, int light, float emission) {
+        void set(RenderBatch batch, PoseStack.Pose pose, int light, float emission, PartSelection.Surface surface) {
             this.batch = batch;
             this.pose = pose;
             this.light = light;
             this.emission = emission;
+            this.surface = surface;
         }
         RenderBatch batch() { return batch; }
         PoseStack.Pose pose() { return pose; }
@@ -66,10 +68,12 @@ public final class IrisModelRenderer {
         private PoseStack.Pose pose;
         private Matrix4f view;
         private int light;
+        private PartSelection.Surface surface;
         private IrisGeometryCache.Mesh solidGpu, clippedGpu, lightGpu;
 
         void set(IrisBatch material, PoseStack.Pose pose, Matrix4f view, int light,
-                 IrisGeometryCache.Mesh solidGpu, IrisGeometryCache.Mesh clippedGpu, IrisGeometryCache.Mesh lightGpu) {
+                 IrisGeometryCache.Mesh solidGpu, IrisGeometryCache.Mesh clippedGpu, IrisGeometryCache.Mesh lightGpu,
+                 PartSelection.Surface surface) {
             this.material = material;
             this.pose = pose;
             this.view = view;
@@ -77,6 +81,7 @@ public final class IrisModelRenderer {
             this.solidGpu = solidGpu;
             this.clippedGpu = clippedGpu;
             this.lightGpu = lightGpu;
+            this.surface = surface;
         }
         IrisBatch material() { return material; }
         PoseStack.Pose pose() { return pose; }
@@ -278,25 +283,25 @@ public final class IrisModelRenderer {
         private int lights;
         private final List<IrFlareRenderer.Flare> flares = new ArrayList<>();
 
-        private void addCommand(RenderBatch batch, PoseStack.Pose pose, int light, float emission) {
+        private void addCommand(RenderBatch batch, PoseStack.Pose pose, int light, float emission, PartSelection.Surface surface) {
             if (commandCount == commandPool.size()) {
                 commandPool.add(new Command());
                 IrisRenderStats.commandPoolGrew();
             }
             var command = commandPool.get(commandCount++);
-            command.set(batch, pose, light, emission);
+            command.set(batch, pose, light, emission, surface);
             commands.add(command);
         }
 
         private void addPrepared(IrisBatch material, PoseStack.Pose pose, Matrix4f view, int light,
                                  IrisGeometryCache.Mesh solidGpu, IrisGeometryCache.Mesh clippedGpu,
-                                 IrisGeometryCache.Mesh lightGpu) {
+                                 IrisGeometryCache.Mesh lightGpu, PartSelection.Surface surface) {
             if (preparedCount == preparedPool.size()) {
                 preparedPool.add(new Prepared());
                 IrisRenderStats.preparedPoolGrew();
             }
             var draw = preparedPool.get(preparedCount++);
-            draw.set(material, pose, view, light, solidGpu, clippedGpu, lightGpu);
+            draw.set(material, pose, view, light, solidGpu, clippedGpu, lightGpu, surface);
             prepared.add(draw);
         }
 
@@ -418,7 +423,7 @@ public final class IrisModelRenderer {
                 if (!batch.lightLayer().enabled(lights)) continue;
                 if (local == null) local = pose.copy();
                 addCommand(batch, local, batch.lightLayer().emissive() ? LightTexture.FULL_BRIGHT : lighting.light(light),
-                        batch.lightLayer().emissive() ? 1 : lighting.emission());
+                        batch.lightLayer().emissive() ? 1 : lighting.emission(), selection.surface());
             }
         }
         @Override public void submitFlare(IrLightingDefinition.Flare flare,
@@ -654,7 +659,7 @@ public final class IrisModelRenderer {
         Matrix4f view = null;
         boolean supported = false;
         for (var command : snapshot.commands) {
-            if (shadow && command.batch().category() == RenderCategory.BLEND) continue;
+            if (shadow && (!command.surface.opaque() || command.batch().category() == RenderCategory.BLEND)) continue;
             var material = IrisBatch.get(command.batch(), command.emission >= 1);
             // One submission shares a local pose across its batches; each view prepares it independently.
             if (local != command.pose()) {
@@ -664,14 +669,17 @@ public final class IrisModelRenderer {
                 supported = IrisGeometryCache.supportsPose(posed.pose());
                 view = slot.view;
             }
-            var solidGpu = material.solidCount == 0 || !supported ? null : requestSolid(material, exact);
+            boolean opaque = command.surface.opaque();
+            boolean cachedTranslucent = command.surface.translucent() && staticTransparency;
+            var solidGpu = material.solidCount != 0 && supported && (opaque || cachedTranslucent)
+                    ? requestSolid(material, exact) : null;
             if (solidGpu != null && !solidGpu.ready()) solidGpu = null;
             var lightGpu = material.batch.isLightLayer() && supported ? IrisGeometryCache.requestVehicleLight(
                     material.batch.mesh(), material.batch.firstIndex(), material.batch.indexCount()) : null;
-            var clippedGpu = staticTransparency && supported && !material.batch.isLightLayer() && material.clippedCount != 0
+            var clippedGpu = cachedTranslucent && supported && !material.batch.isLightLayer() && material.clippedCount != 0
                     ? IrisGeometryCache.requestVehicle(material.clippedMesh, material.firstClipped, material.clippedCount, false) : null;
-            if (material.solidCount != 0) material.solidType();
-            snapshot.addPrepared(material, posed, view, command.light(), solidGpu, clippedGpu, lightGpu);
+            if (opaque && material.solidCount != 0) material.solidType();
+            snapshot.addPrepared(material, posed, view, command.light(), solidGpu, clippedGpu, lightGpu, command.surface);
         }
         if (!shadow) for (var flare : snapshot.flares) {
             var localPose = new PoseStack();
@@ -689,7 +697,7 @@ public final class IrisModelRenderer {
         var opaque = snapshot.opaque;
         int groups = 0;
         try {
-            for (var draw : snapshot.prepared) if (draw.solidGpu() != null) {
+            for (var draw : snapshot.prepared) if (draw.surface.opaque() && draw.solidGpu() != null) {
                 var type = draw.material().solidType(temporal);
                 var group = opaque.get(type);
                 if (group == null) {
@@ -749,7 +757,7 @@ public final class IrisModelRenderer {
         var writer = new IrisVertices();
         for (var draw : snapshot.prepared) {
             var material = draw.material();
-            if (material.solidCount == 0 || draw.solidGpu() != null) continue;
+            if (!draw.surface.opaque() || material.solidCount == 0 || draw.solidGpu() != null) continue;
             var target = buffers.getBuffer(material.solidType(temporal));
             for (int i = material.firstSolid; i < material.firstSolid + material.solidCount; i++) {
                 writer.vertex(target, material.solidMesh, material.solidMesh.indices()[i], draw.pose(), draw.light(), material.forceOpaque);
@@ -769,7 +777,7 @@ public final class IrisModelRenderer {
         for (int d = 0; d < snapshot.prepared.size(); d++) {
             var draw = snapshot.prepared.get(d);
             var batch = draw.material().batch;
-            if (batch.category() == RenderCategory.CUTOUT || batch.isLightLayer()) continue;
+            if (!draw.surface.translucent() || batch.category() == RenderCategory.CUTOUT || batch.isLightLayer()) continue;
             float[] centers = batch.centers();
             var m = draw.view();
             for (int i = 0; i < centers.length; i += 3) sorted.add(d, i / 3,
@@ -799,7 +807,7 @@ public final class IrisModelRenderer {
         var writer = new IrisVertices();
         for (var draw : snapshot.prepared) {
             var material = draw.material();
-            if (material.batch.category() == RenderCategory.CUTOUT || material.batch.isLightLayer()) continue;
+            if (!draw.surface.translucent() || material.batch.category() == RenderCategory.CUTOUT || material.batch.isLightLayer()) continue;
             if (material.solidCount != 0) {
                 var type = material.translucentType(true, temporal);
                 if (draw.solidGpu() != null) {

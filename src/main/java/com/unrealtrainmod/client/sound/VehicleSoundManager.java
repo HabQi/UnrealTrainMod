@@ -10,7 +10,6 @@ import com.unrealtrainmod.compat.ir.IrVehicleSounds;
 import com.unrealtrainmod.compat.ir.IrControlSoundState;
 import com.unrealtrainmod.compat.ir.IrAnimationDefinition;
 import com.unrealtrainmod.compat.rtm.script.RtmScriptCache;
-import com.unrealtrainmod.compat.rtm.script.RtmSoundScriptRuntime;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.vehicle.VehicleDefinition;
@@ -34,7 +33,7 @@ public final class VehicleSoundManager implements ResourceManagerReloadListener 
     public static final VehicleSoundManager INSTANCE = new VehicleSoundManager();
     private final Map<Integer, Controller> vehicles = new HashMap<>();
     private final Map<Integer, RtmVehicleSoundPlayer> rtmVehicles = new HashMap<>();
-    private final RtmScriptCache rtmScripts = RtmSoundScriptRuntime.cache();
+    private final RtmScriptCache rtmScripts = new RtmScriptCache();
     private Level level;
     private long generation = PackageSoundLibrary.generation();
 

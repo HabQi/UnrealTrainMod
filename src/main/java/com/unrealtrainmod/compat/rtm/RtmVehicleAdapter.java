@@ -49,11 +49,14 @@ final class RtmVehicleAdapter {
     private final Map<PackageAsset, ModelBounds> boundsCache = new HashMap<>();
     private final LoadReport report;
     private final ModelCache cache;
+    private final RtmSoundResources sounds;
 
-    RtmVehicleAdapter(Map<ResourceLocation, VehicleDefinition> definitions, LoadReport report, ModelCache cache) {
+    RtmVehicleAdapter(Map<ResourceLocation, VehicleDefinition> definitions, LoadReport report, ModelCache cache,
+                      RtmSoundResources sounds) {
         this.definitions = definitions;
         this.report = report;
         this.cache = cache;
+        this.sounds = sounds;
     }
 
     void read(PackageArchive archive, String entry, String prefix) {
@@ -129,7 +132,7 @@ final class RtmVehicleAdapter {
                     GsonHelper.getAsString(json, "trainType", ""), parts, bounds,
                     readMotionSpec(json, bounds, bogiePositions, front, rear), VehiclePerformanceSpec.DEFAULT,
                     readInteriorSpec(json, bounds, name), com.unrealtrainmod.compat.ir.IrVehicleDefinition.NONE,
-                    RtmRollsign.read(json, archive, prefix, config), RtmVehicleSounds.read(json, archive, prefix, config));
+                    RtmRollsign.read(json, archive, prefix, config), RtmVehicleSounds.read(json, archive, prefix, config, sounds));
             definitions.put(id, definition);
             report.registered(LoadReport.Kind.RTM_VEHICLE);
         } catch (IOException | RuntimeException exception) {
@@ -376,6 +379,7 @@ final class RtmVehicleAdapter {
             if (path.isBlank()) throw new IOException("rendererPath must not be blank");
             renderer = archive.resolve(prefix, "minecraft:" + path);
         }
+        var scriptOptions = RtmScriptProfiles.vehicle(prefix, asset, renderer, json);
         var textures = new HashMap<String, ModelTexture>();
         for (var element : GsonHelper.getAsJsonArray(json, "textures")) {
             var texture = element.getAsJsonArray();
@@ -408,7 +412,7 @@ final class RtmVehicleAdapter {
             textures.put(material, new ModelTexture(image, flags.contains("AlphaBlend"), lights));
         }
         return new ModelSource(asset, textures, readMaterialRenderModes(json, model), smoothing, cullFaces,
-                ModelSource.Format.MQO, ModelSource.MQO_SCALE, renderer);
+                ModelSource.Format.MQO, ModelSource.MQO_SCALE, renderer, scriptOptions);
     }
 
     private static PackageAsset resolveTexture(PackageArchive archive, String prefix, String path,

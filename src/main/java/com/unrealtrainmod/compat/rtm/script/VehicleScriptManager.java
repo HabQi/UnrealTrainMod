@@ -121,8 +121,8 @@ public final class VehicleScriptManager {
     private static Handle create(LoadedModel.Instance instance, PackageAsset script, String label) {
         var definition = instance.definition();
         try {
-            return new Handle(VehicleScriptRuntime.create(PROGRAMS, script, definition.source().model(),
-                    instance.model(), definition.role(), label));
+            return new Handle(VehicleScriptRuntime.create(PROGRAMS, script, definition.source(),
+                    instance.model(), definition.role(), instance.modelName(), label));
         } catch (IOException | RuntimeException | LinkageError exception) {
             LOGGER.warn("Cannot initialise vehicle script {}!{} for {}: {}", script.archive(), script.entry(), label,
                     exception.getMessage());

@@ -8,6 +8,7 @@ import com.unrealtrainmod.track.TrackSegment;
 import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackVerticalCurveParameters;
 import com.unrealtrainmod.track.TrackSegmentData;
+import com.unrealtrainmod.track.TrackGeometryDefinition;
 import com.unrealtrainmod.track.geometry.TrackPoint;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.List;
@@ -47,15 +48,9 @@ final class TrackPayloadCodec {
         writeVector(buffer, data.start());
         writeVector(buffer, data.end());
         buffer.writeDouble(data.gauge());
-        for (TrackPoint control : data.controls()) {
-            buffer.writeDouble(control.x());
-            buffer.writeDouble(control.z());
-        }
+        writeControls(buffer, data.controls());
         buffer.writeBoolean(!data.verticalControls().isEmpty());
-        for (TrackPoint control : data.verticalControls()) {
-            buffer.writeDouble(control.x());
-            buffer.writeDouble(control.z());
-        }
+        writeControls(buffer, data.verticalControls());
         buffer.writeBoolean(data.modelId() != null);
         if (data.modelId() != null) buffer.writeResourceLocation(net.minecraft.resources.ResourceLocation.parse(data.modelId()));
     }
@@ -65,14 +60,34 @@ final class TrackPayloadCodec {
         var type = buffer.readEnum(TrackSegment.Type.class);
         TrackVector start = readVector(buffer), end = readVector(buffer);
         double gauge = buffer.readDouble();
-        List<TrackPoint> controls = type == TrackSegment.Type.BEZIER
-                ? List.of(new TrackPoint(buffer.readDouble(), buffer.readDouble()),
-                        new TrackPoint(buffer.readDouble(), buffer.readDouble())) : List.of();
-        List<TrackPoint> verticalControls = buffer.readBoolean()
-                ? List.of(new TrackPoint(buffer.readDouble(), buffer.readDouble()),
-                        new TrackPoint(buffer.readDouble(), buffer.readDouble())) : List.of();
+        List<TrackPoint> controls = readControls(buffer, type == TrackSegment.Type.BEZIER);
+        List<TrackPoint> verticalControls = readControls(buffer, buffer.readBoolean());
         String modelId = buffer.readBoolean() ? buffer.readResourceLocation().toString() : null;
         return new TrackSegmentData(id, type, start, end, gauge, controls, verticalControls, modelId);
+    }
+
+    static void writeGeometry(RegistryFriendlyByteBuf buffer, TrackGeometryDefinition definition) {
+        buffer.writeBoolean(!definition.controls().isEmpty());
+        writeControls(buffer, definition.controls());
+        buffer.writeBoolean(!definition.verticalControls().isEmpty());
+        writeControls(buffer, definition.verticalControls());
+    }
+
+    static TrackGeometryDefinition readGeometry(RegistryFriendlyByteBuf buffer) {
+        var controls = readControls(buffer, buffer.readBoolean());
+        return new TrackGeometryDefinition(controls, readControls(buffer, buffer.readBoolean()));
+    }
+
+    private static void writeControls(RegistryFriendlyByteBuf buffer, List<TrackPoint> points) {
+        for (var point : points) {
+            buffer.writeDouble(point.x());
+            buffer.writeDouble(point.z());
+        }
+    }
+
+    private static List<TrackPoint> readControls(RegistryFriendlyByteBuf buffer, boolean present) {
+        return present ? List.of(new TrackPoint(buffer.readDouble(), buffer.readDouble()),
+                new TrackPoint(buffer.readDouble(), buffer.readDouble())) : List.of();
     }
 
     private static void writeVector(RegistryFriendlyByteBuf buffer, TrackVector vector) {

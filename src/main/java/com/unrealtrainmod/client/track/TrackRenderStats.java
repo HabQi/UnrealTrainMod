@@ -84,6 +84,8 @@ final class TrackRenderStats {
     private final long[] turnoutFixedDraws = new long[2], turnoutFixedTris = new long[2];
     private final long[] turnoutMovingDraws = new long[2], turnoutMovingParts = new long[2], turnoutMovingTris = new long[2];
     private long turnoutLodPending, turnoutLodUpload;
+    private final long[] customFixedDraws = new long[2], customFixedTris = new long[2];
+    private long customLodPending, customLodUpload;
 
     private int chunks, candidates, visible, empty, pending;
     private final int[] draws = new int[SLOTS];
@@ -160,6 +162,8 @@ final class TrackRenderStats {
         Arrays.fill(turnoutFixedDraws, 0); Arrays.fill(turnoutFixedTris, 0);
         Arrays.fill(turnoutMovingDraws, 0); Arrays.fill(turnoutMovingParts, 0); Arrays.fill(turnoutMovingTris, 0);
         turnoutLodPending = turnoutLodUpload = 0;
+        Arrays.fill(customFixedDraws, 0); Arrays.fill(customFixedTris, 0);
+        customLodPending = customLodUpload = 0;
         nativeLayouts = nativeSamples = nativeParts = 0;
         endpointBuilds = endpointHits = windowEndpointBytes = 0;
         nativeFallbacks.clear();
@@ -271,10 +275,11 @@ final class TrackRenderStats {
 
     void pageDomainUpload(TrackStaticMesh.PageDomain domain, int bytes) {
         switch (domain) {
-            case FIXED, FIXED_TURNOUT -> { fixedPageBuilds++; fixedPageUploadBytes += bytes; }
+            case FIXED, FIXED_TURNOUT, CUSTOM_TURNOUT -> { fixedPageBuilds++; fixedPageUploadBytes += bytes; }
             case ENDPOINT -> { endpointPageBuilds++; endpointPageUploadBytes += bytes; }
             case REDUCED_TRACK -> { lodPageBuilds++; lodPageUploadBytes += bytes; }
             case REDUCED_TURNOUT, REDUCED_ENDPOINT -> turnoutLodUpload += bytes;
+            case REDUCED_CUSTOM_TURNOUT -> customLodUpload += bytes;
         }
     }
 
@@ -287,8 +292,15 @@ final class TrackRenderStats {
     }
 
     void nativeLodPending() { turnoutLodPending++; }
+    void customLodPending() { customLodPending++; }
 
-    void nativeLodStatic(TrackStaticMesh.PageDomain domain, int triangles) {
+    void assemblyLodStatic(TrackStaticMesh.PageDomain domain, int triangles) {
+        if (domain == TrackStaticMesh.PageDomain.CUSTOM_TURNOUT || domain == TrackStaticMesh.PageDomain.REDUCED_CUSTOM_TURNOUT) {
+            int tier = domain == TrackStaticMesh.PageDomain.CUSTOM_TURNOUT ? 0 : 1;
+            customFixedDraws[tier]++;
+            customFixedTris[tier] += triangles;
+            return;
+        }
         int tier = switch (domain) {
             case FIXED_TURNOUT, ENDPOINT -> 0;
             case REDUCED_TURNOUT, REDUCED_ENDPOINT -> 1;
@@ -508,6 +520,11 @@ final class TrackRenderStats {
                     avg(turnoutMovingDraws[0],frames), avg(turnoutMovingDraws[1],frames),
                     avg(turnoutMovingParts[0],frames), avg(turnoutMovingParts[1],frames),
                     avg(turnoutMovingTris[0],frames), avg(turnoutMovingTris[1],frames), avg(turnoutLodPending,frames), turnoutLodUpload);
+        }
+        if (customFixedDraws[0] + customFixedDraws[1] + customLodPending > 0) {
+            LOGGER.info("Custom turnout LOD [{}] perFrame fixedDraws={}/{} fixedTris={}/{} pending={} | lodUploadBytes={}",
+                    scene, avg(customFixedDraws[0], frames), avg(customFixedDraws[1], frames),
+                    avg(customFixedTris[0], frames), avg(customFixedTris[1], frames), avg(customLodPending, frames), customLodUpload);
         }
         if (nativeLayouts > 0 || endpointBuilds > 0 || endpointHits > 0 || !nativeFallbacks.isEmpty()) {
             LOGGER.info("Native r11 [{}] layoutBuilds={} centerlineSamples={} placedParts={} endpointBuilds={} endpointHits={} endpointCpuBytes={} fallbackEvents={}",
