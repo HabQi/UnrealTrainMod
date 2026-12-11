@@ -6,12 +6,11 @@ package com.unrealtrainmod.client.gui.widget;
 
 import java.math.BigDecimal;
 import java.util.function.DoubleConsumer;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 /** Preserves supplied angles until the user drags or steps to an aligned degree. */
-public final class AngleSlider extends AbstractSliderButton {
+public final class AngleSlider extends TrainSlider {
     private final DoubleConsumer onChange;
     private double number;
 

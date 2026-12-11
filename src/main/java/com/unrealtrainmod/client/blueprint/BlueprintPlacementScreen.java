@@ -4,6 +4,9 @@ package com.unrealtrainmod.client.blueprint;
 import com.unrealtrainmod.blueprint.BlueprintDefinition;
 import com.unrealtrainmod.blueprint.BlueprintPayloads;
 import com.unrealtrainmod.blueprint.BlueprintPayloads.Action;
+import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.gui.widget.TrainButton;
+import com.unrealtrainmod.client.gui.widget.TrainEditBox;
 import com.unrealtrainmod.item.BlueprintItem;
 import com.unrealtrainmod.item.BlueprintPlacerItem;
 import java.util.Locale;
@@ -41,7 +44,7 @@ final class BlueprintPlacementScreen extends Screen {
         String previousSpacing = spacing == null ? null : spacing.getValue();
         left = (width - PANEL_WIDTH) / 2;
         top = Math.max(0, (height - PANEL_HEIGHT) / 2);
-        spacing = new EditBox(font, left + 122, top + 35, 65, 18, label("spacing"));
+        spacing = new TrainEditBox(font, left + 122, top + 35, 65, 18, label("spacing"));
         spacing.setMaxLength(12);
         spacing.setTooltip(Tooltip.create(BlueprintClient.feedback("spacing")));
         addRenderableWidget(spacing);
@@ -65,7 +68,8 @@ final class BlueprintPlacementScreen extends Screen {
     }
 
     private Button button(int x, int y, int width, String key, Runnable action) {
-        return addRenderableWidget(Button.builder(label(key), b -> action.run()).bounds(left + x, top + y, width, 20).build());
+        return addRenderableWidget(Button.builder(label(key), b -> action.run())
+                .bounds(left + x, top + y, width, 20).build(TrainButton::new));
     }
 
     private static Component label(String key) { return Component.translatable("blueprint.placer." + key); }
@@ -193,7 +197,9 @@ final class BlueprintPlacementScreen extends Screen {
 
     @Override
     public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left, top, left + PANEL_WIDTH, top + PANEL_HEIGHT, 0xF018202A);
+        GuiTheme.window(graphics, left, top, PANEL_WIDTH, PANEL_HEIGHT, 31, 0xF0);
+        GuiTheme.fill(graphics, left + 1, top + 190, left + PANEL_WIDTH - 1, top + 191, GuiTheme.withOpacity(GuiTheme.WELL, 0xF0));
+        graphics.flush();
         graphics.drawString(font, title, left + 10, top + 7, 0xFFFFFF);
         drawClipped(graphics, BlueprintPlacerItem.blueprintName(blueprint), top + 20, 0x9DD1F4);
         graphics.drawString(font, label("spacing"), left + 10, top + 40, 0xE1E8EF);

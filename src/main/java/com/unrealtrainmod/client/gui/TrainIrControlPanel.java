@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.gui;
 
 import com.unrealtrainmod.client.TrainDrivingClient;
+import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.compat.ir.IrControlDefinition;
 import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
@@ -21,8 +22,8 @@ import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.locale.Language;
 import net.minecraft.network.chat.Component;
 
-import static com.unrealtrainmod.client.gui.DrivingGuiGeometry.fill;
 import static com.unrealtrainmod.client.gui.TrainDrivingOverlay.*;
+import static com.unrealtrainmod.client.gui.theme.GuiTheme.fill;
 
 /** Registry-backed floating controls. Only visible rows read live entity values. */
 public final class TrainIrControlPanel {
@@ -157,12 +158,19 @@ public final class TrainIrControlPanel {
         if (!expanded) return;
         var font = Minecraft.getInstance().font;
         var box = bounds();
-        panel(graphics, box, BACKGROUND);
+        raised(graphics, box, GuiTheme.GRAPHITE, false);
         label(graphics, font, text("title"), box.x() + 5, box.y() + 4, box.width() - 10, TEXT);
-        searchField().render(graphics, (int)mouseX, (int)mouseY, 0);
+        var field = searchField();
+        GuiTheme.recessedPanel(graphics, field.getX() - 1, field.getY() - 1,
+                field.getWidth() + 2, field.getHeight() + 2, GuiTheme.WELL, false);
+        graphics.flush();
+        field.render(graphics, (int)mouseX, (int)mouseY, 0);
         var list = list();
         int count = visibleRows();
         offset = Math.clamp(offset, 0, Math.max(0, rows.size() - count));
+        GuiTheme.recessedPanel(graphics, list.x() - 1, list.y() - 1,
+                list.width() + 2, list.height() + 2, GuiTheme.WELL, false);
+        graphics.flush();
         graphics.enableScissor(list.x(), list.y(), list.x() + list.width(), list.y() + list.height());
         IrControlDefinition hovered = null;
         for (int i = 0; i < count && offset + i < rows.size(); i++) {
@@ -171,7 +179,7 @@ public final class TrainIrControlPanel {
             var action = action(row);
             float value = value(control.group());
             fill(graphics, row.x(), row.y(), row.x() + row.width(), row.y() + row.height(),
-                    row.contains(mouseX, mouseY) ? 0xFF172733 : PANEL);
+                    row.contains(mouseX, mouseY) ? GuiTheme.GRAPHITE : GuiTheme.RECESS);
             int labelWidth = row.width() - 32;
             label(graphics, font, Component.literal(control.label()), row.x() + 3, row.y() + 2, labelWidth, TEXT);
             var reading = Component.literal(String.format(Locale.ROOT, "%.2f", value));
@@ -182,10 +190,11 @@ public final class TrainIrControlPanel {
                 case PRESS -> button(graphics, font, action, text(definition.sounds().heldButton(control.group()) ? "hold" : "pulse"),
                         true, CYAN, mouseX, mouseY);
                 case CONTINUOUS -> {
-                    panel(graphics, action, 0xFF1A2834);
+                    boolean grabbed = control.group().equals(dragging);
+                    recessed(graphics, action, GuiTheme.WELL, grabbed);
                     int x = action.x() + Math.round(value * (action.width() - 6));
                     fill(graphics, action.x() + 3, action.y() + 4, action.x() + action.width() - 3, action.y() + 6, EDGE);
-                    fill(graphics, x + 1, action.y() + 1, x + 5, action.y() + action.height() - 1, CYAN);
+                    GuiTheme.raisedPanel(graphics, x + 1, action.y() + 1, 4, action.height() - 2, CYAN, grabbed);
                 }
             }
             if (row.contains(mouseX, mouseY)) hovered = control;

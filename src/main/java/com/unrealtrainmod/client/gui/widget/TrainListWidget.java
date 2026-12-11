@@ -5,7 +5,6 @@
 package com.unrealtrainmod.client.gui.widget;
 
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.gui.ListEntryImage;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import java.nio.file.Path;
@@ -25,14 +24,11 @@ import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.navigation.FocusNavigationEvent;
 import net.minecraft.client.gui.navigation.ScreenDirection;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 
 /** Package-grouped model entries, with a retained selection independent of filtering. */
 public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidget.Row<T>> {
     /** Extra list width reserved for the scrollbar, outside the existing row width. */
     public static final int SCROLLBAR_GUTTER = 8;
-    private static final ResourceLocation VEHICLE_BUTTON_BACKGROUND = ResourceLocation.fromNamespaceAndPath(
-            UnrealTrainMod.MODID, "textures/gui/button_none.png");
 
     private final List<T> items;
     private final Function<T, String> group;
@@ -193,7 +189,14 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
 
     @Override
     protected void renderListBackground(GuiGraphics graphics) {
-        GuiTheme.panel(graphics, getX(), getY(), width, height, GuiTheme.PANEL);
+        GuiTheme.recessedPanel(graphics, getX(), getY(), width, height, GuiTheme.WELL, false);
+        graphics.flush();
+    }
+
+    @Override
+    protected void renderSelection(GuiGraphics graphics, int top, int width, int height, int outerColor, int innerColor) {
+        graphics.renderOutline(getRowLeft() - 1, top - 1, width - 2, height + 2,
+                isFocused() ? outerColor : GuiTheme.ACCENT);
     }
 
     @Override protected void renderListSeparators(GuiGraphics graphics) {}
@@ -238,7 +241,7 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
                            int mouseX, int mouseY, boolean hovered, float partialTick) {
             var font = owner.minecraft.font;
             if (heading != null) {
-                graphics.fill(left, top + 2, left + width, top + height - 2, GuiTheme.BACKGROUND);
+                graphics.fill(left, top + 2, left + width, top + height - 2, GuiTheme.GRAPHITE);
                 graphics.drawString(font, font.plainSubstrByWidth(heading.getString(), width - 8),
                         left + 3, top + (height - font.lineHeight) / 2, GuiTheme.ACCENT, false);
                 graphics.hLine(left, left + width - 1, top + height - 2, GuiTheme.BORDER);
@@ -247,7 +250,7 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
             var texture = owner.image.apply(item);
             // Native RTM artwork is fitted without cropping; screenshots retain their fixed pixel scale.
             if (owner.vehicleEntries && (texture == null || texture.pixelScale() > 0)) {
-                renderVehicleButton(graphics, texture, left, top, width - 4, height);
+                renderVehicleButton(graphics, texture, left, top, width - 4, height, owner.active && hovered);
                 return;
             }
             if (texture != null) {
@@ -275,15 +278,17 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         }
 
         private void renderVehicleButton(GuiGraphics graphics, ListEntryImage texture,
-                                         int left, int top, int width, int height) {
-            // The 512x512 template contains a 320x64 button with its divider at x=90.
+                                         int left, int top, int width, int height, boolean hovered) {
+            // Keep the original label and screenshot proportions.
             int divider = width * 90 / 320;
+            GuiTheme.raisedPanel(graphics, left, top, width, height, 0xFFB8BFC3, hovered);
+            GuiTheme.recessedPanel(graphics, left + divider, top + 1, width - divider - 1, height - 2,
+                    0xFF8F989E, hovered);
+            graphics.flush();
             graphics.enableScissor(left, top, left + width, top + height);
             RenderSystem.enableBlend();
             RenderSystem.defaultBlendFunc();
             try {
-                graphics.blit(VEHICLE_BUTTON_BACKGROUND, left, top, width, height,
-                        0, 0, 320, 64, 512, 512);
                 if (texture != null) {
                     int imageLeft = left + divider + 4;
                     int w = (int)Math.floor(texture.width() * texture.pixelScale());

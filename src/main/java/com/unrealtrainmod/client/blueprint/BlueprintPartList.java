@@ -2,6 +2,7 @@
 package com.unrealtrainmod.client.blueprint;
 
 import com.unrealtrainmod.blueprint.BlueprintDefinition;
+import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.wiring.WiringCatalog;
 import java.util.UUID;
 import java.util.function.Consumer;
@@ -35,8 +36,18 @@ final class BlueprintPartList extends ObjectSelectionList<BlueprintPartList.Row>
     }
     @Override public int getRowWidth() { return width - 12; }
     @Override protected int getScrollbarPosition() { return getRight() - 7; }
-    @Override protected void renderListBackground(GuiGraphics g) { g.fill(getX(), getY(), getRight(), getBottom(), 0xFF202D3A); }
+    @Override protected void renderListBackground(GuiGraphics g) {
+        GuiTheme.recessedPanel(g, getX(), getY(), width, height, GuiTheme.WELL, false);
+        g.flush();
+    }
     @Override protected void renderListSeparators(GuiGraphics g) { }
+
+    @Override
+    protected void renderSelection(GuiGraphics g, int top, int width, int height, int outerColor, int innerColor) {
+        g.renderOutline(getRowLeft() - 1, top - 1, width, height + 2,
+                isFocused() ? outerColor : GuiTheme.ACCENT);
+    }
+
     final class Row extends ObjectSelectionList.Entry<Row> {
         private final UUID id;
         private final String label;

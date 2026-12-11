@@ -2,6 +2,9 @@
 package com.unrealtrainmod.client.wiring;
 
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.gui.widget.TrainButton;
+import com.unrealtrainmod.client.gui.widget.TrainEditBox;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WiringPayloads;
 import java.util.UUID;
@@ -37,19 +40,21 @@ public final class ConnectorEditScreen extends Screen implements WiringClient.Re
         left = Math.max(4, width - 254); top = Math.max(4, (height - 228) / 2);
         for (int i = 0; i < 6; i++) {
             final int index = i; int y = top + 30 + i * 24;
-            fields[i] = new EditBox(font, left + 76, y, 112, 18, Component.literal((i < 3 ? "Offset " : "Angle ") + "XYZ".charAt(i % 3)));
+            fields[i] = new TrainEditBox(font, left + 76, y, 112, 18, Component.literal((i < 3 ? "Offset " : "Angle ") + "XYZ".charAt(i % 3)));
             fields[i].setMaxLength(32); fields[i].setValue(values[i]);
             fields[i].setResponder(value -> { values[index] = value; updatePreview(); }); addRenderableWidget(fields[i]);
-            addRenderableWidget(Button.builder(Component.literal("−"), b -> step(index, -1)).bounds(left + 192, y, 22, 18).build());
-            addRenderableWidget(Button.builder(Component.literal("+"), b -> step(index, 1)).bounds(left + 218, y, 22, 18).build());
+            addRenderableWidget(Button.builder(Component.literal("−"), b -> step(index, -1))
+                    .bounds(left + 192, y, 22, 18).build(TrainButton::new));
+            addRenderableWidget(Button.builder(Component.literal("+"), b -> step(index, 1))
+                    .bounds(left + 218, y, 22, 18).build(TrainButton::new));
         }
         apply = addRenderableWidget(Button.builder(Component.translatable("wiring.unrealtrainmod.apply"), b -> submit())
-                .bounds(left + 8, top + 184, 74, 20).build());
+                .bounds(left + 8, top + 184, 74, 20).build(TrainButton::new));
         addRenderableWidget(Button.builder(Component.translatable("wiring.unrealtrainmod.reset"), b -> {
             if (pending != null) return; resetValues(); for (int i = 0; i < 6; i++) fields[i].setValue(values[i]); updatePreview();
-        }).bounds(left + 86, top + 184, 74, 20).build());
+        }).bounds(left + 86, top + 184, 74, 20).build(TrainButton::new));
         addRenderableWidget(Button.builder(Component.translatable("wiring.unrealtrainmod.cancel"), b -> onClose())
-                .bounds(left + 164, top + 184, 74, 20).build());
+                .bounds(left + 164, top + 184, 74, 20).build(TrainButton::new));
         updatePreview();
     }
     private ConnectorData draft() {
@@ -97,7 +102,9 @@ public final class ConnectorEditScreen extends Screen implements WiringClient.Re
         }
     }
     @Override public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(left, top, left + 246, top + 226, 0xE616202C);
+        GuiTheme.window(graphics, left, top, 246, 226, 26, 0xE6);
+        GuiTheme.fill(graphics, left + 1, top + 179, left + 245, top + 180, GuiTheme.withOpacity(GuiTheme.WELL, 0xE6));
+        graphics.flush();
         graphics.drawString(font, title, left + 8, top + 10, 0xFFFFFFFF, false);
         for (int i = 0; i < 6; i++) graphics.drawString(font,
                 Component.translatable(i < 3 ? "wiring.unrealtrainmod.offset_axis" : "wiring.unrealtrainmod.angle_axis", "XYZ".charAt(i % 3)),

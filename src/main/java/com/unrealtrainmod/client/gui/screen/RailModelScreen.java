@@ -10,6 +10,7 @@ import com.unrealtrainmod.client.ClientThumbnailManager;
 import com.unrealtrainmod.client.gui.base.BaseTrainScreen;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.client.gui.widget.RailPreviewWidget;
+import com.unrealtrainmod.client.gui.widget.TrainEditBox;
 import com.unrealtrainmod.client.gui.widget.TrainIconButton;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
@@ -93,7 +94,7 @@ public final class RailModelScreen extends BaseTrainScreen {
                     Component.translatable("gui.unrealtrainmod.rail_models.empty"), false);
             list.select(selected);
             list.filter("");
-            search = new EditBox(font, 0, 0, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));
+            search = new TrainEditBox(font, 0, 0, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));
             search.setHint(Component.translatable("gui.unrealtrainmod.models.search"));
             search.setMaxLength(256);
             search.setResponder(query -> { list.filter(query); updateWidgets(); });
@@ -182,7 +183,13 @@ public final class RailModelScreen extends BaseTrainScreen {
     @Override
     public void onClose() {
         if (parent == null) super.onClose();
-        else minecraft.setScreen(parent);
+        else Minecraft.getInstance().setScreen(parent);
+    }
+
+    @Override
+    protected void renderFrame(GuiGraphics graphics) {
+        super.renderFrame(graphics);
+        renderFooterSeparator(graphics, top + panelHeight - 51);
     }
 
     @Override

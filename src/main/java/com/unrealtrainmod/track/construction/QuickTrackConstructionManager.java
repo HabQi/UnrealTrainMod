@@ -19,7 +19,6 @@ import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackGeometryDefinition;
 import com.unrealtrainmod.track.TrackGraph;
-import com.unrealtrainmod.track.TrackGraphException;
 import com.unrealtrainmod.track.TrackPlacementEndpoint;
 import com.unrealtrainmod.track.TrackPlacementGeometry;
 import com.unrealtrainmod.track.block.TrackBlockManager;

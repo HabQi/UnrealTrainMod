@@ -5,6 +5,7 @@ import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.ClientButtonTextureManager;
 import com.unrealtrainmod.client.gui.base.BaseTrainScreen;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.gui.widget.TrainEditBox;
 import com.unrealtrainmod.client.gui.widget.TrainIconButton;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.registry.ModDataComponents;
@@ -57,7 +58,7 @@ public final class WiringModelScreen extends BaseTrainScreen implements WiringCl
                     Component.translatable("wiring.unrealtrainmod.empty"), false);
             list.select(selected); list.filter(""); preview = new WiringPreviewWidget();
             preview.model(selected == null ? null : selected.id());
-            search = new EditBox(font, 0, 0, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));
+            search = new TrainEditBox(font, 0, 0, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));
             search.setHint(Component.translatable("gui.unrealtrainmod.models.search"));
             search.setMaxLength(256); search.setResponder(query -> { list.filter(query); update(); });
             reset = new TrainIconButton(0, 0, 24, Component.translatable("gui.unrealtrainmod.preview.reset"),
@@ -106,6 +107,11 @@ public final class WiringModelScreen extends BaseTrainScreen implements WiringCl
                 || !player.getMainHandItem().is(wire ? UnrealTrainMod.WIRE.get() : UnrealTrainMod.INSULATOR.get())) { onClose(); return; }
         update();
     }
+    @Override protected void renderFrame(GuiGraphics graphics) {
+        super.renderFrame(graphics);
+        renderFooterSeparator(graphics, top + panelHeight - 51);
+    }
+
     @Override protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         if (list == null) return;
         int x = preview.getX(), w = preview.getWidth(), y = preview.getBottom() + 6;

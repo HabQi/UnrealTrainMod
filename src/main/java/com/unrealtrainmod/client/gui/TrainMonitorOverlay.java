@@ -4,8 +4,8 @@
  */
 package com.unrealtrainmod.client.gui;
 
-import static com.unrealtrainmod.client.gui.DrivingGuiGeometry.fill;
-import static com.unrealtrainmod.client.gui.DrivingGuiGeometry.renderOutline;
+import static com.unrealtrainmod.client.gui.theme.GuiTheme.fill;
+import static com.unrealtrainmod.client.gui.theme.GuiTheme.renderOutline;
 
 import com.mojang.math.Axis;
 import com.unrealtrainmod.network.payload.TrainControlSyncPayload;
@@ -187,7 +187,7 @@ public final class TrainMonitorOverlay {
         }
 
         private void drawMonitor(int width, int height, boolean hovered) {
-            panel(0, 0, width, height);
+            fill(graphics, 0, 0, pixel(width), pixel(height), BLACK);
             int railWidth = Math.max(22, Math.min(28, width / 9));
             int graphRight = width - railWidth - 4;
             int lowerHeight = Math.min(36, Math.max(30, height / 5));

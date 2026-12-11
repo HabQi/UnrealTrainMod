@@ -35,9 +35,10 @@ final class WiringPreviewWidget extends AbstractWidget implements AutoCloseable 
     void resetView() { camera.reset(); }
     void model(ResourceLocation id) { WiringClient.release(spanId); modelId = id; camera.reset(); }
     @Override protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        GuiTheme.panel(graphics, getX(), getY(), width, height, GuiTheme.PANEL);
+        GuiTheme.recessedPanel(graphics, getX(), getY(), width, height, GuiTheme.WELL, false);
         var model = WiringModelManager.INSTANCE.model(modelId);
         if (model == null) {
+            graphics.flush();
             graphics.drawWordWrap(Minecraft.getInstance().font, Component.translatable(modelId == null
                     ? "wiring.unrealtrainmod.empty" : "gui.unrealtrainmod.rail_models.preview_missing"),
                     getX() + 8, getY() + 8, width - 16, modelId == null ? GuiTheme.MUTED : GuiTheme.ERROR);

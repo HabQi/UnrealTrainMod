@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.unrealtrainmod.blueprint.BlueprintDefinition;
 import com.unrealtrainmod.blueprint.BlueprintPaths;
 import com.unrealtrainmod.blueprint.BlueprintPlacementPlan;
+import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
 import com.unrealtrainmod.client.renderer.preview.PreviewRenderer;
 import com.unrealtrainmod.model.ModelBounds;
@@ -168,7 +169,8 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
         g.drawWordWrap(font, hint, getX() + 5, getY() + 5, width - 10, 0xFF99CCDD);
         if (!diagnostic.getString().isEmpty()) g.drawString(font, font.plainSubstrByWidth(diagnostic.getString(), width - 10), getX() + 5, getBottom() - 14, 0xFFFFBB66);
         g.disableScissor();
-        g.renderOutline(getX(), getY(), width, height, 0xFF527089);
+        GuiTheme.recessedEdge(g, getX(), getY(), width, height, false);
+        g.flush();
     }
     @Override public void onClick(double x, double y) {
         dragging = false; if (editor.threeD || Screen.hasShiftDown()) return;

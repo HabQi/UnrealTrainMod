@@ -7,12 +7,11 @@ package com.unrealtrainmod.client.gui.widget;
 import com.unrealtrainmod.track.TrackVerticalCurveParameters;
 import java.math.BigDecimal;
 import java.util.function.DoubleConsumer;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 /** Preserves calculated grades until edited; manual changes stop at the grade limits. */
-public final class GradeSlider extends AbstractSliderButton {
+public final class GradeSlider extends TrainSlider {
     private static final double LIMIT = TrackVerticalCurveParameters.MAX_EDIT_GRADE;
     private final DoubleConsumer onChange;
     private double number;

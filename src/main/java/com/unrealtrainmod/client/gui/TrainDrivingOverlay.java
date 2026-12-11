@@ -4,10 +4,11 @@
  */
 package com.unrealtrainmod.client.gui;
 
-import static com.unrealtrainmod.client.gui.DrivingGuiGeometry.fill;
-import static com.unrealtrainmod.client.gui.DrivingGuiGeometry.renderOutline;
+import static com.unrealtrainmod.client.gui.theme.GuiTheme.fill;
+import static com.unrealtrainmod.client.gui.theme.GuiTheme.renderOutline;
 
 import com.mojang.math.Axis;
+import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.client.TrainDrivingClient;
 import com.unrealtrainmod.client.TrainCursorClient;
 import com.unrealtrainmod.network.payload.TrainControlInputPayload.Action;
@@ -24,7 +25,7 @@ import net.minecraft.network.chat.Component;
 
 /** Collapsible driver desk; instruments and all three handles show authoritative state. */
 public final class TrainDrivingOverlay {
-    static final int BACKGROUND = 0xF2141D27, PANEL = 0xFF0C131C, EDGE = 0xFF344656;
+    static final int EDGE = 0xFF344656;
     static final int TEXT = 0xFFE6F1F6, MUTED = 0xFF8B9DAC, CYAN = 0xFF62DFE0;
     static final int GREEN = 0xFF75DC9D, AMBER = 0xFFFFC66B, RED = 0xFFFF706B;
     private static final int GAP = 4, HEIGHT = 70, DOOR_WIDTH = 22;
@@ -222,7 +223,7 @@ public final class TrainDrivingOverlay {
 
     private static void collapseButton(GuiGraphics graphics, Box box, double mouseX, double mouseY) {
         boolean hovered = box.contains(mouseX, mouseY);
-        panel(graphics, box, hovered ? 0xFF293E4A : PANEL);
+        raised(graphics, box, GuiTheme.BUTTON, hovered);
         int cx = box.x + box.width / 2, cy = box.y + box.height / 2;
         int color = hovered ? CYAN : TEXT;
         for (int i = 0; i <= 4; i++) {
@@ -236,14 +237,15 @@ public final class TrainDrivingOverlay {
                                    float partialTick, double mouseX, double mouseY) {
         var desk = layout.desk;
         fill(graphics, desk.x - 2, desk.y - 2, desk.x + desk.width + 2, desk.y + desk.height + 2, 0x66000000);
-        panel(graphics, desk, BACKGROUND);
-        fill(graphics, desk.x + 1, desk.y + 1, desk.x + desk.width - 1, desk.y + 3, EDGE);
+        raised(graphics, desk, GuiTheme.GRAPHITE, false);
         speedometer(graphics, font, layout.speed, state);
         var monitor = layout.monitor;
         if (monitorExpanded) {
-            panel(graphics, new Box(monitor.x - GAP, monitor.y - GAP,
-                    monitor.width + 2 * GAP, monitor.height + 2 * GAP), BACKGROUND);
+            raised(graphics, new Box(monitor.x - GAP, monitor.y - GAP,
+                    monitor.width + 2 * GAP, monitor.height + 2 * GAP), GuiTheme.GRAPHITE, false);
         }
+        GuiTheme.recessedPanel(graphics, monitor.x - 1, monitor.y - 1, monitor.width + 2, monitor.height + 2,
+                GuiTheme.WELL, false);
         TrainMonitorOverlay.render(graphics, state, monitor.x, monitor.y,
                 layout.monitorCanvasWidth, MONITOR_HEIGHT, layout.monitorScale, !monitorExpanded, monitor.contains(mouseX, mouseY));
         if (layout.data.width > 0) telemetry(graphics, font, layout.data);
@@ -256,7 +258,7 @@ public final class TrainDrivingOverlay {
     }
 
     private static void speedometer(GuiGraphics graphics, Font font, Box box, TrainControlSyncPayload state) {
-        panel(graphics, box, PANEL);
+        recessed(graphics, box, GuiTheme.WELL, false);
         int radius = Math.min((box.width - 20) / 2, (box.height - 29) * 2 / 3);
         int cx = box.x + box.width / 2, cy = box.y + radius + 4;
         double velocity = Math.abs(state.speed()) * 3.6;
@@ -299,7 +301,7 @@ public final class TrainDrivingOverlay {
     }
 
     private static void telemetry(GuiGraphics graphics, Font font, Box box) {
-        panel(graphics, box, PANEL);
+        recessed(graphics, box, GuiTheme.RECESS, false);
         String[] keys = {"acceleration", "grade", "traction", "brake_force"};
         float scale = textScale();
         for (int i = 0; i < keys.length; i++) {
@@ -312,12 +314,11 @@ public final class TrainDrivingOverlay {
 
     private static void handle(GuiGraphics graphics, Font font, Box box, boolean power, TrainControlSyncPayload state,
                                double mouseX, double mouseY) {
-        panel(graphics, box, !state.emergency() && box.contains(mouseX, mouseY) ? 0xFF172733 : PANEL);
+        recessed(graphics, box, GuiTheme.RECESS, !state.emergency() && box.contains(mouseX, mouseY));
         int value = power ? state.powerNotch() : state.brakeNotch();
         int count = power ? state.powerNotches() : TrainControlProfile.BRAKE_NOTCHES;
         int color = state.emergency() ? RED : power ? CYAN : AMBER;
-        int cx = box.x + box.width / 2, top = box.y + HANDLE_TOP, bottom = box.y + handleBottom(box);
-        fill(graphics, cx - 2, top, cx + 3, bottom + 1, EDGE);
+        int cx = box.x + box.width / 2;
         int previousY = Integer.MIN_VALUE;
         for (int i = 0; i <= count; i++) {
             int y = handlePosition(box, i, count);
@@ -325,8 +326,10 @@ public final class TrainDrivingOverlay {
             previousY = y;
             fill(graphics, cx - 7, y, cx + 8, y + 1, i <= value ? color : EDGE);
         }
+        boolean dragging = draggingPower != null && draggingPower == power;
+        drawHandleTrack(graphics, box, dragging);
         int position = handlePosition(box, value, count);
-        drawHandleGrip(graphics, box, position, state.emergency() ? RED : TEXT, color);
+        drawHandleGrip(graphics, box, position, state.emergency() ? RED : TEXT, color, dragging);
         String notch = state.emergency() && !power ? "EB" : value == 0 ? "0" : (power ? "P" : "B") + value;
         handleHeading(graphics, font, box, text(power ? "power_handle" : "brake_handle"), notch, color);
     }
@@ -345,17 +348,17 @@ public final class TrainDrivingOverlay {
     private static void reverser(GuiGraphics graphics, Font font, Box box, TrainControlSyncPayload state,
                                  double mouseX, double mouseY) {
         boolean enabled = reverserEnabled(state);
-        panel(graphics, box, enabled && box.contains(mouseX, mouseY) ? 0xFF172733 : PANEL);
+        recessed(graphics, box, GuiTheme.RECESS, enabled && box.contains(mouseX, mouseY));
         int value = state.reverser().direction() + 1;
         int color = enabled ? GREEN : MUTED;
         int cx = box.x + box.width / 2;
-        fill(graphics, cx - 2, box.y + HANDLE_TOP, cx + 3, box.y + handleBottom(box) + 1, EDGE);
         for (int i = 0; i <= 2; i++) {
             int y = handlePosition(box, i, 2);
             fill(graphics, cx - 7, y, cx + 8, y + 1, i == value ? color : EDGE);
         }
+        drawHandleTrack(graphics, box, draggingReverser);
         int position = handlePosition(box, value, 2);
-        drawHandleGrip(graphics, box, position, TEXT, color);
+        drawHandleGrip(graphics, box, position, TEXT, color, draggingReverser);
         handleHeading(graphics, font, box, text("reverser_handle"), value == 2 ? "F" : value == 1 ? "N" : "R", color);
     }
 
@@ -373,10 +376,17 @@ public final class TrainDrivingOverlay {
         return new Box(box.x + box.width / 2 - halfWidth, position - 3, halfWidth * 2 + 1, 7);
     }
 
-    private static void drawHandleGrip(GuiGraphics graphics, Box box, int position, int bodyColor, int color) {
+    private static void drawHandleTrack(GuiGraphics graphics, Box box, boolean dragging) {
+        int cx = box.x + box.width / 2;
+        GuiTheme.recessedPanel(graphics, cx - 2, box.y + HANDLE_TOP, 5, handleBottom(box) - HANDLE_TOP + 1,
+                dragging ? GuiTheme.RECESS : GuiTheme.WELL, dragging);
+    }
+
+    private static void drawHandleGrip(GuiGraphics graphics, Box box, int position, int bodyColor, int color,
+                                       boolean dragging) {
         var grip = handleGrip(box, position);
-        fill(graphics, grip.x, grip.y, grip.x + grip.width, grip.y + grip.height, 0xFF05090E);
-        fill(graphics, grip.x + 1, grip.y + 1, grip.x + grip.width - 1, grip.y + grip.height - 1, bodyColor);
+        if (dragging) recessed(graphics, grip, bodyColor, true);
+        else raised(graphics, grip, bodyColor, false);
         int cx = box.x + box.width / 2;
         fill(graphics, cx - 5, position - 1, cx + 6, position + 1, color);
     }
@@ -384,7 +394,7 @@ public final class TrainDrivingOverlay {
     private static void switches(GuiGraphics graphics, Font font, Layout layout, TrainControlSyncPayload state,
                                  double mouseX, double mouseY) {
         var box = layout.switches;
-        panel(graphics, box, PANEL);
+        recessed(graphics, box, GuiTheme.RECESS, false);
         button(graphics, font, layout.emergency(), text("emergency"),
                 !state.emergency() || state.speed() == 0, RED, mouseX, mouseY);
         lightButton(graphics, font, layout.headLight(), true, TrainDrivingClient.headLightOn(), mouseX, mouseY);
@@ -394,20 +404,19 @@ public final class TrainDrivingOverlay {
             boolean raised = vehicle.pantographTargetRaised();
             var control = layout.controlPanel();
             button(graphics, font, control, text("pantograph"), true, raised ? CYAN : MUTED, mouseX, mouseY);
-            if (raised) renderOutline(graphics, control.x, control.y, control.width, control.height, CYAN);
+            if (raised) buttonIndicator(graphics, control, CYAN);
         } else {
             button(graphics, font, layout.controlPanel(), TrainIrControlPanel.text("title"), TrainIrControlPanel.available(),
                     TrainIrControlPanel.expanded() ? CYAN : MUTED, mouseX, mouseY);
         }
-        if (state.emergency()) renderOutline(graphics, layout.emergency().x, layout.emergency().y,
-                layout.emergency().width, layout.emergency().height, RED);
+        if (state.emergency()) buttonIndicator(graphics, layout.emergency(), RED);
     }
 
     private static void lightButton(GuiGraphics graphics, Font font, Box box, boolean head, boolean on,
                                     double mouseX, double mouseY) {
         button(graphics, font, box, text(head ? "head_light" : "tail_light"), true,
                 on ? (head ? AMBER : RED) : MUTED, mouseX, mouseY);
-        if (on) renderOutline(graphics, box.x, box.y, box.width, box.height, head ? AMBER : RED);
+        if (on) buttonIndicator(graphics, box, head ? AMBER : RED);
     }
 
     private static void door(GuiGraphics graphics, Font font, Box box, VehicleDoor side, float partialTick,
@@ -415,7 +424,7 @@ public final class TrainDrivingOverlay {
         var vehicle = TrainDrivingClient.riddenVehicle();
         var vehicleSide = TrainDrivingClient.doorSide(side);
         boolean open = vehicle.isDoorOpen(vehicleSide);
-        panel(graphics, box, box.contains(mouseX, mouseY) ? 0xFF293E4A : PANEL);
+        raised(graphics, box, GuiTheme.BUTTON, box.contains(mouseX, mouseY));
         int color = open ? AMBER : GREEN;
         var characters = text(side == VehicleDoor.LEFT ? "left_door" : "right_door").getString().codePoints().toArray();
         float scale = textScale();
@@ -435,16 +444,23 @@ public final class TrainDrivingOverlay {
 
     static void button(GuiGraphics graphics, Font font, Box box, Component title, boolean enabled,
                                int color, double mouseX, double mouseY) {
-        panel(graphics, box, enabled && box.contains(mouseX, mouseY) ? 0xFF293E4A : 0xFF1A2834);
+        raised(graphics, box, enabled ? GuiTheme.BUTTON : GuiTheme.RECESS, enabled && box.contains(mouseX, mouseY));
         fill(graphics, box.x + 3, box.y + 4, box.x + 5, box.y + box.height - 4, enabled ? color : EDGE);
         float scale = Math.min(textScale(), (box.width - 13F) / Math.max(1, font.width(title)));
         drawText(graphics, font, title.getString(), box.x + 9,
                 box.y + (box.height - font.lineHeight * scale) / 2, scale, enabled ? TEXT : MUTED);
     }
 
-    static void panel(GuiGraphics graphics, Box box, int color) {
-        fill(graphics, box.x, box.y, box.x + box.width, box.y + box.height, color);
-        renderOutline(graphics, box.x, box.y, box.width, box.height, EDGE);
+    private static void buttonIndicator(GuiGraphics graphics, Box box, int color) {
+        renderOutline(graphics, box.x + 1, box.y + 1, box.width - 2, box.height - 2, color);
+    }
+
+    static void raised(GuiGraphics graphics, Box box, int color, boolean highlighted) {
+        GuiTheme.raisedPanel(graphics, box.x, box.y, box.width, box.height, color, highlighted);
+    }
+
+    static void recessed(GuiGraphics graphics, Box box, int color, boolean highlighted) {
+        GuiTheme.recessedPanel(graphics, box.x, box.y, box.width, box.height, color, highlighted);
     }
 
     static void label(GuiGraphics graphics, Font font, Component value, int x, int y, int width, int color) {

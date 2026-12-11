@@ -3,6 +3,7 @@ package com.unrealtrainmod.client.wiring;
 
 import com.unrealtrainmod.client.ClientButtonTextureManager;
 import com.unrealtrainmod.client.gui.base.BaseTrainScreen;
+import com.unrealtrainmod.client.gui.widget.TrainButton;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.wiring.WireData;
 import com.unrealtrainmod.wiring.WiringCatalog;
@@ -40,13 +41,14 @@ public final class WireRemovalScreen extends BaseTrainScreen implements WiringCl
                             : ClientButtonTextureManager.INSTANCE.texture(WiringCatalog.find(w.model()).buttonTexture()),
                     value -> { selected = value; update(); }, Component.translatable("wiring.unrealtrainmod.no_connections"), false);
             list.filter("");
-            remove = Button.builder(Component.translatable("wiring.unrealtrainmod.remove"), b -> submit()).bounds(0, 0, 90, 20).build();
+            remove = Button.builder(Component.translatable("wiring.unrealtrainmod.remove"), b -> submit())
+                    .bounds(0, 0, 90, 20).build(TrainButton::new);
         }
         list.setRectangle(panelWidth - 20, Math.max(35, panelHeight - 90), left + 10, top + 30);
         remove.setRectangle(90, 20, left + panelWidth - 100, top + panelHeight - 30);
         addRenderableWidget(list); addRenderableWidget(remove);
         addRenderableWidget(Button.builder(Component.translatable("wiring.unrealtrainmod.cancel"), b -> onClose())
-                .bounds(left + panelWidth - 195, top + panelHeight - 30, 90, 20).build()); update();
+                .bounds(left + panelWidth - 195, top + panelHeight - 30, 90, 20).build(TrainButton::new)); update();
     }
     private void update() { if (remove != null) remove.active = selected != null && pending == null; if (list != null) list.active = pending == null; }
     private void submit() {
@@ -64,6 +66,11 @@ public final class WireRemovalScreen extends BaseTrainScreen implements WiringCl
         if (player == null || level == null || !level.dimension().equals(dimension)
                 || !player.isAlive() || !player.mayBuild() || !player.getMainHandItem().isEmpty()) onClose();
     }
+    @Override protected void renderFrame(GuiGraphics graphics) {
+        super.renderFrame(graphics);
+        renderFooterSeparator(graphics, top + panelHeight - 54);
+    }
+
     @Override protected void renderContents(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
         g.drawString(font, status, left + 10, top + panelHeight - 48, 0xFFFF8888, false);
     }

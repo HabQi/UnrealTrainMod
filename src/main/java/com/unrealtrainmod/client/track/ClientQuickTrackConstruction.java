@@ -93,7 +93,9 @@ public final class ClientQuickTrackConstruction {
             if (draft == null || draft.anchors().isEmpty()) show(Feedback.QUICK_SELECT_ANCHOR);
             else sendEdit(Action.AIM, player.getXRot(), player.getYRot());
         } else {
-            var result = minecraft.gameMode.useItem(player, InteractionHand.MAIN_HAND);
+            var gameMode = minecraft.gameMode;
+            if (gameMode == null) return;
+            var result = gameMode.useItem(player, InteractionHand.MAIN_HAND);
             event.setSwingHand(result.shouldSwing());
         }
     }
@@ -101,21 +103,23 @@ public final class ClientQuickTrackConstruction {
     public void onHandleMouse(InputEvent.MouseButton.Pre event) {
         if (event.getButton() != GLFW.GLFW_MOUSE_BUTTON_LEFT) return;
         var minecraft = Minecraft.getInstance();
+        var player = minecraft.player;
         boolean shifted = (event.getModifiers() & GLFW.GLFW_MOD_SHIFT) != 0;
         if (event.getAction() == GLFW.GLFW_RELEASE && drag != null && !drag.submitted) {
             event.setCanceled(true);
-            if (shifted || !canDrag(minecraft)) drag = null;
-            else finishDrag(minecraft.player);
+            if (shifted || player == null || !canDrag(minecraft, player)) drag = null;
+            else finishDrag(player);
             return;
         }
-        if (event.getAction() != GLFW.GLFW_PRESS || shifted || !canDrag(minecraft) || draft.selected() == null) return;
-        if (drag != null || beginDrag(minecraft.player)) event.setCanceled(true);
+        if (event.getAction() != GLFW.GLFW_PRESS || shifted || player == null || !canDrag(minecraft, player)
+                || draft.selected() == null) return;
+        if (drag != null || beginDrag(player)) event.setCanceled(true);
     }
 
-    private boolean canDrag(Minecraft minecraft) {
-        return isActive() && minecraft.screen == null && minecraft.getOverlay() == null && minecraft.isWindowActive()
-                && minecraft.mouseHandler.isMouseGrabbed()
-                && !minecraft.player.isSpectator() && minecraft.player.hasPermissions(2);
+    private boolean canDrag(Minecraft minecraft, LocalPlayer player) {
+        return isActive(minecraft.level, player) && minecraft.screen == null && minecraft.getOverlay() == null
+                && minecraft.isWindowActive() && minecraft.mouseHandler.isMouseGrabbed()
+                && !player.isSpectator() && player.hasPermissions(2);
     }
 
     private boolean beginDrag(LocalPlayer player) {
@@ -145,7 +149,7 @@ public final class ClientQuickTrackConstruction {
                     point = handle;
                 }
             }
-            if (side == null) return false;
+            if (point == null) return false;
             drag = new HandleDrag(i, side, position, controls, new Vec3(point.x() - cursor.x, 0, point.z() - cursor.z), preview);
             return true;
         }
@@ -210,24 +214,25 @@ public final class ClientQuickTrackConstruction {
     public void onTick(ClientTickEvent.Post event) {
         var minecraft = Minecraft.getInstance();
         var player = minecraft.player;
+        var level = minecraft.level;
         if (!minecraft.options.keyUse.isDown()) useHeld = false;
-        if (minecraft.level != world || player == null || !player.isAlive()) clear();
+        if (level != world || player == null || !player.isAlive()) clear();
         if (player != null && draft != null && !matchesMode(player.getMainHandItem())) clear();
         boolean model = consume(MODEL), confirm = consume(CONFIRM), delete = consume(DELETE), undo = consume(UNDO);
         if (drag != null) {
-            if (!canDrag(minecraft)) drag = null;
+            if (player == null || !canDrag(minecraft, player)) drag = null;
             else {
                 if (!drag.submitted) updateDrag(player);
                 return;
             }
         }
-        if (minecraft.level == null || minecraft.screen != null || player == null || !player.isAlive()
+        if (level == null || minecraft.screen != null || player == null || !player.isAlive()
                 || player.isSpectator() || !player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get())) return;
         if (model && player.hasPermissions(2)) {
             var stack = player.getMainHandItem();
             var loaded = BlueprintPlacerItem.blueprint(stack);
             if (loaded.isEmpty()) {
-                minecraft.setScreen(new RailModelScreen(player.getInventory().selected, stack, minecraft.level.dimension(), null));
+                minecraft.setScreen(new RailModelScreen(player.getInventory().selected, stack, level.dimension(), null));
             } else {
                 BlueprintClient.openQuickOptions(stack, loaded, draft == null ? null : draft.blueprint());
             }
@@ -260,8 +265,9 @@ public final class ClientQuickTrackConstruction {
         if (!(event.payload() instanceof QuickTrackDraftPayload payload)) return;
         var minecraft = Minecraft.getInstance();
         var player = minecraft.player;
-        if (minecraft.level == null || player == null || !player.isAlive()
-                || !minecraft.level.dimension().location().equals(payload.dimension())) return;
+        var level = minecraft.level;
+        if (level == null || player == null || !player.isAlive()
+                || !level.dimension().location().equals(payload.dimension())) return;
         if (payload.revision().equals(QuickTrackDraftPayload.EMPTY_REVISION)) {
             clear();
         } else {
@@ -273,10 +279,10 @@ public final class ClientQuickTrackConstruction {
             } else if (held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) && !BlueprintPlacerItem.blueprint(held).isEmpty()) return;
             if (drag != null && (drag.submitted || !draft.revision().equals(payload.revision())
                     || !Objects.equals(draft.selected(), payload.selected()))) drag = null;
-            if (draft == null || world != minecraft.level || !draft.revision().equals(payload.revision())) {
+            if (draft == null || world != level || !draft.revision().equals(payload.revision())) {
                 preview = QuickTrackConstructionRenderer.prepare(payload);
             }
-            world = minecraft.level;
+            world = level;
             draft = payload;
             BlueprintClient.quickDraft(payload);
         }
@@ -317,8 +323,13 @@ public final class ClientQuickTrackConstruction {
     boolean isActive() {
         var minecraft = Minecraft.getInstance();
         var player = minecraft.player;
-        return world == minecraft.level && draft != null && !draft.anchors().isEmpty() && player != null && player.isAlive()
-                && player.getMainHandItem().is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) && matchesMode(player.getMainHandItem());
+        return player != null && isActive(minecraft.level, player);
+    }
+
+    private boolean isActive(ClientLevel level, LocalPlayer player) {
+        if (world != level || draft == null || draft.anchors().isEmpty() || !player.isAlive()) return false;
+        var held = player.getMainHandItem();
+        return held.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get()) && matchesMode(held);
     }
 
     private boolean matchesMode(ItemStack held) {

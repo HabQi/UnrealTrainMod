@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.gui.screen;
 
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.gui.widget.TrainButton;
 import com.unrealtrainmod.client.map.ClientTrainMap;
 import com.unrealtrainmod.network.payload.TrainMapSessionPayload;
 import com.unrealtrainmod.track.geometry.TrackVector;
@@ -51,12 +52,13 @@ public final class TrainMapScreen extends Screen {
         listTop = mapTop + 18;
         listBottom = listTop + Math.max(24, (mapBottom - listTop) / 3);
         detailTop = listBottom + 19;
-        addRenderableWidget(Button.builder(text("fit"), button -> fit()).bounds(6, 26, 82, 20).build());
+        addRenderableWidget(Button.builder(text("fit"), button -> fit()).bounds(6, 26, 82, 20).build(TrainButton::new));
         addRenderableWidget(Button.builder(text("player"), button -> {
             var player = Minecraft.getInstance().player;
             if (player != null) { centerX = player.getX(); centerZ = player.getZ(); }
-        }).bounds(92, 26, 82, 20).build());
-        addRenderableWidget(Button.builder(text("close"), button -> onClose()).bounds(width - 70, 26, 64, 20).build());
+        }).bounds(92, 26, 82, 20).build(TrainButton::new));
+        addRenderableWidget(Button.builder(text("close"), button -> onClose())
+                .bounds(width - 70, 26, 64, 20).build(TrainButton::new));
     }
 
     @Override public void tick() {
@@ -102,7 +104,9 @@ public final class TrainMapScreen extends Screen {
     private boolean stale() { return view.stale(Minecraft.getInstance().gui.getGuiTicks()); }
 
     @Override public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        graphics.fill(0, 0, width, height, GuiTheme.BACKGROUND);
+        GuiTheme.window(graphics, 0, 0, width, height, 48, 0xFF);
+        GuiTheme.fill(graphics, 1, height - 27, width - 1, height - 26, GuiTheme.WELL);
+        graphics.flush();
     }
 
     @Override public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
@@ -113,10 +117,12 @@ public final class TrainMapScreen extends Screen {
         graphics.drawString(font, font.plainSubstrByWidth(title.getString(), width - font.width(statusLabel) - 24), 8, 8, GuiTheme.TEXT, false);
         graphics.drawString(font, statusLabel, width - font.width(statusLabel) - 8, 8,
                 view.error() != null || stale() ? GuiTheme.ERROR : GuiTheme.ACCENT, false);
-        GuiTheme.panel(graphics, mapLeft, mapTop, mapRight - mapLeft, mapBottom - mapTop, GuiTheme.PANEL);
+        graphics.fill(mapLeft, mapTop, mapRight, mapBottom, GuiTheme.WELL);
         graphics.enableScissor(mapLeft + 1, mapTop + 1, mapRight, mapBottom);
         drawMap(graphics);
         graphics.disableScissor();
+        GuiTheme.recessedEdge(graphics, mapLeft, mapTop, mapRight - mapLeft, mapBottom - mapTop, false);
+        graphics.flush();
         graphics.drawString(font, "N ↑", mapLeft + 6, mapTop + 6, GuiTheme.TEXT, false);
         if (view.ready() && view.tracks().isEmpty()) graphics.drawString(font, text("empty"), mapLeft + 8, mapTop + 22, GuiTheme.MUTED, false);
         drawSidebar(graphics);
@@ -232,7 +238,12 @@ public final class TrainMapScreen extends Screen {
     }
 
     private void drawSidebar(GuiGraphics graphics) {
-        GuiTheme.panel(graphics, sideLeft, mapTop, sideWidth, mapBottom - mapTop, GuiTheme.PANEL);
+        GuiTheme.recessedPanel(graphics, sideLeft, mapTop, sideWidth, mapBottom - mapTop, GuiTheme.RECESS, false);
+        GuiTheme.recessedPanel(graphics, sideLeft + 1, listTop - 1, sideWidth - 2, listBottom - listTop + 2,
+                GuiTheme.WELL, false);
+        GuiTheme.recessedPanel(graphics, sideLeft + 1, detailTop - 1, sideWidth - 2, mapBottom - detailTop,
+                GuiTheme.WELL, false);
+        graphics.flush();
         graphics.drawString(font, text("trains", view.trains().size()), sideLeft + 6, mapTop + 5, GuiTheme.TEXT, false);
         graphics.enableScissor(sideLeft + 1, listTop, width - 7, listBottom);
         for (int i = listOffset; i < Math.min(view.trains().size(), listOffset + visibleRows()); i++) {

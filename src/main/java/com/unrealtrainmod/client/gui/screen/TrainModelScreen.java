@@ -174,6 +174,14 @@ public final class TrainModelScreen extends BaseTrainScreen {
     }
 
     @Override
+    protected void renderFrame(GuiGraphics graphics) {
+        GuiTheme.window(graphics, left, top, panelWidth, panelHeight, 27, 0xFF);
+        renderFooterSeparator(graphics, top + panelHeight - 51);
+        GuiTheme.recessedPanel(graphics, search.getX() - 1, search.getY() - 1,
+                search.getWidth() + 2, search.getHeight() + 2, GuiTheme.WELL, false);
+    }
+
+    @Override
     protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         int x = preview.getX(), w = preview.getWidth(), y = preview.getBottom() + 6;
         graphics.drawString(font, font.plainSubstrByWidth(selected == null

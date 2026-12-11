@@ -8,12 +8,11 @@ import com.unrealtrainmod.track.TrackCurveParameters;
 import java.math.BigDecimal;
 import java.util.Arrays;
 import java.util.function.DoubleConsumer;
-import net.minecraft.client.gui.components.AbstractSliderButton;
 import net.minecraft.network.chat.Component;
 import org.lwjgl.glfw.GLFW;
 
 /** Equally spaced length marks; supplied values stay precise until the user moves the slider. */
-public final class HandleLengthSlider extends AbstractSliderButton {
+public final class HandleLengthSlider extends TrainSlider {
     private static final double[] MARKS = createMarks();
     private final DoubleConsumer onChange;
     private double number;

@@ -6,6 +6,9 @@ import com.unrealtrainmod.blueprint.BlueprintDefinition;
 import com.unrealtrainmod.blueprint.BlueprintPayloads;
 import com.unrealtrainmod.client.ClientButtonTextureManager;
 import com.unrealtrainmod.client.gui.screen.RailModelScreen;
+import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.gui.widget.TrainButton;
+import com.unrealtrainmod.client.gui.widget.TrainEditBox;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.item.BlueprintItem;
 import com.unrealtrainmod.track.TrackPlacementGeometry;
@@ -80,7 +83,7 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
         uiScale = Math.min(1, Math.min(width / 760f, height / 420f));
         layoutWidth = (int)(width / uiScale); layoutHeight = (int)(height / uiScale);
         int listWidth = 170; right = layoutWidth - 218; canvasX = listWidth + 16; canvasWidth = right - canvasX - 8;
-        name = new EditBox(font, 8, 8, 150, 20, Component.translatable("blueprint.name"));
+        name = new TrainEditBox(font, 8, 8, 150, 20, Component.translatable("blueprint.name"));
         name.setHint(Component.translatable("blueprint.name"));
         name.setMaxLength(80); name.setValue(draft.name()); name.setResponder(value -> draft = new BlueprintDefinition(value, draft.alternating(), draft.tracks(), draft.a(), draft.b())); addRenderableWidget(name);
         button(164, 8, 106, draft.alternating() ? "blueprint.alternating" : "blueprint.single", () -> {
@@ -104,7 +107,7 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
         button(8, 36, 80, "blueprint.insulators", () -> selectTool(false)).active = wireTool;
         button(92, 36, 86, "blueprint.wires", () -> selectTool(true)).active = !wireTool;
         String query = search == null ? "" : search.getValue();
-        search = new EditBox(font, 8, 62, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));
+        search = new TrainEditBox(font, 8, 62, listWidth, 18, Component.translatable("gui.unrealtrainmod.models.search"));
         search.setMaxLength(128); search.setValue(query); addRenderableWidget(search);
         resources = new TrainListWidget<>(minecraft, listWidth, layoutHeight - 126, WiringCatalog.all(wireTool), d -> d.config().archive(),
                 d -> Component.literal(d.name()), d -> d.tags() + " " + d.id(), d -> ClientButtonTextureManager.INSTANCE.texture(d.buttonTexture()),
@@ -134,7 +137,7 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
     private Button button(int x, int y, int w, String key, Runnable run) {
         var b = addRenderableWidget(Button.builder(Component.translatable(key), ignored -> {
             if (pending == null) { feedback = Component.empty(); run.run(); }
-        }).bounds(x, y, w, 20).build());
+        }).bounds(x, y, w, 20).build(TrainButton::new));
         b.setTooltip(Tooltip.create(Component.translatable(key + ".hint")));
         return b;
     }
@@ -142,7 +145,7 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
     private final List<PropertyLabel> propertyLabels = new ArrayList<>();
     private void field(String title, double value, int y, double step, DoubleConsumer update) {
         propertyLabels.add(new PropertyLabel(Component.literal(title), right, y + 5));
-        var field = new EditBox(font, right + 32, y, 116, 18, Component.literal(title)); field.setMaxLength(24); field.setValue(format(value));
+        var field = new TrainEditBox(font, right + 32, y, 116, 18, Component.literal(title)); field.setMaxLength(24); field.setValue(format(value));
         field.setTooltip(Tooltip.create(Component.translatable("blueprint.field." + (property == 1 ? "track_" : "") + title + ".hint")));
         field.setResponder(text -> {
             try { double n = Double.parseDouble(text); if (!Double.isFinite(n) || Math.abs(n) > 1024) throw new NumberFormatException(); update.accept(n); invalidFields.remove(field); field.setTextColor(0xFFFFFF); }
@@ -221,8 +224,11 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
                 feedback = Component.translatable("blueprint.invalid_fields");
                 return;
             }
-            var stack = minecraft.player.getMainHandItem();
-            minecraft.setScreen(new RailModelScreen(slot, stack, dimension, this, ref.railModel(), id -> {
+            var client = Minecraft.getInstance();
+            var player = client.player;
+            if (player == null) return;
+            var stack = player.getMainHandItem();
+            client.setScreen(new RailModelScreen(slot, stack, dimension, this, ref.railModel(), id -> {
                 var refs = new ArrayList<>(draft.tracks());
                 var current = refs.get(track);
                 refs.set(track, new BlueprintDefinition.Reference(current.name(), current.x(), current.y(), current.gauge(), id));
@@ -367,7 +373,10 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
     @Override public void render(GuiGraphics g, int mx, int my, float partial) {
         g.flush(); var scaled = new ScaledGraphics(minecraft, g, uiScale);
         scaled.pose().scale(uiScale, uiScale, 1);
-        scaled.fill(0, 0, layoutWidth, layoutHeight, 0xFF141B24);
+        GuiTheme.window(scaled, 0, 0, layoutWidth, layoutHeight, 58, 0xFF);
+        GuiTheme.recessedPanel(scaled, right - 2, 62, 210, layoutHeight - 94, GuiTheme.RECESS, false);
+        GuiTheme.fill(scaled, 1, layoutHeight - 30, layoutWidth - 1, layoutHeight - 29, GuiTheme.WELL);
+        scaled.flush();
         super.render(scaled, (int)(mx / uiScale), (int)(my / uiScale), partial);
         for (var label : propertyLabels) scaled.drawString(font, font.plainSubstrByWidth(label.text.getString(), 206), label.x, label.y, 0xFFCCDDEE);
         String text = feedback.getString();

@@ -45,7 +45,7 @@ public final class TrainPreviewWidget extends AbstractWidget implements AutoClos
 
     @Override
     protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        GuiTheme.panel(graphics, getX(), getY(), width, height, GuiTheme.PANEL);
+        GuiTheme.recessedPanel(graphics, getX(), getY(), width, height, GuiTheme.WELL, false);
         var model = ClientModelManager.INSTANCE.model(modelId);
         if (model == null) {
             load.selected(false);

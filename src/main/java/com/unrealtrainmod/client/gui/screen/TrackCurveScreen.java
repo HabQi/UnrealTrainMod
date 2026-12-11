@@ -9,6 +9,8 @@ import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.client.gui.widget.AngleSlider;
 import com.unrealtrainmod.client.gui.widget.GradeSlider;
 import com.unrealtrainmod.client.gui.widget.HandleLengthSlider;
+import com.unrealtrainmod.client.gui.widget.TrainButton;
+import com.unrealtrainmod.client.gui.widget.TrainEditBox;
 import com.unrealtrainmod.client.gui.widget.TrainIconButton;
 import com.unrealtrainmod.client.track.ClientTrackConstruction;
 import com.unrealtrainmod.client.track.ClientTurnoutConstruction;
@@ -67,9 +69,9 @@ public final class TrackCurveScreen extends Screen {
         String verticalLengthText = verticalLength == null ? Double.toString(parsedVertical.length()) : verticalLength.getValue();
         int tabWidth = (panelWidth - 22) / 2;
         horizontalTab = addRenderableWidget(Button.builder(label("horizontal"), button -> selectPage(false))
-                .bounds(left + 10, top + 38, tabWidth, 18).build());
+                .bounds(left + 10, top + 38, tabWidth, 18).build(TrainButton::new));
         verticalTab = addRenderableWidget(Button.builder(label("vertical"), button -> selectPage(true))
-                .bounds(left + 12 + tabWidth, top + 38, tabWidth, 18).build());
+                .bounds(left + 12 + tabWidth, top + 38, tabWidth, 18).build(TrainButton::new));
         angle = new AngleSlider(left + 50, top + 78, panelWidth - 100, angleValue, value -> horizontalChanged());
         angleDecreaseLarge = adjustmentButton(left + 10, "<<", "angle_decrease_large", () -> angle.adjust(15, false));
         angleDecreaseSmall = adjustmentButton(left + 30, "<", "angle_decrease_small", () -> angle.adjust(1, false));
@@ -127,7 +129,7 @@ public final class TrackCurveScreen extends Screen {
 
     private EditBox field(int y, String key, String value) {
         // Set the final width before the value so EditBox scrolls its cursor correctly.
-        var field = new EditBox(font, left + panelWidth - 74, y, 64, 18, label(key));
+        var field = new TrainEditBox(font, left + panelWidth - 74, y, 64, 18, label(key));
         field.setMaxLength(32);
         field.setValue(value);
         return field;
@@ -141,7 +143,7 @@ public final class TrackCurveScreen extends Screen {
         Component description = label(key);
         return Button.builder(Component.literal(text), button -> action.run())
                 .bounds(x, top + 78, 18, 18).tooltip(Tooltip.create(description))
-                .createNarration(supplier -> description.copy()).build();
+                .createNarration(supplier -> description.copy()).build(TrainButton::new);
     }
 
     private void selectPage(boolean vertical) {
@@ -318,7 +320,8 @@ public final class TrackCurveScreen extends Screen {
 
     @Override
     public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        GuiTheme.panel(graphics, left, top, panelWidth, panelHeight, GuiTheme.BACKGROUND);
+        GuiTheme.window(graphics, left, top, panelWidth, panelHeight, 36, 0xF2);
+        graphics.flush();
         drawLabel(graphics, title, 10, GuiTheme.TEXT);
         drawLabel(graphics, label(open.turnout() ? "turnout_" + open.endpoint() : open.start() ? "start" : "end"), 25, GuiTheme.ACCENT);
         drawLabel(graphics, label(verticalPage ? "grade" : "angle"), 65, GuiTheme.TEXT);
