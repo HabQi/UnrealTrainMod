@@ -4,18 +4,14 @@
  */
 package com.unrealtrainmod.compat.rtm.script;
 
-import com.unrealtrainmod.client.track.TrackPartSnapshot;
-
-import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.client.ClientConfig;
-import java.util.ArrayList;
-import java.util.function.Consumer;
-import java.util.function.Supplier;
-import javax.script.ScriptException;
+import com.unrealtrainmod.client.track.TrackPartSnapshot;
+import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
 import java.io.IOException;
 import java.util.List;
+import javax.script.ScriptException;
 import net.minecraft.core.BlockPos;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -29,7 +25,6 @@ public final class RailScriptRuntime implements AutoCloseable {
     private final String railName;
     private final List<RailTrackMeshBuilder.Source> sources;
     private final RailScriptRenderer renderer;
-    private final RtmScriptSource.Prepared prepared;
     private final RailScriptTile tile;
     private final boolean hasShouldRenderObject;
     private final boolean hasRenderRailStatic;
@@ -71,7 +66,6 @@ public final class RailScriptRuntime implements AutoCloseable {
         this.railName = railName;
         this.sources = List.copyOf(sources);
         this.renderer = renderer;
-        this.prepared = program.prepared;
         this.tile = tile;
         this.hasShouldRenderObject = hasShouldRenderObject;
         this.hasRenderRailStatic = hasRenderRailStatic;
@@ -87,14 +81,12 @@ public final class RailScriptRuntime implements AutoCloseable {
                 + (runtime.hasRenderRailStatic ? "; renderRailStatic builds cached geometry at Pass 0"
                         : "; no renderRailStatic, default static repetition is used")
                 + (runtime.hasShouldRenderObject ? "; shouldRenderObject filters renderStaticParts" : "; no object filter")
-                + (runtime.prepared.missingRailLibrary() ? "; missing LibRenderRail.js, using simplified turnout geometry"
-                        : runtime.hasRenderRailDynamic ? "; renderRailDynamic captures tick snapshots for turnout views" : ""));
+                + (runtime.hasRenderRailDynamic ? "; renderRailDynamic captures tick snapshots for turnout views" : ""));
         return runtime;
     }
 
     /** Shares compiled code, never the tile, global variables, lists or failure state. */
     public RailScriptRuntime newTurnout(RailTurnoutView view, float movement) throws IOException {
-        if (prepared.missingRailLibrary()) throw new IOException("Neither the rail package nor UTM supplied LibRenderRail.js");
         return create(program, railName, label + " [turnout " + view.owner() + "/" + view.control() + "]", sources, view, movement);
     }
 
@@ -138,42 +130,37 @@ public final class RailScriptRuntime implements AutoCloseable {
     public boolean failed() { return failed; }
 
     /** Capture static script commands once, then replay in Java under the chunk build budget. */
-    public RailStaticSnapshot captureAssemblyStatic(float movement, double scale, double period) {
-        var commands = new ArrayList<Consumer<RailScriptDrawContext>>();
-        if (!captureAssembly(movement, scale, period, commands)) return null;
-        var maps = tile.getAllRailMaps();
+    public RailStaticSnapshot captureAssemblyStatic(float movement, double scale) {
+        if (failed) return null;
         var start = tile.getStartPoint();
-        return new RailStaticSnapshot(maps[0].geometry(), new BlockPos(start[0], start[1], start[2]),
-                scale, period, commands);
+        var point = new BlockPos(start[0], start[1], start[2]);
+        var maps = tile.getAllRailMaps();
+        var snapshot = new RailStaticSnapshot(maps[0].geometry(), point, false);
+        return captureAssembly(movement, scale, point, maps, snapshot) ? snapshot : null;
     }
 
     private TrackPartSnapshot lastDynamic;
 
-    public TrackPartSnapshot captureAssemblyDynamic(float movement, double scale, double period) {
-        if (!captureAssembly(movement, scale, period, null)) return null;
-        return lastDynamic;
+    public TrackPartSnapshot captureAssemblyDynamic(float movement, double scale) {
+        if (failed) return null;
+        var start = tile.getStartPoint();
+        var point = new BlockPos(start[0], start[1], start[2]);
+        return captureAssembly(movement, scale, point, tile.getAllRailMaps(), null) ? lastDynamic : null;
     }
 
-    private boolean captureAssembly(float movement, double scale, double period,
-            List<Consumer<RailScriptDrawContext>> commands) {
-        if (failed) return false;
-        var maps = tile.getAllRailMaps();
-        var start = tile.getStartPoint();
-        var startPoint = new BlockPos(start[0], start[1], start[2]);
-        var context = new RailScriptDrawContext(maps[0].geometry(), startPoint, 0, 0,
-                scale, period, false, this::shouldRender);
-        if (commands != null) context.captureStatic(commands);
-        else context.captureDynamic(lastDynamic);
+    private boolean captureAssembly(float movement, double scale, BlockPos startPoint, RailScriptMap[] maps,
+                                    RailStaticSnapshot snapshot) {
+        var context = new RailScriptDrawContext(startPoint, scale, this::shouldRender, snapshot);
+        if (snapshot == null) context.captureDynamic(lastDynamic);
         boolean completed = false;
         try {
             worldDraw = true;
             tile.movement(movement);
             renderer.context(context);
             GL11.attach(context);
-            if (commands != null) {
+            if (snapshot != null) {
                 for (var map : maps) {
                     tile.map(map);
-                    context.geometry(map.geometry());
                     phase = hasRenderRailStatic ? "renderRailStatic" : "renderStaticParts";
                     if (hasRenderRailStatic) invoke("renderRailStatic", tile, 0.0, 0.0, 0.0, 0.0f, 0);
                     else renderer.renderStaticParts(tile, 0, 0, 0);
@@ -194,7 +181,7 @@ public final class RailScriptRuntime implements AutoCloseable {
             Throwable failure = filterFailure == null ? exception : filterFailure;
             LOGGER.warn("Turnout script {} {} failed at {}; using assembly fallback appearance: {}",
                     label, filterFailure == null ? phase : "shouldRenderObject",
-                    RtmScript.describe(prepared, failure), failure.getMessage());
+                    RtmScript.describe(program.prepared, failure), failure.getMessage());
             LOGGER.debug("Turnout script capture failure", failure);
             return false;
         } finally {
@@ -209,21 +196,10 @@ public final class RailScriptRuntime implements AutoCloseable {
     }
 
     /** One normal track owns the commands and frozen filter decisions for all of its chunks. */
-    public RailStaticSnapshot captureStatic(TrackGeometry geometry, BlockPos startPoint, double scale, double period) {
-        return captureStatic(geometry, startPoint, scale, period, false);
-    }
-    public RailStaticSnapshot captureStatic(TrackGeometry geometry, BlockPos startPoint, double scale, double period, boolean preview) {
+    public RailStaticSnapshot captureStatic(TrackGeometry geometry, BlockPos startPoint, double scale, boolean preview) {
         if (failed) return null;
-        var commands = new ArrayList<Consumer<RailScriptDrawContext>>();
-        var context = new RailScriptDrawContext(geometry, startPoint, 0, 0, scale, period,
-                preview, this::shouldRender);
-        context.captureStatic(commands);
-        return evaluateStatic(geometry, startPoint, context, preview,
-                () -> new RailStaticSnapshot(geometry, startPoint, scale, period, commands, preview, !preview));
-    }
-
-    private <T> T evaluateStatic(TrackGeometry geometry, BlockPos startPoint, RailScriptDrawContext context,
-                                  boolean preview, Supplier<T> result) {
+        var snapshot = new RailStaticSnapshot(geometry, startPoint, preview);
+        var context = new RailScriptDrawContext(startPoint, scale, this::shouldRender, snapshot);
         boolean completed = false;
         try {
             worldDraw = !preview;
@@ -235,12 +211,11 @@ public final class RailScriptRuntime implements AutoCloseable {
             else renderer.renderStaticParts(tile, 0, 0, 0);
             // A JS catch around renderStaticParts must not commit a partially filtered mesh.
             if (filterFailure != null) throw new IllegalStateException(filterFailure);
-            var value = result.get();
             completed = true;
-            return value;
+            return snapshot;
         } catch (Exception | LinkageError exception) {
             Throwable failure = filterFailure == null ? exception : filterFailure;
-            String location = RtmScript.describe(prepared, failure);
+            String location = RtmScript.describe(program.prepared, failure);
             LOGGER.warn("Rail script {} {} failed at {}; rendering all static parts instead: {}",
                     label, filterFailure == null ? phase : "shouldRenderObject", location, failure.getMessage());
             LOGGER.debug("Rail script static build failure", failure);
@@ -262,11 +237,11 @@ public final class RailScriptRuntime implements AutoCloseable {
         String previous = phase;
         phase = "shouldRenderObject";
         try {
-            Object result = invoke("shouldRenderObject", tile, partName, (double)count, (double)index);
+            // RTM scripts use len as the split argument to getRailPos and pos == len for the endpoint.
+            Object result = invoke("shouldRenderObject", tile, partName, (double)(count - 1), (double)index);
             phase = previous;
             return !(result instanceof Boolean value) || value;
         } catch (Exception | LinkageError exception) {
-            // The native builder has a non-throwing callback; preserve the script exception as the cause.
             filterFailure = exception;
             throw new IllegalStateException(exception);
         }

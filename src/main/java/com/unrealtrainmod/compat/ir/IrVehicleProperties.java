@@ -5,12 +5,13 @@
 package com.unrealtrainmod.compat.ir;
 
 import com.google.gson.JsonObject;
+import com.unrealtrainmod.train.TrainControlProfile;
 import com.unrealtrainmod.vehicle.VehiclePerformanceSpec;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /** Import authored performance in SI units, independently of model and gauge scaling. */
-record IrVehicleProperties(VehiclePerformanceSpec performance, int throttleNotches) {
+record IrVehicleProperties(VehiclePerformanceSpec performance, TrainControlProfile controlProfile) {
     private static final Logger LOGGER = LoggerFactory.getLogger(IrVehicleProperties.class);
 
     static IrVehicleProperties read(JsonObject json, String type, String label) {
@@ -33,7 +34,9 @@ record IrVehicleProperties(VehiclePerformanceSpec performance, int throttleNotch
                 number(properties, "horsepower", locomotive ? base.ratedPower() : 0,
                         745.6998715822702, false, label),
                 base.dragCoefficient(), base.serviceBrakeApplyTime(), base.emergencyBrakeApplyTime(), base.brakeReleaseTime());
-        return new IrVehicleProperties(performance, notches(properties, label));
+        String brakeField = properties.has("train_brake_notches") ? "train_brake_notches" : "brake_notches";
+        return new IrVehicleProperties(performance, new TrainControlProfile(
+                notches(properties, "throttle_notches", label), notches(properties, brakeField, label)));
     }
 
     private static double number(JsonObject properties, String field, double fallback, double factor,
@@ -55,8 +58,8 @@ record IrVehicleProperties(VehiclePerformanceSpec performance, int throttleNotch
         }
     }
 
-    private static int notches(JsonObject properties, String label) {
-        var element = properties.get("throttle_notches");
+    private static int notches(JsonObject properties, String field, String label) {
+        var element = properties.get(field);
         if (element == null) return 8;
         try {
             if (!element.isJsonPrimitive() || !element.getAsJsonPrimitive().isNumber()) {
@@ -66,7 +69,7 @@ record IrVehicleProperties(VehiclePerformanceSpec performance, int throttleNotch
             if (value < 1 || value > 64) throw new IllegalArgumentException("outside 1..64");
             return value;
         } catch (RuntimeException exception) {
-            LOGGER.warn("IR {} properties.throttle_notches: expected an integer within 1..64; using 8", label);
+            LOGGER.warn("IR {} properties.{}: expected an integer within 1..64; using 8", label, field);
             return 8;
         }
     }

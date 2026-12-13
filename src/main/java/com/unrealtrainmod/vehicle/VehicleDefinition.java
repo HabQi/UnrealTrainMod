@@ -10,6 +10,7 @@ import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
 import com.unrealtrainmod.compat.ir.IrTextureVariant;
 import com.unrealtrainmod.compat.rtm.RtmRollsign;
+import com.unrealtrainmod.compat.rtm.RtmSmoke;
 import com.unrealtrainmod.compat.rtm.RtmVehicleControls;
 import com.unrealtrainmod.compat.rtm.RtmVehicleSounds;
 import com.unrealtrainmod.resource.PackageAsset;
@@ -21,9 +22,10 @@ public record VehicleDefinition(ResourceLocation id, String name, PackageAsset c
                                 List<Instance> parts, ModelBounds bounds, VehicleMotionSpec motionSpec,
                                 VehiclePerformanceSpec performanceSpec, VehicleInteriorSpec interiorSpec,
                                 IrVehicleDefinition ir, RtmRollsign rollsign, RtmVehicleSounds rtmSounds,
-                                RtmVehicleControls rtmControls) {
+                                RtmVehicleControls rtmControls, List<RtmSmoke> rtmSmoke) {
     public VehicleDefinition {
         parts = List.copyOf(parts);
+        rtmSmoke = List.copyOf(rtmSmoke);
         if (ir != IrVehicleDefinition.NONE) ir = ir.withMaxSpeedKmh(performanceSpec.maxSpeed() * 3.6);
     }
     /**
@@ -56,17 +58,17 @@ public record VehicleDefinition(ResourceLocation id, String name, PackageAsset c
                     new TrackVector(0, 0, z), part.bounds(), part.actions());
         }).toList();
         return new VehicleDefinition(id, name, config, buttonTexture, trainType, calibrated, bounds, spec, performanceSpec,
-                interiorSpec, ir, rollsign, rtmSounds, rtmControls);
+                interiorSpec, ir, rollsign, rtmSounds, rtmControls, rtmSmoke);
     }
 
     public VehicleDefinition withPerformanceSpec(VehiclePerformanceSpec spec) {
         return new VehicleDefinition(id, name, config, buttonTexture, trainType, parts, bounds, motionSpec, spec,
-                interiorSpec, ir, rollsign, rtmSounds, rtmControls);
+                interiorSpec, ir, rollsign, rtmSounds, rtmControls, rtmSmoke);
     }
 
     public VehicleDefinition withInteriorSpec(VehicleInteriorSpec spec) {
         return new VehicleDefinition(id, name, config, buttonTexture, trainType, parts, bounds, motionSpec,
-                performanceSpec, spec, ir, rollsign, rtmSounds, rtmControls);
+                performanceSpec, spec, ir, rollsign, rtmSounds, rtmControls, rtmSmoke);
     }
 
     public List<IrTextureVariant> variants() { return parts.getFirst().source().variants(); }

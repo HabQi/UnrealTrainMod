@@ -17,10 +17,12 @@ public final class VehicleLivery {
         this.replacements = Map.copyOf(replacements);
     }
 
-    public boolean ready() {
+    public boolean ready() { return ready(false); }
+
+    public boolean ready(boolean preview) {
         if (this == DEFAULT) return true;
         boolean ready = true;
-        for (var id : replacements.values()) ready &= MaterialTexture.ready(id);
+        for (var id : replacements.values()) ready &= MaterialTexture.ready(id, preview);
         return ready;
     }
 

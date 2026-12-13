@@ -54,7 +54,7 @@ public final class ModelImporter {
         String options = "vehicle:" + source.format() + ":" + Float.floatToIntBits(source.scale())
                 + ":" + source.smoothing() + ":" + ir + ModelMesh.VEHICLE_SLICE_RECIPE;
         if (ir) {
-            options += ":contact-v" + ContactFaceEliminator.VERSION + ":" + eliminate;
+            options += IrModelLoader.VISIBILITY_RECIPE + ":contact-v" + ContactFaceEliminator.VERSION + ":" + eliminate;
             for (var variant : source.variants()) options += ":livery:" + variant.key().length() + ":" + variant.key();
             if (eliminate) options += ":" + maxTextureSize + ":" + source.cullFaces()
                     + ":" + new TreeMap<>(source.materialRenderModes());

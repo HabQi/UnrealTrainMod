@@ -11,9 +11,12 @@ import com.mojang.math.Axis;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.client.TrainDrivingClient;
 import com.unrealtrainmod.client.TrainCursorClient;
+import com.unrealtrainmod.compat.ir.IrLightingDefinition;
+import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
 import com.unrealtrainmod.network.payload.TrainControlInputPayload.Action;
 import com.unrealtrainmod.network.payload.TrainControlSyncPayload;
-import com.unrealtrainmod.train.TrainControlProfile;
+import com.unrealtrainmod.train.TrainConsist.StopReason;
+import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.vehicle.VehicleDoor;
 import java.util.Locale;
 import net.minecraft.Util;
@@ -276,6 +279,13 @@ public final class TrainDrivingOverlay {
         float unitScale = textScale();
         label(graphics, font, Component.literal(limit), cx + radius + 3 - (int) (font.width(limit) * unitScale),
                 scaleY, 24, MUTED);
+        if (state.stopReason() == StopReason.WAITING_FOR_CHUNKS) {
+            var waiting = text("waiting_for_chunks");
+            int width = font.width(waiting);
+            float scale = Math.min(1, (box.width - 6F) / width);
+            drawText(graphics, font, waiting.getString(), cx - width * scale / 2, box.y + box.height - 13, scale, AMBER);
+            return;
+        }
         int speedWidth = font.width(speed);
         int unitWidth = (int) Math.ceil(font.width("km/h") * unitScale);
         float guiScale = (float) Minecraft.getInstance().getWindow().getGuiScale();
@@ -316,7 +326,7 @@ public final class TrainDrivingOverlay {
                                double mouseX, double mouseY) {
         recessed(graphics, box, GuiTheme.RECESS, !state.emergency() && box.contains(mouseX, mouseY));
         int value = power ? state.powerNotch() : state.brakeNotch();
-        int count = power ? state.powerNotches() : TrainControlProfile.BRAKE_NOTCHES;
+        int count = power ? state.powerNotches() : state.brakeNotches();
         int color = state.emergency() ? RED : power ? CYAN : AMBER;
         int cx = box.x + box.width / 2;
         int previousY = Integer.MIN_VALUE;
@@ -397,18 +407,35 @@ public final class TrainDrivingOverlay {
         recessed(graphics, box, GuiTheme.RECESS, false);
         button(graphics, font, layout.emergency(), text("emergency"),
                 !state.emergency() || state.speed() == 0, RED, mouseX, mouseY);
-        lightButton(graphics, font, layout.headLight(), true, TrainDrivingClient.headLightOn(), mouseX, mouseY);
-        lightButton(graphics, font, layout.tailLight(), false, TrainDrivingClient.tailLightOn(), mouseX, mouseY);
+        var lights = irLights();
+        lightButton(graphics, font, layout.headLight(), true, lights, mouseX, mouseY);
+        lightButton(graphics, font, layout.tailLight(), false, lights, mouseX, mouseY);
         button(graphics, font, layout.controlPanel(), TrainControlPanel.text("title"), TrainControlPanel.available(),
                 TrainControlPanel.expanded() ? CYAN : MUTED, mouseX, mouseY);
         if (state.emergency()) buttonIndicator(graphics, layout.emergency(), RED);
     }
 
-    private static void lightButton(GuiGraphics graphics, Font font, Box box, boolean head, boolean on,
+    private static IrLightingDefinition irLights() {
+        var stock = VehicleCatalog.find(TrainDrivingClient.riddenVehicle().getModelId());
+        return stock == null || stock.ir() == IrVehicleDefinition.NONE ? null : stock.ir().lighting();
+    }
+
+    private static void lightButton(GuiGraphics graphics, Font font, Box box, boolean head, IrLightingDefinition lights,
                                     double mouseX, double mouseY) {
-        button(graphics, font, box, text(head ? "head_light" : "tail_light"), true,
+        boolean enabled = lights == null || lights.hasSwitch(head);
+        boolean on = enabled && (head ? TrainDrivingClient.headLightOn() : TrainDrivingClient.tailLightOn());
+        button(graphics, font, box, text(head ? "head_light" : "tail_light"), enabled,
                 on ? (head ? AMBER : RED) : MUTED, mouseX, mouseY);
         if (on) buttonIndicator(graphics, box, head ? AMBER : RED);
+    }
+
+    private static Component lightHint(boolean head) {
+        var lights = irLights();
+        var name = text(head ? "head_light" : "tail_light");
+        if (lights != null && !lights.hasSwitch(head)) return text("ir_light_unavailable", name);
+        var vehicle = TrainDrivingClient.riddenVehicle();
+        boolean on = head ? vehicle.isHeadLightOn() : vehicle.isTailLightOn();
+        return text(lights == null ? "light_hint" : "ir_light_hint", name, text(on ? "light_on" : "light_off"));
     }
 
     private static void door(GuiGraphics graphics, Font font, Box box, VehicleDoor side, float partialTick,
@@ -500,13 +527,14 @@ public final class TrainDrivingOverlay {
                     .append("\n").append(text("reverser_hint"))
                     .append("\n").append(drivingText("reverser_locked"));
         } else if (layout.power().contains(mouseX, mouseY) || layout.brake().contains(mouseX, mouseY)) {
-            tip = Component.empty().append(text("handle_hint")).append("\n").append(controls);
+            tip = Component.empty().append(text("handle_hint", state.brakeNotches(), state.powerNotches()))
+                    .append("\n").append(controls);
         } else if (layout.emergency().contains(mouseX, mouseY)) {
             tip = text("emergency_hint");
         } else if (layout.headLight().contains(mouseX, mouseY)) {
-            tip = text("light_hint", text("head_light"), text(TrainDrivingClient.riddenVehicle().isHeadLightOn() ? "light_on" : "light_off"));
+            tip = lightHint(true);
         } else if (layout.tailLight().contains(mouseX, mouseY)) {
-            tip = text("light_hint", text("tail_light"), text(TrainDrivingClient.riddenVehicle().isTailLightOn() ? "light_on" : "light_off"));
+            tip = lightHint(false);
         } else if (layout.controlPanel().contains(mouseX, mouseY)) {
             tip = TrainControlPanel.hint();
         } else if (layout.leftDoor().contains(mouseX, mouseY)) {
@@ -566,7 +594,7 @@ public final class TrainDrivingOverlay {
             draggingPower = layout.power().contains(mouseX, mouseY);
             TrainDrivingClient.send(draggingPower ? Action.POWER_HANDLE_BEGIN : Action.BRAKE_HANDLE_BEGIN);
             var box = draggingPower ? layout.power() : layout.brake();
-            int count = draggingPower ? state.powerNotches() : TrainControlProfile.BRAKE_NOTCHES;
+            int count = draggingPower ? state.powerNotches() : state.brakeNotches();
             requestedNotch = draggingPower ? state.powerNotch() : state.brakeNotch();
             int position = handlePosition(box, requestedNotch, count);
             var grip = handleGrip(box, position);
@@ -574,14 +602,13 @@ public final class TrainDrivingOverlay {
             drag(mouseY);
             return;
         }
+        boolean head = layout.headLight().contains(mouseX, mouseY);
         Action action = null;
         if (layout.emergency().contains(mouseX, mouseY) && (!state.emergency() || state.speed() == 0)) {
             action = state.emergency() ? Action.EMERGENCY_RELEASE : Action.EMERGENCY_APPLY;
-        } else if (layout.headLight().contains(mouseX, mouseY)) {
-            TrainDrivingClient.toggleLight(true);
-            return;
-        } else if (layout.tailLight().contains(mouseX, mouseY)) {
-            TrainDrivingClient.toggleLight(false);
+        } else if (head || layout.tailLight().contains(mouseX, mouseY)) {
+            var lights = irLights();
+            if (lights == null || lights.hasSwitch(head)) TrainDrivingClient.toggleLight(head);
             return;
         } else if (layout.leftDoor().contains(mouseX, mouseY)) {
             action = TrainDrivingClient.riddenVehicle().isDoorOpen(TrainDrivingClient.doorSide(VehicleDoor.LEFT))
@@ -629,7 +656,7 @@ public final class TrainDrivingOverlay {
         if (state.emergency()) { release(); return; }
         boolean power = draggingPower;
         var box = power ? layout.power() : layout.brake();
-        int count = power ? state.powerNotches() : TrainControlProfile.BRAKE_NOTCHES;
+        int count = power ? state.powerNotches() : state.brakeNotches();
         int target = handleTarget(box, mouseY, count);
         if (target != requestedNotch) {
             requestedNotch = target;

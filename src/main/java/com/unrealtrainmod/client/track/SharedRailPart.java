@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.client.GpuResidency;
 import com.unrealtrainmod.client.GpuModel;
 import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.ModelUploads;
@@ -48,7 +49,7 @@ final class SharedRailPart implements AutoCloseable {
     boolean boundsReady() {
         if (bounds != null || failed) return true;
         if (pendingBounds == null) {
-            var ticket = ModelPreparation.geometry(this::bounds, ignored -> 48L, ignored -> {});
+            var ticket = ModelPreparation.track(this::bounds, ignored -> 48L, ignored -> {});
             if (ticket == null) return false;
             pendingBounds = ticket;
             ticket.whenReady(() -> {
@@ -64,7 +65,7 @@ final class SharedRailPart implements AutoCloseable {
     }
     void upload(TrackRenderStats stats) {
         if (gpu != null || failed || pending != null) return;
-        pending = ModelPreparation.geometry(this::prepare, Prepared::bytes, Prepared::close);
+        pending = ModelPreparation.track(this::prepare, Prepared::bytes, Prepared::close);
         if (pending == null) return;
         int version = generation;
         ModelUploads.enqueue(() -> {
@@ -77,6 +78,7 @@ final class SharedRailPart implements AutoCloseable {
                 ModelUploads.commit(() -> {
                     if (version != generation) return;
                     storage = upload.finish(); gpu = storage.part(batch).mesh(); upload.close(); upload = null;
+                    GpuResidency.pinned(storage, storage.byteSize());
                     long size = pending.value().bytes(); pending.close(); pending = null;
                     if (stats != null) stats.uploaded((int)size, 0, (int)size);
                 });

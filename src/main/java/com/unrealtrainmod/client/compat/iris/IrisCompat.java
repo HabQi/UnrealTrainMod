@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.compat.iris;
 
+import com.unrealtrainmod.client.GpuMemory;
 import com.unrealtrainmod.client.track.ClientTrackCache;
 import com.unrealtrainmod.client.track.TrackWorldRenderer;
 import com.mojang.blaze3d.vertex.VertexFormat;
@@ -197,14 +198,18 @@ public final class IrisCompat {
         com.unrealtrainmod.client.ModelUploads.beginFrame();
         IrisBatch.publish();
         IrisMaterials.publish();
-        if (active) com.unrealtrainmod.client.ClientModelManager.INSTANCE.prewarmIris();
+        if (active && !GpuMemory.constrained()) com.unrealtrainmod.client.ClientModelManager.INSTANCE.prewarmIris();
         IrisRenderStats.beginFrame();
+        IrisShadowStats.beginFrame(active && Minecraft.getInstance().level != null);
         TrackWorldRenderer.beginFrame();
         com.unrealtrainmod.client.wiring.WiringRenderCache.beginFrame();
         com.unrealtrainmod.client.texture.PbrLoadQueue.beginFrame(active);
     }
 
     public static void onFramePost(RenderFrameEvent.Post event) {
+        IrisShadowStats.endFrame();
+        if (active) IrisModelRenderer.finishBatchStats();
+        com.unrealtrainmod.client.ModelUploads.endFrame();
         if (Minecraft.getInstance().level != null) {
             if (active) IrisGeometryCache.endFrame();
             TrackWorldRenderer.endFrame();
@@ -225,7 +230,9 @@ public final class IrisCompat {
                     minecraft.levelRenderer, new com.mojang.blaze3d.vertex.PoseStack(),
                     new Matrix4f((Matrix4f) modelView.invoke()), new Matrix4f((Matrix4f) projection.invoke()),
                     0, minecraft.getTimer(), minecraft.gameRenderer.getMainCamera(), (Frustum) frustum.invoke());
-            TrackWorldRenderer.renderShadow(event);
+            try (var timer = IrisShadowStats.timeTrack()) {
+                TrackWorldRenderer.renderShadow(event);
+            }
             com.unrealtrainmod.client.wiring.WiringClient.renderShadow(event);
         } catch (RuntimeException | Error exception) {
             throw exception;

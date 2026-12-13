@@ -98,7 +98,7 @@ final class TrackPreparation {
         double gauge = entry.data.gauge();
         var snapshot = entry.staticSnapshot;
         var requests = List.copyOf(missing);
-        entry.preparation = ModelPreparation.geometry(() -> {
+        entry.preparation = ModelPreparation.track(() -> {
             var result = new ArrayList<OrdinaryMesh>(requests.size());
             for (var request : requests) {
                 try {
@@ -169,7 +169,7 @@ final class TrackPreparation {
             var doubleSlip = entry.doubleSlipState;
             boolean nativeFailed = entry.nativeFailed;
             // Retain the state while the worker reads its immutable fixed geometry.
-            entry.preparation = ModelPreparation.geometry(() -> {
+            entry.preparation = ModelPreparation.track(() -> {
                 var result = new Result();
                 try (var trace = NativeTurnoutLoading.start("background", data.modelId(), data.id());
                      var operation = NativeTurnoutLoading.open(trace, "geometry/completeAssembly")) {

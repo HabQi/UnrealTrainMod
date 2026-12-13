@@ -16,6 +16,7 @@ final class TextureAlpha {
     private final int width, height, stride;
     private final int constantMask;
     private final int[] partial, opaque;
+    private boolean faintTexels;
 
     TextureAlpha(int mask) {
         width = height = stride = 0;
@@ -46,6 +47,7 @@ final class TextureAlpha {
             for (int x = 0; x < width; x++) {
                 int alpha = image.getPixelRGBA(x, y) >>> 24;
                 if (backing == null) {
+                    if (alpha > 0 && alpha < 26) faintTexels = true;
                     if (alpha >= 26 && alpha < 255) partialRow++;
                     if (alpha == 255) opaqueRow++;
                 } else if (alpha >= 26 && (backing.getPixelRGBA(x, y) >>> 24) != 255) {
@@ -81,6 +83,27 @@ final class TextureAlpha {
         return blend ? (solid ? RenderCategory.MIXED : RenderCategory.BLEND) : RenderCategory.CUTOUT;
     }
 
+    /** Refine the UV box once, at bake time only. Each subtriangle retains the wrapped texel border. */
+    boolean lightMayContribute(float[] v, int[] colors, int a, int b, int c) {
+        if (((colors[a] | colors[b] | colors[c]) >>> 24) == 0) return false;
+        if (constantMask >= 0) return constantMask != 0;
+        if (triangleMask(v, a, b, c) == 0) return false;
+        // Preserve the existing threshold decision when a texture also contains faint nonzero alpha.
+        if (faintTexels) return true;
+        double ax = v[a * 8 + 3], ay = v[a * 8 + 4], bx = v[b * 8 + 3], by = v[b * 8 + 4];
+        double cx = v[c * 8 + 3], cy = v[c * 8 + 4];
+        double abx = (ax + bx) * 0.5, aby = (ay + by) * 0.5;
+        double bcx = (bx + cx) * 0.5, bcy = (by + cy) * 0.5;
+        double cax = (cx + ax) * 0.5, cay = (cy + ay) * 0.5;
+        return covered(ax, ay, abx, aby, cax, cay) || covered(bx, by, bcx, bcy, abx, aby)
+                || covered(cx, cy, cax, cay, bcx, bcy) || covered(abx, aby, bcx, bcy, cax, cay);
+    }
+
+    private boolean covered(double ax, double ay, double bx, double by, double cx, double cy) {
+        return mask(Math.min(ax, Math.min(bx, cx)), Math.min(ay, Math.min(by, cy)),
+                Math.max(ax, Math.max(bx, cx)), Math.max(ay, Math.max(by, cy)), false) != 0;
+    }
+
     /** A paired table marks light texels where the corresponding base texel cannot write opaque depth. */
     boolean lightHasOpaqueBacking(float[] vertices, int a, int b, int c) {
         return triangleMask(vertices, a, b, c) == 0;
@@ -103,15 +126,15 @@ final class TextureAlpha {
         return mask(minU, minV, maxU, maxV, requireFull);
     }
 
-    private int mask(float minU, float minV, float maxU, float maxV, boolean requireFull) {
+    private int mask(double minU, double minV, double maxU, double maxV, boolean requireFull) {
         // Inclusive texel bounds, expanded by one texel on each side. Long/double arithmetic avoids UV overflow.
-        double x0 = Math.floor((double)minU * width) - 1;
-        double y0 = Math.floor((double)minV * height) - 1;
-        double xLength = Math.floor((double)maxU * width) + 2 - x0;
-        double yLength = Math.floor((double)maxV * height) + 2 - y0;
+        double x0 = Math.floor(minU * width) - 1;
+        double y0 = Math.floor(minV * height) - 1;
+        double xLength = Math.floor(maxU * width) + 2 - x0;
+        double yLength = Math.floor(maxV * height) + 2 - y0;
         // At extreme UV magnitudes a double cannot resolve individual texels. Query the full axis instead.
-        if (Math.max(Math.abs((double)minU * width), Math.abs((double)maxU * width)) >= 0x1p50) xLength = width;
-        if (Math.max(Math.abs((double)minV * height), Math.abs((double)maxV * height)) >= 0x1p50) yLength = height;
+        if (Math.max(Math.abs(minU * width), Math.abs(maxU * width)) >= 0x1p50) xLength = width;
+        if (Math.max(Math.abs(minV * height), Math.abs(maxV * height)) >= 0x1p50) yLength = height;
         int nx = (int)Math.min(width, xLength), ny = (int)Math.min(height, yLength);
         int x = nx == width ? 0 : wrapped(x0, width);
         int y = ny == height ? 0 : wrapped(y0, height);

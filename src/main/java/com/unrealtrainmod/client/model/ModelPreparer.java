@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.model;
 
+import com.unrealtrainmod.client.GpuMemory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -49,7 +50,7 @@ public final class ModelPreparer {
     /** Base images belong to this reload; PBR descriptions do not decode auxiliary images. */
     public record PreparedReload(Map<ModelSource, PreparedModel> sources,
                                  Map<ModelSource, Map<String, VehicleLivery>> liveries,
-                                 List<VehicleDefinition> vehicles, Map<ResourceLocation, PreparedTexture> images) {}
+                                 List<VehicleDefinition> vehicles, Map<ResourceLocation, PreparedTexture> images, VehicleGeometryPool geometry) {}
 
     private record ClassifiedSource(List<ModelPart> parts, List<IrModelComponent> irComponents, List<String> materialNames,
                                     boolean voxelLod) {}
@@ -94,7 +95,7 @@ public final class ModelPreparer {
             }
         }
         LOGGER.info("Vehicle decal offset enabled={}", decals);
-        var options = new GeometryOptions(ClientConfig.ELIMINATE_CONTACT_FACES.get(), ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get());
+        var options = new GeometryOptions(ClientConfig.ELIMINATE_CONTACT_FACES.get(), GpuMemory.textureSize());
         try (var cache = new ModelCache("vehicles"); var atlasCache = new ModelCache("vehicle atlas");
              var textures = new TexturePool(options.maxTextureSize());
              var staging = new VehicleGeometryStaging()) {
@@ -129,6 +130,7 @@ public final class ModelPreparer {
             var regions = atlas.build(textures, options.maxTextureSize());
             LOGGER.info("Vehicle atlas inputs: reusedSources={} rebuiltSources={}", atlasHits, pending.size() - atlasHits);
             var prepared = new HashMap<ModelSource, PreparedModel>();
+            var geometry = new VehicleGeometryPool();
             var iterator = pending.entrySet().iterator();
             while (iterator.hasNext()) {
                 checkCancelled();
@@ -138,7 +140,7 @@ public final class ModelPreparer {
                 iterator.remove();
                 try {
                     var classified = restoreSource(source, staged, staging, textures, cache, options);
-                    prepared.put(source, prepareSource(source, classified.parts(), classified.irComponents(), classified.materialNames(),
+                    prepared.put(source, prepareSource(geometry, source, classified.parts(), classified.irComponents(), classified.materialNames(),
                             classified.voxelLod(), regions, actions.getOrDefault(source, List.of()),
                             bodies.contains(source) && !otherRoles.contains(source),
                             irDefinitions.getOrDefault(source, Set.of()), irPreparer,
@@ -153,8 +155,11 @@ public final class ModelPreparer {
             checkCancelled();
             var vehicles = definitions.stream().filter(definition -> definition.parts().stream()
                     .allMatch(instance -> prepared.containsKey(instance.source()))).toList();
+            if (vehicles.stream().anyMatch(v -> v.rtmControls() != null && !v.rtmControls().forwardLights().isEmpty()))
+                textures.registerRtmFlare();
+            geometry.log();
             return new PreparedReload(Map.copyOf(prepared), textures.liveries(), vehicles,
-                    textures.takeImages(prepared.values(), regions.keySet()));
+                    textures.takeImages(prepared.values(), regions.keySet()), geometry);
         }
     }
 
@@ -328,8 +333,7 @@ public final class ModelPreparer {
                         var opaqueLights = new IntArrayList();
                         var otherLights = new IntArrayList();
                         for (int i = 0; i < indices.length; i += 3) {
-                            if (lightAlpha.classify(original.vertices(), original.colors(),
-                                    indices[i], indices[i + 1], indices[i + 2], true, MaterialRenderMode.TRANSLUCENT) != null) {
+                            if (lightAlpha.lightMayContribute(vertices, vertexColors, indices[i], indices[i + 1], indices[i + 2])) {
                                 // This light pass has opaqueBacking; lightBacking also requires mixedBacking.
                                 @SuppressWarnings("null")
                                 boolean onOpaque = emissive && (opaqueBacking.get(i / 3)
@@ -390,7 +394,7 @@ public final class ModelPreparer {
                 scripted ? imported.materialNames() : List.of(), voxelLod);
     }
 
-    private static PreparedModel prepareSource(ModelSource source, List<ModelPart> parts,
+    private static PreparedModel prepareSource(VehicleGeometryPool geometry, ModelSource source, List<ModelPart> parts,
                                                List<IrModelComponent> irComponents, List<String> materialNames, boolean voxelLod,
                                                Map<ResourceLocation, TextureAtlas.Region> regions,
                                                List<VehicleActions> actions, boolean detectDecals, Set<IrVehicleDefinition> irDefinitions,
@@ -485,7 +489,8 @@ public final class ModelPreparer {
                 source.model(), beforeAtlas, mergedVisible.size());
         return new PreparedModel(merged.parts(), visibleSelection, Map.copyOf(bodySelections),
                 Collections.unmodifiableMap(actionSelections), Map.copyOf(partsByName), irBindings,
-                Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), packageDigest, voxelLod, scriptModel);
+                Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), packageDigest, voxelLod, scriptModel,
+                geometry.prepare(allBatches, false));
     }
 
     /** Resolve one ordered selection per node; repeated names intentionally retain repeated geometry. */

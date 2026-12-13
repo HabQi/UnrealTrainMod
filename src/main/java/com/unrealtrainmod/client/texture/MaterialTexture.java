@@ -37,9 +37,36 @@ public final class MaterialTexture extends AbstractTexture {
     private ModelPreparation.Ticket<Decoded> decode;
     private long pixelsUsedFrame = Long.MIN_VALUE;
     private boolean uploaded;
+    private int width, height;
+
+    /** Base RGBA8 storage only. Reading statistics must never request pixels or allocate texture storage. */
+    public record ArrayShape(int width, int height, boolean blur) {}
+    public static ArrayShape arrayShape(ResourceLocation id) {
+        var texture = Minecraft.getInstance().getTextureManager().getTexture(id, null);
+        return texture instanceof MaterialTexture material && material.uploaded
+                ? new ArrayShape(material.width, material.height, material.blur) : null;
+    }
     private boolean pending, uploadFailed, restoreFailed;
     private int uploadRow, generation;
     private int readers;
+    private boolean previewOnly;
+    private ModelUploads.Task previewTask;
+    private GpuResidency.Reservation reservation;
+
+    private void allocate(int texture) {
+        width = pixels.getWidth();
+        height = pixels.getHeight();
+        reservation = new GpuResidency.Reservation((long)width * height * 4, false);
+        TextureUtil.prepareImage(texture, width, height);
+    }
+
+    private void publishStorage() {
+        reservation.close();
+        reservation = null;
+        previewTask = null;
+        GpuResidency.uploaded(this, GpuResidency.Kind.BASE_TEXTURE,
+                (long)width * height * 4, this::releaseId, null, previewOnly ? 0 : 3);
+    }
 
     public MaterialTexture(PreparedTexture prepared) {
         this(prepared, TexturePixelCache.VEHICLE);
@@ -110,7 +137,7 @@ public final class MaterialTexture extends AbstractTexture {
             return true;
         }
         if (decode == null) {
-            decode = ModelPreparation.geometry(() -> decode(source),
+            decode = ModelPreparation.texture(() -> decode(source),
                     value -> PreparedTexture.bytes(value.image()), value -> value.image().close());
             if (decode != null) decode.whenReady(this::publishPixels);
         }
@@ -161,9 +188,11 @@ public final class MaterialTexture extends AbstractTexture {
     @Override public void load(ResourceManager resources) {}
 
     /** Model dependencies request storage without forcing getId() to upload the complete image. */
-    public static boolean ready(ResourceLocation id) {
+    public static boolean ready(ResourceLocation id) { return ready(id, false); }
+
+    public static boolean ready(ResourceLocation id, boolean preview) {
         var texture = Minecraft.getInstance().getTextureManager().getTexture(id);
-        return !(texture instanceof MaterialTexture material) || material.requestReady();
+        return !(texture instanceof MaterialTexture material) || material.requestReady(preview);
     }
 
     public static boolean failed(ResourceLocation id) {
@@ -171,15 +200,23 @@ public final class MaterialTexture extends AbstractTexture {
         return texture instanceof MaterialTexture material && (material.uploadFailed || material.restoreFailed);
     }
 
-    public boolean requestReady() {
-        GpuResidency.used(this);
+    public boolean requestReady() { return requestReady(false); }
+
+    private boolean requestReady(boolean preview) {
+        if (previewOnly && !preview) {
+            if (previewTask != null) ModelUploads.promote(previewTask);
+            previewTask = null;
+            previewOnly = false;
+            GpuResidency.worldUse(this, false);
+        } else GpuResidency.used(this);
         if (material != null) material.used();
         if (uploaded || uploadFailed) return true;
         if (!pending) {
             if (!requestPixels()) return false;
             pending = true;
             int version = generation;
-            ModelUploads.enqueue(() -> {
+            previewOnly = preview;
+            ModelUploads.Task task = () -> {
                 if (version != generation || !OWNED.contains(this)) return true;
                 int rows = Math.min(pixels.getHeight() - uploadRow,
                         Math.max(1, ModelUploads.SLICE_BYTES / (pixels.getWidth() * 4)));
@@ -189,30 +226,30 @@ public final class MaterialTexture extends AbstractTexture {
                     ModelUploads.commit(() -> {
                         if (version != generation || !OWNED.contains(this)) return;
                         uploaded = true; pending = false;
-                        GpuResidency.uploaded(this, GpuResidency.Kind.BASE_TEXTURE,
-                                (long)pixels.getWidth() * pixels.getHeight() * 4, this::releaseId);
+                        publishStorage();
                     });
                 } catch (RuntimeException exception) {
                     releaseId(); uploadFailed = true;
                     org.slf4j.LoggerFactory.getLogger(MaterialTexture.class).warn("Cannot stage model texture; using standard upload", exception);
                 }
                 return true;
-            });
+            };
+            if (preview) { previewTask = task; ModelUploads.enqueuePreview(task); }
+            else ModelUploads.enqueue(task);
         }
         return false;
     }
 
     private void uploadRows(int rows) {
-        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        try {
+        try (var state = new TextureUploadState()) {
             int texture = super.getId();
-            if (uploadRow == 0) TextureUtil.prepareImage(texture, pixels.getWidth(), pixels.getHeight());
+            if (uploadRow == 0) allocate(texture);
             RenderSystem.bindTexture(texture);
             pixels.upload(0, 0, uploadRow, 0, uploadRow, pixels.getWidth(), rows, blur, false, false, false);
             uploadRow += rows;
             super.setFilter(blur, false);
             repeatBoundTexture();
-        } finally { RenderSystem.bindTexture(previous); }
+        }
     }
 
     @Override public int getId() {
@@ -223,21 +260,17 @@ public final class MaterialTexture extends AbstractTexture {
         int texture = super.getId();
         if (!uploaded && !pending) {
             usePixels();
-            int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-            try {
-                TextureUtil.prepareImage(texture, pixels.getWidth(), pixels.getHeight());
+            try (var state = new TextureUploadState()) {
+                allocate(texture);
                 RenderSystem.bindTexture(texture);
                 pixels.upload(0, 0, 0, false);
                 uploaded = true;
                 super.setFilter(blur, false);
                 repeatBoundTexture();
-                GpuResidency.uploaded(this, GpuResidency.Kind.BASE_TEXTURE,
-                        (long) pixels.getWidth() * pixels.getHeight() * 4, this::releaseId);
+                publishStorage();
             } catch (RuntimeException | Error exception) {
                 releaseId();
                 throw exception;
-            } finally {
-                RenderSystem.bindTexture(previous);
             }
         }
         GpuResidency.used(this);
@@ -256,8 +289,10 @@ public final class MaterialTexture extends AbstractTexture {
             return;
         }
         IrisPbrBridge.invalidate(id);
+        if (reservation != null) { reservation.close(); reservation = null; }
         GpuResidency.released(this);
         uploaded = pending = false;
+        previewTask = null; previewOnly = false;
         uploadRow = 0; generation++;
         super.releaseId();
     }

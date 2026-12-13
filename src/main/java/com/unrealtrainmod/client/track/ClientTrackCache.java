@@ -531,7 +531,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
             if (currentSnapshot != null && movement == capturedMovement) return;
             captureTick = INSTANCE.ticks;
             var model = ClientRailModelManager.INSTANCE.model(owner.data.modelId());
-            var snapshot = assemblyScript.captureAssemblyDynamic(movement, model.scaleForGauge(owner.data.gauge()), model.period());
+            var snapshot = assemblyScript.captureAssemblyDynamic(movement, model.scaleForGauge(owner.data.gauge()));
             if (snapshot == null) { owner.failScripts(this, "dynamic capture", null); return; }
             previousSnapshot = currentSnapshot;
             previousSnapshotTime = currentSnapshotTime;

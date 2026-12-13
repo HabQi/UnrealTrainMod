@@ -32,7 +32,7 @@ public final class IrisMaterials {
                 var base = (MaterialTexture)Minecraft.getInstance().getTextureManager().getTexture(original);
                 var lease = base.retainPixels();
                 if (lease == null) return false;
-                ticket = com.unrealtrainmod.client.ModelPreparation.geometry(() -> masked(lease.image(), mask),
+                ticket = com.unrealtrainmod.client.ModelPreparation.texture(() -> masked(lease.image(), mask),
                         image -> (long)image.getWidth() * image.getHeight() * 4, NativeImage::close);
                 if (ticket == null) { lease.close(); return false; }
                 ticket.onRelease(lease::close); PENDING.put(key, ticket);

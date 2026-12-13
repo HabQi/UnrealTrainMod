@@ -4,20 +4,19 @@
  */
 package com.unrealtrainmod.client.texture;
 
+import com.unrealtrainmod.client.GpuMemory;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.TextureUtil;
-import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.GpuResidency;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.slf4j.LoggerFactory;
-import org.lwjgl.opengl.GL11;
 
 /** Base and alpha-derived textures share these channels; Iris owns independently closeable views. */
 final class PbrMaterial {
     private final PbrSource source;
-    private final ClientConfig.PbrQuality quality = ClientConfig.PBR_QUALITY.get();
+    private final ClientConfig.PbrQuality quality = GpuMemory.pbr();
     private final Slot[] slots = new Slot[2];
     private final PbrLoadQueue.Job[] loads = new PbrLoadQueue.Job[2];
     private final boolean[] failed = new boolean[2];
@@ -56,9 +55,12 @@ final class PbrMaterial {
         loads[index] = null;
         if (image == null) { failed[index] = true; return; }
         long start = System.nanoTime();
-        int previous = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        try {
-            var slot = new Slot(new ImageTexture(image, blur), (long)image.getWidth() * image.getHeight() * 4);
+        try (var state = new TextureUploadState()) {
+            long size = (long)image.getWidth() * image.getHeight() * 4;
+            Slot slot;
+            try (var allocation = new GpuResidency.Reservation(size, false)) {
+                slot = new Slot(new ImageTexture(image, blur), size);
+            }
             slots[index] = slot;
             PbrStats.uploaded(slot.bytes);
             long bytes = 0;
@@ -70,7 +72,6 @@ final class PbrMaterial {
             LoggerFactory.getLogger(PbrMaterial.class).warn("Cannot upload PBR {} texture; using Iris default", channel, exception);
             return;
         } finally {
-            RenderSystem.bindTexture(previous);
             PbrStats.uploadedCpu(start);
         }
         // Discard cached default holders only after the shared channel is ready.

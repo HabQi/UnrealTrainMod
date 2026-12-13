@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.renderer.instancing;
 
+import com.unrealtrainmod.client.GpuMemory;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.RenderCategory;
@@ -69,7 +70,7 @@ public final class InstancingStats implements AutoCloseable {
 
     public void beginFrame() {
         long now = System.nanoTime();
-        String mode = ClientConfig.TRANSLUCENT_RENDER_MODE.get() == ClientConfig.TranslucentRenderMode.PERFORMANCE
+        String mode = GpuMemory.transparency() == ClientConfig.TranslucentRenderMode.PERFORMANCE
                 ? "staticMaterial" : "sorted";
         if (windowStart == 0 || now - lastFrame > IDLE_RESET
                 || !transparency.equals(mode)) {

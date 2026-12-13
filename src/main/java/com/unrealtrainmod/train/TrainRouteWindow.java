@@ -168,6 +168,21 @@ final class TrainRouteWindow {
         return TrackTransitionResolver.isRouteEnabled(graph, route.connections().subList(occupied.first(), occupied.end()), context);
     }
 
+    /** A longer preview must never rebase the live route or choose a different occupied occurrence. */
+    TrainRouteWindow lookahead(TrackGraph graph, TrainConsist train, int direction, double distance) {
+        var span = span(train);
+        double before = direction < 0 ? Math.max(0, distance - span.min()) : 0;
+        double after = direction > 0 ? Math.max(0, distance - (route.getLength() - span.max())) : 0;
+        if (before == 0 && after == 0) return this;
+        var extension = TrackRoute.extend(graph, route.connections(), before, after, context(train, true));
+        var preview = new TrainRouteWindow(graph, extension.route(), 0,
+                extension.startBoundary(), extension.endBoundary(), preparedSpeed);
+        var reference = sampler.locate(progress);
+        preview.setProgress(preview.sampler.distance(new TrackCursor(
+                reference.segmentIndex() + extension.prefixCount(), reference.distance())));
+        return preview;
+    }
+
     TrainRouteWindow copyAt(TrackGraph graph, double reference) {
         var copy = new TrainRouteWindow(graph, route, reference, startBoundary, endBoundary, preparedSpeed);
         copy.requestRefresh();

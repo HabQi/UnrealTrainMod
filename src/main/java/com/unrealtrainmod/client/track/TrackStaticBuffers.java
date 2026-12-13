@@ -4,6 +4,8 @@
  */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.client.GpuMemory;
+import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -12,7 +14,7 @@ import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.ModelUploads;
-import com.unrealtrainmod.client.StagedVertexBuffer;
+import com.unrealtrainmod.client.VertexBufferBinding;
 import com.mojang.blaze3d.vertex.MeshData;
 import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import java.nio.ByteBuffer;
@@ -39,27 +41,33 @@ import net.minecraft.world.level.ChunkPos;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
-/** Chunk/material pages with source-local visibility and transactional replacement of range views. */
+/** Region/material pages with source-local visibility and transactional replacement of range views. */
 final class TrackStaticBuffers implements AutoCloseable {
     static final TrackStaticBuffers WORLD = new TrackStaticBuffers(false);
     private static final int MAX_REFERENCES = 262_143;
     private static final int[] QUAD_INDICES = {0, 1, 2, 2, 3, 0};
     private static final int[] IRIS_CORNERS = {0, 1, 2, 0, 2, 3};
 
-    private record Key(long chunk, RenderType type, int source, int structure, TrackStaticMesh.PageDomain domain) {}
-    record Range(Page page, int first, int count, int storedVertices) {}
+    private record Key(long chunk, RenderType type, int source, int structure, TrackStaticMesh.PageDomain domain, int slot) {}
+    record Range(Page page, int first, int count, int storedVertices, long sourceChunk) {}
 
     static final class Page implements AutoCloseable {
         final TrackPageBuffer buffer;
         final TrackLightBuffer light;
         final RenderType type;
         final TrackVector origin;
+        private static long sequence;
+        final long order = sequence++;
         final long chunk;
+        final boolean regional;
+        final GpuResidency.Reservation reservation;
         final int source, structure, vertexBytes, indexBytes;
         final TrackStaticMesh.PageDomain domain;
         long requested;
         Page(Group group, int vertexBytes, int indexBytes,
-             TrackPageBuffer buffer, TrackLightBuffer light) {
+             TrackPageBuffer buffer, TrackLightBuffer light, GpuResidency.Reservation reservation) {
+            this.reservation = reservation;
+            regional = group.regional;
             this.buffer = buffer;
             this.light = light;
             type = group.key.type();
@@ -73,6 +81,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
         long byteSize() { return (long)vertexBytes + indexBytes + light.byteSize(); }
         @Override public void close() {
+            reservation.close();
             try { light.close(); }
             finally { buffer.close(); }
         }
@@ -80,6 +89,7 @@ final class TrackStaticBuffers implements AutoCloseable {
 
     private static final class Part {
         final TrackStaticMesh owner;
+        final long sourceChunk;
         final Group group;
         final IndexedMesh rail;
         final TrackMeshData nativeData;
@@ -89,7 +99,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         private final Vector3f normal = new Vector3f();
         private float nx, ny, nz;
         Part(TrackStaticMesh owner, Group group, IndexedMesh rail, TrackMeshData nativeData, int[] nativeTriangles) {
-            this.owner = owner; this.group = group; this.rail = rail; this.nativeData = nativeData;
+            this.owner = owner; sourceChunk = chunkOf(owner); this.group = group; this.rail = rail; this.nativeData = nativeData;
             this.nativeTriangles = nativeTriangles;
         }
         int count() {
@@ -141,8 +151,10 @@ final class TrackStaticBuffers implements AutoCloseable {
         List<Page> pages = List.of();
         Build pending;
         boolean dirty = true, failed;
-        long requested, lastRequestedFrame, lastRequestedNanos;
-        Group(Key key) {
+        long requested, references;
+        final boolean regional;
+        Group(Key key, boolean regional) {
+            this.regional = regional;
             this.key = key;
             origin = new TrackVector((double)ChunkPos.getX(key.chunk()) * 16, 0,
                     (double)ChunkPos.getZ(key.chunk()) * 16);
@@ -152,6 +164,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             if (pending != null) { pending.close(); pending = null; }
         }
         void releasePages() {
+            GpuResidency.released(this);
             pages.forEach(Page::close);
             pages = List.of();
             for (var part : parts) part.ranges = List.of();
@@ -234,6 +247,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         TrackLightBuffer light;
         int phase, offset, vertexBytes;
         boolean transferred;
+        GpuResidency.Reservation reservation;
         PageUpload(PreparedPage prepared, Group group, boolean iris, boolean fullBright) {
             this.prepared = prepared; this.group = group; this.iris = iris; this.fullBright = fullBright;
         }
@@ -247,13 +261,14 @@ final class TrackStaticBuffers implements AutoCloseable {
             if (phase == 2) amount = Math.min(8192, prepared.colors.length - offset) * 4;
             final int size = amount;
             return ModelUploads.run(size, () -> {
-                try (var binding = new StagedVertexBuffer.Binding()) {
+                try (var binding = new VertexBufferBinding()) {
                     if (buffer == null) initialize(stride);
                     if (phase == 0) {
                         if (iris) {
                             int[] identity = IrisCompat.currentIdentity();
                             long start = System.nanoTime();
-                            try (var bytes = new ByteBufferBuilder(Math.max(256, size))) {
+                            try {
+                                var bytes = ModelUploads.workspace();
                                 IrisCompat.restoreTrackIdentity(new int[3]);
                                 var builder = new BufferBuilder(bytes, VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.NEW_ENTITY);
                                 for (int i = offset / stride; i < (offset + size) / stride; i++) emit(builder, i);
@@ -276,8 +291,10 @@ final class TrackStaticBuffers implements AutoCloseable {
             });
         }
         private void initialize(int stride) {
-            buffer = new TrackPageBuffer(iris);
             vertexBytes = Math.multiplyExact(prepared.colors.length, stride);
+            reservation = new GpuResidency.Reservation((long)vertexBytes + (iris ? 0 : prepared.indices.capacity())
+                    + (long)prepared.colors.length * 4, !group.pages.isEmpty());
+            buffer = new TrackPageBuffer(iris);
             if (iris) {
                 int[] identity = IrisCompat.currentIdentity();
                 try (var bytes = new ByteBufferBuilder(stride * 3)) {
@@ -312,10 +329,12 @@ final class TrackStaticBuffers implements AutoCloseable {
             int indexBytes = iris ? 0 : prepared.indices.capacity();
             if (stats != null) { stats.uploaded(vertexBytes, indexBytes, vertexBytes + indexBytes); stats.pageDomainUpload(group.key.domain(), vertexBytes + indexBytes); }
             if (iris) IrisRenderStats.upload(vertexBytes);
-            return new Page(group, vertexBytes, indexBytes, buffer, light);
+            if (stats != null) stats.sharedPageBuilt(!group.pages.isEmpty());
+            return new Page(group, vertexBytes, indexBytes, buffer, light, reservation);
         }
         @Override public void close() {
             if (!transferred) {
+                if (reservation != null) reservation.close();
                 if (light != null) light.close();
                 if (buffer != null) buffer.close();
             }
@@ -336,7 +355,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         boolean page(Group group, boolean iris, boolean fullBright, ClientLevel level, TrackRenderStats stats) {
             if (pending == null) {
                 int firstPart = partIndex, firstReference = reference;
-                pending = ModelPreparation.geometry(() -> new PreparedPage(parts, firstPart, firstReference, iris,
+                pending = ModelPreparation.track(() -> new PreparedPage(parts, firstPart, firstReference, iris,
                         group.key.source() != TrackRenderStats.NATIVE, group.origin), PreparedPage::bytes, PreparedPage::close);
             }
             if (pending == null || !pending.ready()) return false;
@@ -346,7 +365,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             if (upload.phase == 3) {
                 var page = upload.finish(stats); pages.add(page); upload.close(); upload = null;
                 for (var fragment : data.fragments) ranges.computeIfAbsent(fragment.part(), ignored -> new ArrayList<>())
-                        .add(new Range(page, fragment.first(), fragment.count(), fragment.stored()));
+                        .add(new Range(page, fragment.first(), fragment.count(), fragment.stored(), fragment.part().sourceChunk));
                 partIndex = data.nextPart; reference = data.nextReference;
                 pending.close(); pending = null;
             }
@@ -368,17 +387,14 @@ final class TrackStaticBuffers implements AutoCloseable {
     private boolean iris;
     private boolean requestedBuilds;
     private long view;
-    private long frame, frameNanos;
-    private long lastIdleCheck = System.nanoTime(), lastIdleLog = lastIdleCheck;
+    private long frameNanos, lastIdleLog = System.nanoTime();
     private final long[] evictedPages = new long[2], evictedBytes = new long[2];
     private final IdentityHashMap<TrackStaticMesh, List<Part>> sources = new IdentityHashMap<>();
     private final LinkedHashMap<Key, Group> groups = new LinkedHashMap<>();
-    private final List<Group> requestedGroups = new ArrayList<>();
 
     TrackStaticBuffers(boolean fullBright) { this.fullBright = fullBright; }
 
-    void beginFrame(long frame) {
-        this.frame = frame;
+    void beginFrame() {
         frameNanos = System.nanoTime();
     }
 
@@ -390,7 +406,6 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
         view++;
         requestedBuilds = false;
-        requestedGroups.clear();
     }
 
     void request(TrackStaticMesh mesh, int structure) {
@@ -402,9 +417,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             var group = part.group;
             if (group.requested != view) {
                 group.requested = view;
-                group.lastRequestedFrame = frame;
-                group.lastRequestedNanos = frameNanos;
-                requestedGroups.add(group);
+                if (group.regional) GpuResidency.used(group);
             }
             requestedBuilds |= group.dirty;
             for (var range : part.ranges) range.page().requested = view;
@@ -415,9 +428,9 @@ final class TrackStaticBuffers implements AutoCloseable {
 
     void add(TrackStaticMesh owner, TrackMeshData data, int[] triangles, int structure) {
         var group = group(owner, structure, iris
-                ? IrisRenderTypes.get(ClientModelManager.WHITE, false, false, true) : TrackRenderTypes.OPAQUE);
+                ? IrisRenderTypes.get(ClientModelManager.WHITE, false, false, true) : TrackRenderTypes.OPAQUE, 0);
         var part = new Part(owner, group, null, data, triangles);
-        group.parts.add(part); group.changed();
+        group.parts.add(part); group.references += part.count(); group.changed();
         sources.put(owner, List.of(part));
     }
 
@@ -427,18 +440,61 @@ final class TrackStaticBuffers implements AutoCloseable {
             if (batch.mesh().indices().length == 0) continue;
             var type = iris ? IrisRenderTypes.get(batch.texture(), batch.doubleSided(), false, false)
                     : TrackRenderTypes.textured(batch.texture(), batch.doubleSided());
-            var group = group(owner, structure, type);
+            var group = group(owner, structure, type, batch.mesh().indices().length);
             var part = new Part(owner, group, batch.mesh(), null, null);
-            group.parts.add(part); group.changed(); parts.add(part);
+            group.parts.add(part); group.references += part.count(); group.changed(); parts.add(part);
         }
         sources.put(owner, parts);
     }
 
-    private Group group(TrackStaticMesh owner, int structure, RenderType type) {
+    private static long chunkOf(TrackStaticMesh owner) {
         var origin = owner.origin();
-        long chunk = ChunkPos.asLong((int)Math.floor(origin.x() / 16), (int)Math.floor(origin.z() / 16));
-        var key = new Key(chunk, type, owner.source(), structure, owner.pageDomain());
-        return groups.computeIfAbsent(key, Group::new);
+        return ChunkPos.asLong((int)Math.floor(origin.x() / 16), (int)Math.floor(origin.z() / 16));
+    }
+
+    boolean regional(TrackStaticMesh owner, int structure) {
+        return !fullBright && structure == TrackRenderStats.STRUCTURE_TRACK
+                && owner.source() == TrackRenderStats.RAIL_MODEL;
+    }
+
+    private Group group(TrackStaticMesh owner, int structure, RenderType type, int count) {
+        long chunk = chunkOf(owner);
+        boolean regional = regional(owner, structure);
+        if (regional) chunk = ChunkPos.asLong(ChunkPos.getX(chunk) & ~3, ChunkPos.getZ(chunk) & ~3);
+        // Stable slots bound replacements to one page. Oversize parts own their split pages.
+        for (int slot = 0; ; slot++) {
+            var key = new Key(chunk, type, owner.source(), structure, owner.pageDomain(), slot);
+            var group = groups.get(key);
+            if (group == null) {
+                group = new Group(key, regional);
+                groups.put(key, group);
+                return group;
+            }
+            if (!regional || group.references + count <= MAX_REFERENCES) return group;
+        }
+    }
+
+    private void publish(Group group, Build completed) {
+        if (group.pending != completed) return;
+        boolean replacement = !group.pages.isEmpty();
+        completed.commit(group);
+        group.pending = null;
+        group.dirty = false;
+        long size = 0;
+        for (var page : group.pages) {
+            page.reservation.close();
+            size += page.byteSize();
+            if (replacement) GpuResidency.rebuilt(page.byteSize());
+        }
+        if (group.regional) {
+            int lod = group.key.domain() == TrackStaticMesh.PageDomain.REDUCED_TRACK ? 1 : 0;
+            GpuResidency.uploaded(group, GpuResidency.Kind.TRACK, size, () -> {
+                evictedPages[lod] += group.pages.size();
+                for (var page : group.pages) evictedBytes[lod] += page.byteSize();
+                group.releasePages();
+                group.dirty = true;
+            }, () -> group.pending != null || group.failed, lod == 1 ? 2 : 3);
+        } else GpuResidency.pinned(group, size);
     }
 
     int prepare(ClientLevel level, TrackWorldRenderer.BuildBudget budget, int uploads, TrackRenderStats stats) {
@@ -458,14 +514,10 @@ final class TrackStaticBuffers implements AutoCloseable {
                     if (!progressed) break;
                     if (budget != null) budget.pageFinished(start);
                     uploads--;
-                    if (stats != null) stats.sharedPageBuilt(!group.pages.isEmpty());
                 }
                 if (group.pending != null && group.pending.complete() && !group.pending.committing) {
                     var completed = group.pending; completed.committing = true;
-                    ModelUploads.commit(() -> {
-                        if (group.pending != completed) return;
-                        completed.commit(group); group.pending = null; group.dirty = false;
-                    });
+                    ModelUploads.commit(() -> publish(group, completed));
                 }
             }
             // Pending replacements keep their initial light stream; refresh only pages needed by this view.
@@ -503,8 +555,9 @@ final class TrackStaticBuffers implements AutoCloseable {
         var source = mesh.origin();
         for (var part : parts) for (var range : part.ranges) {
             var page = range.page().origin;
-            // Page vertices are relative to the chunk in X/Z and already world-height in Y.
-            var view = source.x() == page.x() && source.z() == page.z() ? modelView
+            // Derive a single view directly from the camera, avoiding per-chunk rounding differences.
+            var view = range.page().regional ? queue.regionView(range.page())
+                    : source.x() == page.x() && source.z() == page.z() ? modelView
                     : new Matrix4f(modelView).translate((float)(page.x() - source.x()), 0, (float)(page.z() - source.z()));
             queue.addStaticRange(range, view, stats, NativeTurnoutLoading.owner(mesh), lodSample);
         }
@@ -518,6 +571,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         for (var part : parts) {
             var group = part.group;
             group.parts.remove(part);
+            group.references -= part.count();
             group.changed();
             if (group.parts.isEmpty()) {
                 group.close();
@@ -526,26 +580,9 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
     }
 
-    /** Main and shadow views share this clock; queued ranges are finished before the trim. */
     void endFrame() {
-        if (frameNanos - lastIdleCheck < 1_000_000_000L) return;
-        lastIdleCheck = frameNanos;
-        double retention = ClientConfig.GPU_CACHE_RETENTION_SECONDS.get();
-        long idleBefore = frameNanos - (long)(retention * 1_000_000_000L);
         boolean log = ClientConfig.LOG_TRACK_RENDER_STATS.getAsBoolean();
-        for (var group : groups.values()) {
-            var key = group.key;
-            if (key.structure() != TrackRenderStats.STRUCTURE_TRACK || key.source() != TrackRenderStats.RAIL_MODEL
-                    || group.pages.isEmpty() || group.pending != null || group.failed
-                    || group.lastRequestedFrame >= frame - 1 || group.lastRequestedNanos > idleBefore) continue;
-            int lod = key.domain() == TrackStaticMesh.PageDomain.REDUCED_TRACK ? 1 : 0;
-            if (log) {
-                evictedPages[lod] += group.pages.size();
-                for (var page : group.pages) evictedBytes[lod] += page.byteSize();
-            }
-            group.releasePages();
-            group.dirty = true;
-        }
+        double retention = GpuMemory.retention(false);
         if (frameNanos - lastIdleLog < 5_000_000_000L) return;
         if (log && evictedPages[0] + evictedPages[1] != 0) {
             org.slf4j.LoggerFactory.getLogger("UnrealTrainMod/Track").info(
@@ -575,7 +612,6 @@ final class TrackStaticBuffers implements AutoCloseable {
         groups.values().forEach(Group::close);
         groups.clear();
         sources.clear();
-        requestedGroups.clear();
         requestedBuilds = false;
         evictedPages[0] = evictedPages[1] = evictedBytes[0] = evictedBytes[1] = 0;
     }

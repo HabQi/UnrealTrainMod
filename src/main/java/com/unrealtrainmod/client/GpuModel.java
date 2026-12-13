@@ -24,7 +24,6 @@ import java.util.List;
 import java.util.Map;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL30;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL33;
 import org.lwjgl.system.MemoryUtil;
@@ -32,6 +31,7 @@ import org.lwjgl.system.MemoryUtil;
 /** Shared static vertices and canonical indices; only sorted triangle indices change during a scene. */
 public final class GpuModel implements AutoCloseable {
     public record Part(Mesh mesh, int firstIndex) {}
+    public interface Parts { Part part(RenderBatch batch); }
     private record VertexSource(float[] vertices, int[] colors) {}
 
     private final Map<RenderBatch, Part> parts;
@@ -117,6 +117,7 @@ public final class GpuModel implements AutoCloseable {
         private final Map<RenderBatch, Part> parts = new IdentityHashMap<>();
         private int group, offset, vertices, indices;
         private boolean index, transferred;
+        private GpuResidency.Reservation reservation;
         public Upload(Prepared prepared) { this.prepared = prepared; }
         public boolean complete() { return group == prepared.meshes.size(); }
         public boolean step() {
@@ -125,9 +126,8 @@ public final class GpuModel implements AutoCloseable {
             var data = index ? source.indices : source.vertices;
             int count = Math.min(ModelUploads.SLICE_BYTES, data.capacity() - offset);
             if (!ModelUploads.run(count, () -> {
-                int oldVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-                int oldArray = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-                try {
+                try (var binding = new VertexBufferBinding()) {
+                    if (reservation == null) reservation = new GpuResidency.Reservation(prepared.byteSize(), false);
                     if (meshes.size() == group) {
                         var buffer = new RangeVertexBuffer();
                         meshes.add(new Mesh(buffer));
@@ -139,10 +139,6 @@ public final class GpuModel implements AutoCloseable {
                     GlStateManager._glBindBuffer(target, index ? buffer.canonicalIndexBuffer : buffer.staticVertexBuffer);
                     var slice = data.duplicate().position(offset).limit(offset + count).slice();
                     GL15.glBufferSubData(target, offset, slice);
-                } finally {
-                    BufferUploader.invalidate();
-                    GlStateManager._glBindVertexArray(oldVao);
-                    GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, oldArray);
                 }
             })) return false;
             offset += count;
@@ -162,7 +158,10 @@ public final class GpuModel implements AutoCloseable {
             transferred = true;
             return new GpuModel(parts, meshes, vertices, indices);
         }
-        @Override public void close() { if (!transferred) meshes.forEach(Mesh::close); }
+        @Override public void close() {
+            if (reservation != null) reservation.close();
+            if (!transferred) meshes.forEach(Mesh::close);
+        }
     }
 
     public static GpuModel upload(List<RenderBatch> prepared) {
@@ -182,7 +181,7 @@ public final class GpuModel implements AutoCloseable {
         var parts = new IdentityHashMap<RenderBatch, Part>();
         var meshes = new ArrayList<Mesh>();
         int vertices = 0, indices = 0;
-        try {
+        try (var binding = new VertexBufferBinding(); var reservation = new GpuResidency.Reservation(0, false)) {
             for (var group : ordered) {
                 var original = group.getFirst().mesh();
                 var offsets = new IdentityHashMap<IndexedMesh, Integer>();
@@ -198,6 +197,7 @@ public final class GpuModel implements AutoCloseable {
                     int[] selected = entry.getKey().indices();
                     System.arraycopy(selected, 0, canonical, entry.getValue(), selected.length);
                 }
+                reservation.grow((long)original.colors().length * StaticModelShader.FORMAT.getVertexSize() + (long)count * Integer.BYTES);
                 var mesh = new Mesh(uploadMesh(new IndexedMesh(original.vertices(), original.colors(), canonical)));
                 meshes.add(mesh);
                 for (var batch : group) {
@@ -216,8 +216,6 @@ public final class GpuModel implements AutoCloseable {
     private static RangeVertexBuffer uploadMesh(IndexedMesh mesh) {
         int vertexBytes = Math.multiplyExact(mesh.colors().length, StaticModelShader.FORMAT.getVertexSize());
         int indexBytes = Math.multiplyExact(mesh.indices().length, Integer.BYTES);
-        int oldVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-        int oldArray = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         var gpu = new RangeVertexBuffer();
         try (var vertices = new ByteBufferBuilder(vertexBytes); var indices = new ByteBufferBuilder(indexBytes)) {
             ByteBuffer data = MemoryUtil.memByteBuffer(vertices.reserve(vertexBytes), vertexBytes).order(ByteOrder.nativeOrder());
@@ -244,10 +242,6 @@ public final class GpuModel implements AutoCloseable {
         } catch (RuntimeException | Error e) {
             gpu.close();
             throw e;
-        } finally {
-            BufferUploader.invalidate();
-            GlStateManager._glBindVertexArray(oldVao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, oldArray);
         }
     }
 
@@ -432,6 +426,7 @@ public final class GpuModel implements AutoCloseable {
     public void close() {
         RenderSystem.assertOnRenderThread();
         if (!closed) {
+            GpuResidency.released(this);
             meshes.forEach(Mesh::close);
             closed = true;
         }

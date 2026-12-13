@@ -4,12 +4,12 @@
  */
 package com.unrealtrainmod.client.model;
 
+import com.unrealtrainmod.client.GpuMemory;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.ResourceIds;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.unrealtrainmod.client.texture.PreparedTexture;
 import com.unrealtrainmod.UnrealTrainMod;
-import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.texture.TextureSizing;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
@@ -22,13 +22,15 @@ import net.minecraft.resources.ResourceLocation;
 public final class TextureLoader {
     public static final ResourceLocation WHITE = ResourceLocation.fromNamespaceAndPath(
             UnrealTrainMod.MODID, "textures/model/white.png");
+    public static final ResourceLocation RTM_FLARE = ResourceLocation.fromNamespaceAndPath(
+            UnrealTrainMod.MODID, "textures/rtm/vehicle_flare");
     static final ResourceLocation MISSING = ResourceLocation.fromNamespaceAndPath(
             UnrealTrainMod.MODID, "textures/model/missing.png");
 
     private TextureLoader() {}
 
     public static NativeImage readBase(PackageAsset asset) throws IOException {
-        return readBase(asset, ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get());
+        return readBase(asset, GpuMemory.textureSize());
     }
 
     public static NativeImage readBase(PackageAsset asset, int maximum) throws IOException {

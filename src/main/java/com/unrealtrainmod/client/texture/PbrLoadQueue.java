@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.texture;
 
+import com.unrealtrainmod.client.GpuMemory;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.util.ArrayDeque;
 import net.minecraft.Util;
@@ -83,6 +84,7 @@ public final class PbrLoadQueue {
 
     /** Upload at most one channel per frame. A single GL upload is not interruptible. */
     public static void beginFrame(boolean enabled) {
+        if (enabled && GpuMemory.critical()) return;
         if (active != null) {
             if (!active.done()) return;
             var job = active;

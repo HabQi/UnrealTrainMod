@@ -2,13 +2,11 @@
 package com.unrealtrainmod.client;
 
 import com.mojang.blaze3d.platform.GlStateManager;
-import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.MeshData;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import java.nio.ByteBuffer;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL30;
 
 /** Minecraft retains VAO/VBO ownership; static storage is filled in bounded, unpublished slices. */
 public class StagedVertexBuffer extends VertexBuffer {
@@ -28,14 +26,4 @@ public class StagedVertexBuffer extends VertexBuffer {
         GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, offset, data);
     }
     @Override public void draw() { GL11.glDrawArrays(GL11.GL_TRIANGLES, 0, vertices); }
-
-    public static final class Binding implements AutoCloseable {
-        private final int vao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-        private final int array = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-        @Override public void close() {
-            BufferUploader.invalidate();
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, array);
-        }
-    }
 }

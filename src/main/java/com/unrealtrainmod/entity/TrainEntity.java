@@ -252,7 +252,7 @@ public final class TrainEntity extends Entity {
                 .map(Map.Entry::getKey).orElse(null);
     }
 
-    /** Independent authored RTM front/tail texture layers; persisted and tracked for every observer. */
+    /** Per-car switches for RTM texture layers and ungrouped IR lamps, persisted and tracked for every observer. */
     public int lights() { return entityData.get(LIGHTS); }
     public boolean isHeadLightOn() { return (lights() & 1) != 0; }
     public boolean isTailLightOn() { return (lights() & 2) != 0; }

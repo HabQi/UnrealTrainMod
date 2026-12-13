@@ -7,6 +7,7 @@ package com.unrealtrainmod.client;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.network.payload.TrainPassengerPosePayload;
+import com.unrealtrainmod.network.payload.TrainPassengerPosePayload.Action;
 import com.unrealtrainmod.network.payload.TrainPassengerStatePayload;
 import com.unrealtrainmod.train.PassengerPose;
 import net.minecraft.client.KeyMapping;
@@ -20,21 +21,20 @@ import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 import org.lwjgl.glfw.GLFW;
 
-/**
- * Turns key edges into explicit posture requests for anyone walking inside a train. Posture and
- * lying height stay server owned; this class only decides when a request is allowed and how a held
- * height key repeats.
- */
+/** Send posture and height requests for the current ride, including timed key repeats. */
 public final class TrainPassengerPoseClient {
     private static final int HOLD_TICKS = 10;
     private static final int REPEAT_TICKS = 2;
     private static final KeyMapping SIT = key("sit", GLFW.GLFW_KEY_G);
     private static final KeyMapping LIE = key("lie", GLFW.GLFW_KEY_H);
-    private static final KeyMapping LIE_UP = key("lie_up", GLFW.GLFW_KEY_EQUAL);
-    private static final KeyMapping LIE_DOWN = key("lie_down", GLFW.GLFW_KEY_MINUS);
+    private static final KeyMapping REVERSE_LYING = key("reverse_lying", GLFW.GLFW_KEY_Y);
+    // Keep the original binding IDs so existing custom keys survive the upgrade.
+    private static final KeyMapping HEIGHT_UP = key("lie_up", GLFW.GLFW_KEY_EQUAL);
+    private static final KeyMapping HEIGHT_DOWN = key("lie_down", GLFW.GLFW_KEY_MINUS);
     private static int heightDirection;
     private static int holdTicks;
     private static boolean jumpWasDown;
+    private static boolean reverseWasDown;
 
     private TrainPassengerPoseClient() {
     }
@@ -47,8 +47,9 @@ public final class TrainPassengerPoseClient {
     public static void registerKeys(RegisterKeyMappingsEvent event) {
         event.register(SIT);
         event.register(LIE);
-        event.register(LIE_UP);
-        event.register(LIE_DOWN);
+        event.register(REVERSE_LYING);
+        event.register(HEIGHT_UP);
+        event.register(HEIGHT_DOWN);
     }
 
     public static void tick(ClientTickEvent.Post event) {
@@ -60,6 +61,10 @@ public final class TrainPassengerPoseClient {
         }
         boolean sit = consumeClicks(SIT);
         boolean lie = consumeClicks(LIE);
+        boolean reverse = consumeClicks(REVERSE_LYING) && !reverseWasDown;
+        reverseWasDown = REVERSE_LYING.isDown();
+        boolean up = consumeClicks(HEIGHT_UP) || HEIGHT_UP.isDown();
+        boolean down = consumeClicks(HEIGHT_DOWN) || HEIGHT_DOWN.isDown();
         boolean jumpDown = mc.options.keyJump.isDown();
         boolean jumpPressed = consumeClicks(mc.options.keyJump);
         boolean stand = (jumpDown || jumpPressed) && !jumpWasDown;
@@ -67,12 +72,15 @@ public final class TrainPassengerPoseClient {
         PassengerPose requested = stand ? PassengerPose.STANDING
                 : sit ? PassengerPose.SITTING : lie ? PassengerPose.LYING : null;
         if (requested != null) {
-            request(state, requested, 0);
+            request(state, requested, Action.SET_POSE);
             heightDirection = 0;
             holdTicks = 0;
             return;
         }
-        heightKeys(state);
+        if (reverse && state.pose() == PassengerPose.LYING) {
+            request(state, state.pose(), Action.REVERSE_LYING);
+        }
+        heightKeys(state, up == down ? 0 : up ? 1 : -1);
     }
 
     private static boolean consumeClicks(KeyMapping key) {
@@ -81,42 +89,42 @@ public final class TrainPassengerPoseClient {
         return pressed;
     }
 
-    private static void heightKeys(TrainPassengerStatePayload state) {
-        boolean up = LIE_UP.isDown();
-        boolean down = LIE_DOWN.isDown();
-        int direction = up == down ? 0 : up ? 1 : -1;
-        if (direction == 0 || state.pose() != PassengerPose.LYING) {
+    private static void heightKeys(TrainPassengerStatePayload state, int direction) {
+        if (direction == 0) {
             heightDirection = 0;
             holdTicks = 0;
             return;
         }
         if (direction != heightDirection) {
             heightDirection = direction;
-            holdTicks = 1;
-            request(state, PassengerPose.LYING, direction);
-            return;
+            holdTicks = 0;
         }
         holdTicks++;
-        if (holdTicks > HOLD_TICKS && (holdTicks - HOLD_TICKS - 1) % REPEAT_TICKS == 0) {
-            request(state, PassengerPose.LYING, direction);
+        if (holdTicks == 1 || (holdTicks > HOLD_TICKS && (holdTicks - HOLD_TICKS - 1) % REPEAT_TICKS == 0)) {
+            request(state, state.pose(), direction > 0 ? Action.RAISE : Action.LOWER);
         }
     }
 
-    private static void request(TrainPassengerStatePayload state, PassengerPose pose, int heightStepDelta) {
-        PacketDistributor.sendToServer(new TrainPassengerPosePayload(state.session(), pose, heightStepDelta));
+    private static void request(TrainPassengerStatePayload state, PassengerPose pose, Action action) {
+        PacketDistributor.sendToServer(new TrainPassengerPosePayload(state.session(), pose, action));
     }
 
     public static void render(RenderGuiEvent.Post event) {
         var mc = Minecraft.getInstance();
-        if (mc.options.hideGui || mc.screen != null || mc.getOverlay() != null || riding(mc) == null) return;
+        var state = riding(mc);
+        if (mc.options.hideGui || mc.screen != null || mc.getOverlay() != null || state == null) return;
         var graphics = event.getGuiGraphics();
-        Component[] lines = {
-            Component.translatable("gui.unrealtrainmod.passenger.help.sit", SIT.getTranslatedKeyMessage()),
-            Component.translatable("gui.unrealtrainmod.passenger.help.lie", LIE.getTranslatedKeyMessage()),
-            Component.translatable("gui.unrealtrainmod.passenger.help.stand", mc.options.keyJump.getTranslatedKeyMessage()),
-            Component.translatable("gui.unrealtrainmod.passenger.help.lie_up", LIE_UP.getTranslatedKeyMessage()),
-            Component.translatable("gui.unrealtrainmod.passenger.help.lie_down", LIE_DOWN.getTranslatedKeyMessage())
-        };
+        boolean lying = state.pose() == PassengerPose.LYING;
+        Component[] lines = new Component[lying ? 6 : 5];
+        lines[0] = Component.translatable("gui.unrealtrainmod.passenger.help.sit", SIT.getTranslatedKeyMessage());
+        lines[1] = Component.translatable("gui.unrealtrainmod.passenger.help.lie", LIE.getTranslatedKeyMessage());
+        lines[2] = Component.translatable("gui.unrealtrainmod.passenger.help.stand", mc.options.keyJump.getTranslatedKeyMessage());
+        lines[3] = Component.translatable("gui.unrealtrainmod.passenger.help.lie_up", HEIGHT_UP.getTranslatedKeyMessage());
+        lines[4] = Component.translatable("gui.unrealtrainmod.passenger.help.lie_down", HEIGHT_DOWN.getTranslatedKeyMessage());
+        if (lying) {
+            lines[5] = Component.translatable("gui.unrealtrainmod.passenger.help.reverse_lying",
+                    REVERSE_LYING.getTranslatedKeyMessage());
+        }
         var font = mc.font;
         int[] lineWidths = new int[lines.length];
         int width = 0;
@@ -155,13 +163,14 @@ public final class TrainPassengerPoseClient {
     }
 
     private static void reset(Minecraft mc) {
-        while (SIT.consumeClick()) {
-        }
-        while (LIE.consumeClick()) {
-        }
+        consumeClicks(SIT);
+        consumeClicks(LIE);
+        consumeClicks(REVERSE_LYING);
+        reverseWasDown = REVERSE_LYING.isDown();
+        consumeClicks(HEIGHT_UP);
+        consumeClicks(HEIGHT_DOWN);
         if (mc.player != null && mc.player.getVehicle() instanceof TrainEntity) {
-            while (mc.options.keyJump.consumeClick()) {
-            }
+            consumeClicks(mc.options.keyJump);
         }
         heightDirection = 0;
         holdTicks = 0;

@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.compat.iris;
 
+import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.renderer.RenderBatch;
 import com.unrealtrainmod.model.IndexedMesh;
@@ -12,20 +13,26 @@ import com.unrealtrainmod.model.ModelLightLayer;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.util.BitSet;
 import java.util.IdentityHashMap;
+import java.util.HashMap;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.resources.ResourceLocation;
 
 /** Resource-local alpha decisions, shared by entities, cameras and frames. */
 final class IrisBatch {
     private static final IdentityHashMap<RenderBatch, IrisBatch[]> BATCHES = new IdentityHashMap<>();
     private static final IdentityHashMap<RenderBatch, com.unrealtrainmod.client.ModelPreparation.Ticket<IrisBatch[]>> PENDING = new IdentityHashMap<>();
     final RenderBatch batch;
-    private final boolean emissive;
+    private record SplitKey(IndexedMesh mesh, int first, int count) {}
+    // The single geometry worker owns this map. A new pipeline starts with a separate generation.
+    private static HashMap<SplitKey, Split> splits = new HashMap<>();
+    private record Split(IndexedMesh solid, IndexedMesh clipped, BitSet triangles) {}
+    final boolean emissive;
     final IndexedMesh solidMesh;
     final int firstSolid, solidCount;
     final IndexedMesh clippedMesh;
     final int firstClipped, clippedCount;
     final boolean forceOpaque;
-    final BitSet split = new BitSet();
+    private final BitSet split;
     private final RenderType[] solidTypes = new RenderType[3], blendTypes = new RenderType[3], clippedTypes = new RenderType[3];
 
     static IrisBatch get(RenderBatch batch) { return get(batch, false); }
@@ -34,12 +41,18 @@ final class IrisBatch {
     }
     static boolean prepare(RenderBatch batch) {
         if (BATCHES.containsKey(batch)) return true;
+        // CUTOUT and BLEND already describe the complete range. Only MIXED needs a triangle scan.
+        if (batch.category() != RenderCategory.MIXED) {
+            BATCHES.put(batch, variants(batch, null));
+            return true;
+        }
         var ticket = PENDING.get(batch);
         if (ticket == null) {
-            ticket = com.unrealtrainmod.client.ModelPreparation.geometry(() -> {
-                var base = new IrisBatch(batch, false);
-                return new IrisBatch[] {base, new IrisBatch(base)};
-            }, values -> (long)(values[0].solidCount + values[0].clippedCount) * Integer.BYTES, ignored -> {});
+            var key = new SplitKey(ClientModelManager.INSTANCE.canonicalMesh(batch.mesh()), batch.firstIndex(), batch.indexCount());
+            var generation = splits;
+            ticket = com.unrealtrainmod.client.ModelPreparation.geometry(() ->
+                            variants(batch, generation.computeIfAbsent(key, IrisBatch::split)),
+                    values -> (long)batch.indexCount() * Integer.BYTES, ignored -> {});
             if (ticket == null) return false;
             PENDING.put(batch, ticket);
         }
@@ -47,87 +60,86 @@ final class IrisBatch {
         try { BATCHES.put(batch, ticket.take()); }
         catch (RuntimeException exception) {
             ticket.close();
-            var fallback = new IrisBatch(batch);
-            BATCHES.put(batch, new IrisBatch[] {fallback, new IrisBatch(fallback)});
+            BATCHES.put(batch, variants(batch, null));
             org.slf4j.LoggerFactory.getLogger(IrisBatch.class).warn("Cannot split Iris material; using complete material ranges", exception);
         }
         PENDING.remove(batch);
         return true;
     }
     static void clear() {
+        splits = new HashMap<>();
         PENDING.values().forEach(com.unrealtrainmod.client.ModelPreparation.Ticket::close); PENDING.clear(); BATCHES.clear();
     }
     static void publish() {
         for (var batch : new java.util.ArrayList<>(PENDING.keySet())) if (PENDING.get(batch).ready()) prepare(batch);
     }
 
+    private static IrisBatch[] variants(RenderBatch batch, Split splitMixed) {
+        var base = new IrisBatch(batch, splitMixed);
+        return new IrisBatch[] {base, new IrisBatch(base)};
+    }
+
     private IrisBatch(IrisBatch base) {
         batch = base.batch; emissive = true; forceOpaque = base.forceOpaque;
         solidMesh = base.solidMesh; firstSolid = base.firstSolid; solidCount = base.solidCount;
         clippedMesh = base.clippedMesh; firstClipped = base.firstClipped; clippedCount = base.clippedCount;
-        split.or(base.split);
+        split = base.split;
     }
-    private IrisBatch(RenderBatch batch) {
-        this.batch = batch; emissive = false; forceOpaque = batch.mode() == MaterialRenderMode.OPAQUE;
-        solidMesh = clippedMesh = batch.mesh();
-        firstSolid = batch.firstIndex(); solidCount = batch.category() == RenderCategory.CUTOUT ? batch.indexCount() : 0;
-        firstClipped = batch.firstIndex(); clippedCount = batch.category() == RenderCategory.CUTOUT ? 0 : batch.indexCount();
+    private static Split split(SplitKey key) {
+        var selected = new IntArrayList();
+        var clipped = new IntArrayList();
+        var triangles = new BitSet();
+        int[] indices = key.mesh.indices(), colors = key.mesh.colors();
+        for (int relative = 0; relative < key.count; relative += 3) {
+            int offset = key.first + relative;
+            boolean solid = (colors[indices[offset]] >>> 24) == 255 && (colors[indices[offset + 1]] >>> 24) == 255
+                    && (colors[indices[offset + 2]] >>> 24) == 255;
+            if (solid) triangles.set(relative / 3);
+            var target = solid ? selected : clipped;
+            target.addElements(target.size(), indices, offset, 3);
+        }
+        return new Split(new IndexedMesh(key.mesh.vertices(), colors, selected.toIntArray()),
+                new IndexedMesh(key.mesh.vertices(), colors, clipped.toIntArray()), triangles);
     }
 
-    private IrisBatch(RenderBatch batch, boolean emissive) {
+    private IrisBatch(RenderBatch batch, Split mixed) {
         this.batch = batch;
-        this.emissive = emissive;
+        emissive = false;
         forceOpaque = batch.mode() == MaterialRenderMode.OPAQUE;
-        if (batch.category() == RenderCategory.CUTOUT) {
-            solidMesh = batch.mesh();
-            firstSolid = batch.firstIndex();
-            solidCount = batch.indexCount();
-            clippedMesh = batch.mesh();
-            firstClipped = clippedCount = 0;
-        } else if (batch.category() == RenderCategory.MIXED) {
-            var selected = new IntArrayList();
-            var clipped = new IntArrayList();
-            int[] indices = batch.mesh().indices(), colors = batch.mesh().colors();
-            for (int relative = 0; relative < batch.indexCount(); relative += 3) {
-                int offset = batch.firstIndex() + relative;
-                if ((colors[indices[offset]] >>> 24) == 255 && (colors[indices[offset + 1]] >>> 24) == 255
-                        && (colors[indices[offset + 2]] >>> 24) == 255) {
-                    split.set(relative / 3);
-                    selected.add(indices[offset]); selected.add(indices[offset + 1]); selected.add(indices[offset + 2]);
-                } else {
-                    clipped.add(indices[offset]); clipped.add(indices[offset + 1]); clipped.add(indices[offset + 2]);
-                }
-            }
-            solidMesh = new IndexedMesh(batch.mesh().vertices(), colors, selected.toIntArray());
-            firstSolid = 0;
-            solidCount = selected.size();
-            clippedMesh = new IndexedMesh(batch.mesh().vertices(), colors, clipped.toIntArray());
-            firstClipped = 0;
-            clippedCount = clipped.size();
+        if (mixed != null) {
+            split = mixed.triangles;
+            solidMesh = mixed.solid;
+            clippedMesh = mixed.clipped;
+            firstSolid = firstClipped = 0;
+            solidCount = solidMesh.indices().length;
+            clippedCount = clippedMesh.indices().length;
         } else {
-            solidMesh = batch.mesh();
-            firstSolid = solidCount = 0;
-            clippedMesh = batch.mesh();
-            firstClipped = batch.firstIndex();
-            clippedCount = batch.indexCount();
+            split = new BitSet();
+            solidMesh = clippedMesh = batch.mesh();
+            firstSolid = firstClipped = batch.firstIndex();
+            solidCount = batch.category() == RenderCategory.CUTOUT ? batch.indexCount() : 0;
+            clippedCount = batch.indexCount() - solidCount;
         }
     }
 
     private RenderType shadowType;
 
+    ResourceLocation solidTexture(boolean shadow) {
+        if (forceOpaque) return IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.OPAQUE);
+        if (batch.category() == RenderCategory.MIXED && !(shadow && batch.decal()))
+            return IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.SOLID);
+        return batch.texture();
+    }
+
     RenderType solidType(int temporal, boolean shadow) {
         if (shadow && batch.decal()) {
             if (shadowType == null) {
-                var texture = forceOpaque ? IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.OPAQUE) : batch.texture();
-                shadowType = IrisRenderTypes.get(texture, batch.doubleSided(), false, forceOpaque, 0, emissive);
+                shadowType = IrisRenderTypes.get(solidTexture(true), batch.doubleSided(), false, forceOpaque, 0, emissive);
             }
             return shadowType;
         }
         if (solidTypes[temporal] == null) {
-            var texture = forceOpaque ? IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.OPAQUE)
-                    : batch.category() == RenderCategory.MIXED
-                    ? IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.SOLID) : batch.texture();
-            solidTypes[temporal] = IrisRenderTypes.get(texture, batch.doubleSided(), false, forceOpaque, temporal, emissive, batch.decal());
+            solidTypes[temporal] = IrisRenderTypes.get(solidTexture(false), batch.doubleSided(), false, forceOpaque, temporal, emissive, batch.decal());
         }
         return solidTypes[temporal];
     }

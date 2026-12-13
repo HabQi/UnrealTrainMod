@@ -320,6 +320,9 @@ public final class TrainDrivingClient {
     }
 
     public static Component condition(TrainControlSyncPayload state) {
+        if (state.stopReason() == StopReason.WAITING_FOR_CHUNKS) {
+            return Component.translatable(PREFIX + "state.waiting_for_chunks");
+        }
         boolean releasing = state.powerNotch() > 0 && state.brakeForce() > 0 && state.reverser() != Reverser.NEUTRAL;
         return Component.translatable(PREFIX + (state.emergency() ? "state.emergency"
                 : state.brakeNotch() > 0 ? "state.brake_applied" : releasing ? "state.brake_releasing"

@@ -18,6 +18,7 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.player.Player;
 import org.joml.Quaternionf;
+import org.joml.Vector3f;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -56,20 +57,22 @@ public abstract class PassengerPoseRendererMixin {
         if (state == null) {
             return;
         }
-        if (state.pose == PassengerPose.SITTING) {
-            poseStack.translate(0.0F, SITTING_DROP, 0.0F);
-            return;
-        }
-        if (state.pose != PassengerPose.LYING) {
-            return;
-        }
+        if (state.pose == PassengerPose.SITTING) poseStack.translate(0.0F, SITTING_DROP, 0.0F);
+        if (state.heightStep == 0 && state.pose != PassengerPose.LYING) return;
         if (!(entity.getVehicle() instanceof TrainEntity train)) return;
         var body = train.renderBody(partialTick);
         if (body == null) {
             return;
         }
+        float height = state.heightStep * PassengerPose.STEP_HEIGHT;
+        if (state.pose != PassengerPose.LYING) {
+            // Rotate only the translation so standing and seated players remain upright on slopes.
+            var offset = body.rotation().transform(new Vector3f(0.0F, height, 0.0F));
+            poseStack.translate(offset.x, offset.y, offset.z);
+            return;
+        }
         poseStack.mulPose(body.rotation());
-        poseStack.translate(HEAD_RADIUS * 0.5F, state.heightStep * PassengerPose.STEP_HEIGHT, 0.0F);
+        poseStack.translate(HEAD_RADIUS * 0.5F, height, 0.0F);
         poseStack.mulPose(lyingRotation());
         callback.cancel();
     }
@@ -87,6 +90,11 @@ public abstract class PassengerPoseRendererMixin {
         }
         if (!(this.model instanceof HumanoidModel<?> humanoid)) {
             return;
+        }
+        if (state.lyingReversed) {
+            // In model space the crown is at -8 px and the soles at 24 px. Turn around their
+            // midpoint on the face axis so the ends swap without moving the body or rolling it over.
+            poseStack.rotateAround(new Quaternionf().rotationZ((float) Math.PI), 0.0F, 0.5F, 0.0F);
         }
         flat(humanoid.head);
         flat(humanoid.hat);
@@ -114,7 +122,7 @@ public abstract class PassengerPoseRendererMixin {
         part.zRot = 0.0F;
     }
 
-    /** Synced posture of the rendered player, or null when it is not an ordinary passenger of that car. */
+    /** Only use the synced posture for the train this player is currently riding. */
     private static TrainPassengerClientState.Entry poseState(LivingEntity entity) {
         if (!(entity instanceof Player)) {
             return null;

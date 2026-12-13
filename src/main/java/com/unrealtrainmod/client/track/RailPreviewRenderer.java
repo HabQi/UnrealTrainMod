@@ -7,7 +7,6 @@ package com.unrealtrainmod.client.track;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
-import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
 import com.unrealtrainmod.client.renderer.preview.PreviewRenderer;
@@ -25,7 +24,7 @@ import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.core.BlockPos;
 import org.joml.Matrix4f;
 
-/** Shows one authored rail module using the same textured buffers as world rails. */
+/** Shows a one-period rail preview using the same textured buffers as world rails. */
 public final class RailPreviewRenderer implements AutoCloseable {
     private final PreviewRenderer renderer = new PreviewRenderer();
     private ClientRailModelManager.Model model;
@@ -66,8 +65,8 @@ public final class RailPreviewRenderer implements AutoCloseable {
                         new TrackPoint(0, selected.period() / 2), new LinearGrade(0, 0), 1.435);
                 var start = geometry.sample(0).position();
                 var snapshot = selected.script().captureStatic(geometry,
-                        BlockPos.containing(start.x(), start.y() + 0.0625, start.z()), 1, selected.period(), true);
-                if (snapshot != null) pending = com.unrealtrainmod.client.ModelPreparation.geometry(() -> snapshot.build(0, 0),
+                        BlockPos.containing(start.x(), start.y() + 0.0625, start.z()), 1, true);
+                if (snapshot != null) pending = com.unrealtrainmod.client.ModelPreparation.track(() -> snapshot.build(0, 0),
                         TrackPreparation::size, ignored -> {});
                 else ClientTrackCache.INSTANCE.invalidateScriptedModel(selected);
                 // If the bounded queue is full, retry capture on a later frame.
@@ -108,13 +107,7 @@ public final class RailPreviewRenderer implements AutoCloseable {
             queue.begin();
             queue.addStatic(mesh, new Matrix4f(pose.last().pose()), TrackRenderStats.STRUCTURE_TRACK);
             queue.resolve(buffers, null, null);
-            try {
-                queue.drawPreview(state, RenderSystem.getProjectionMatrix());
-            } finally {
-                // Clear Iris's tracked VertexBuffer before a screenshot releases its private pages.
-                // TrackRenderState then restores the caller's actual VAO.
-                VertexBuffer.unbind();
-            }
+            queue.drawPreview(state, RenderSystem.getProjectionMatrix());
         } finally { queue.clear(); }
     }
 

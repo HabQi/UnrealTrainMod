@@ -40,6 +40,10 @@ final class TrainMotion {
     }
 
     static Prepared prepare(TrainConsist train) {
+        return prepare(train, train.window());
+    }
+
+    static Prepared prepare(TrainConsist train, TrainRouteWindow window) {
         var cars = new ArrayList<Car>(train.cars().size());
         var offsets = new ArrayList<Double>(train.cars().size() * 3);
         double min = Double.NEGATIVE_INFINITY, max = Double.POSITIVE_INFINITY;
@@ -48,7 +52,7 @@ final class TrainMotion {
             var model = VehicleCatalog.find(car.modelId());
             var spec = model.motionSpec();
             int direction = car.direction();
-            var range = VehiclePoseSolver.range(train.route().getLength(), spec, direction);
+            var range = VehiclePoseSolver.range(window.route().getLength(), spec, direction);
             cars.add(new Car(car.offset(), model, range,
                     TrackOccupancyManager.rear(model, direction), TrackOccupancyManager.front(model, direction)));
             min = Math.max(min, range.min() - car.offset());
@@ -60,7 +64,7 @@ final class TrainMotion {
             leadingForward = Math.max(leadingForward, Math.max(front, rear));
             leadingReverse = Math.min(leadingReverse, Math.min(front, rear));
         }
-        return new Prepared(train.window(), List.copyOf(cars), new VehiclePoseSolver.Range(min, max), List.copyOf(offsets),
+        return new Prepared(window, List.copyOf(cars), new VehiclePoseSolver.Range(min, max), List.copyOf(offsets),
                 leadingForward, leadingReverse);
     }
 
@@ -117,8 +121,13 @@ final class TrainMotion {
     }
 
     static double nextStep(TrackRoute route, TrackPathSampler sampler, List<Double> offsets, double from, double target) {
+        return nextStep(route, sampler, offsets, from, target, 0.25);
+    }
+
+    static double nextStep(TrackRoute route, TrackPathSampler sampler, List<Double> offsets, double from, double target,
+                           double maxStep) {
         boolean forward = target > from;
-        double next = forward ? Math.min(target, from + 0.25) : Math.max(target, from - 0.25);
+        double next = forward ? Math.min(target, from + maxStep) : Math.max(target, from - maxStep);
         for (double offset : offsets) {
             // Only absorb endpoint rounding here; the caller has already checked the whole consist range.
             double sample = Math.clamp(from + offset, 0, route.getLength());

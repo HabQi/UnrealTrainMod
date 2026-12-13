@@ -8,8 +8,8 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandleProxies;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
+import java.util.IdentityHashMap;
 import java.util.function.IntSupplier;
-import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.ShaderInstance;
 import org.lwjgl.opengl.GL20;
 
@@ -20,8 +20,8 @@ public final class IrisEmissivePass {
     private static Object backgroundNotifier;
     private static Runnable listener;
     private static Runnable backgroundListener;
-    private static boolean drawing, backgroundDrawing, backgroundSupported;
-    private static ShaderInstance backgroundShader;
+    private static boolean drawing, backgroundDrawing;
+    private static final IdentityHashMap<ShaderInstance, Boolean> BACKGROUND_SUPPORT = new IdentityHashMap<>();
 
     private IrisEmissivePass() {}
 
@@ -37,18 +37,14 @@ public final class IrisEmissivePass {
         if (backgroundListener != null) backgroundListener.run();
     }
 
-    static boolean supportsBackground() {
-        var shader = GameRenderer.getRendertypeEntityTranslucentEmissiveShader();
-        if (shader != backgroundShader) {
-            backgroundShader = shader;
-            backgroundSupported = shader != null && GL20.glGetUniformLocation(shader.getId(), "rtmBackgroundLightPass") >= 0;
-        }
-        return backgroundSupported;
+    static boolean supportsBackground(ShaderInstance shader) {
+        // Iris compiles separate programs for RTM overlays and low-cutoff vehicle flares.
+        return shader != null && BACKGROUND_SUPPORT.computeIfAbsent(shader,
+                program -> GL20.glGetUniformLocation(program.getId(), "rtmBackgroundLightPass") >= 0);
     }
 
     static void clearBackgroundSupport() {
-        backgroundShader = null;
-        backgroundSupported = false;
+        BACKGROUND_SUPPORT.clear();
     }
 
     public static void registerUniforms(Object holder) {

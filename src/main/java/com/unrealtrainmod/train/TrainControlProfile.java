@@ -4,31 +4,31 @@
  */
 package com.unrealtrainmod.train;
 
-/** Normalized controls with vehicle-specific traction notches and eight service brake notches. */
-public final class TrainControlProfile {
-    public static final int BRAKE_NOTCHES = 8;
-    public static final int POWER_NOTCHES = 5;
-    private TrainControlProfile() {}
+/** Converts between the active cab's notches and the consist's normalized controls. */
+public record TrainControlProfile(int powerNotches, int brakeNotches) {
+    public static final TrainControlProfile RTM = new TrainControlProfile(5, 8);
 
-    public static TrainControlState control(int power, int brake, TrainControlState.Reverser reverser, boolean emergency) {
-        return control(power, brake, reverser, emergency, POWER_NOTCHES);
+    public int powerNotch(double power) {
+        return (int) Math.round(power * powerNotches);
     }
 
-    public static TrainControlState control(int power, int brake, TrainControlState.Reverser reverser, boolean emergency,
-                                             int powerNotches) {
-        return new TrainControlState(reverser, emergency ? 0 : power / (double) powerNotches,
-                brake / (double) BRAKE_NOTCHES, emergency);
+    public int brakeNotch(double brake) {
+        return (int) Math.round(brake * brakeNotches);
     }
 
-    public static int powerNotch(TrainControlState control) {
-        return powerNotch(control, POWER_NOTCHES);
+    public double power(int notch) {
+        return Math.clamp(notch, 0, powerNotches) / (double) powerNotches;
     }
 
-    public static int powerNotch(TrainControlState control, int powerNotches) {
-        return (int) Math.round(control.throttle() * powerNotches);
+    public double brake(int notch) {
+        return Math.clamp(notch, 0, brakeNotches) / (double) brakeNotches;
     }
 
-    public static int brakeNotch(TrainControlState control) {
-        return (int) Math.round(control.trainBrake() * BRAKE_NOTCHES);
+    public double quantizePower(double value) {
+        return power(powerNotch(value));
+    }
+
+    public double quantizeBrake(double value) {
+        return brake(brakeNotch(value));
     }
 }

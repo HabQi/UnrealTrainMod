@@ -173,7 +173,7 @@ final class NativeTurnoutRenderState implements AutoCloseable {
                         }
                         if (!endpoint.pending.containsKey(chunk)) {
                             var captured = List.copyOf(group.getValue());
-                            var ticket = com.unrealtrainmod.client.ModelPreparation.geometry(() -> NativeTurnoutMeshes.endpoint(layout, chunk, captured),
+                            var ticket = com.unrealtrainmod.client.ModelPreparation.track(() -> NativeTurnoutMeshes.endpoint(layout, chunk, captured),
                                     TrackPreparation::size, ignored -> {});
                             if (ticket != null) {
                                 endpoint.pending.put(chunk, ticket);

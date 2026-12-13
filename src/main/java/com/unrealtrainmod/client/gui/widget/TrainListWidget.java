@@ -10,16 +10,20 @@ import com.unrealtrainmod.client.gui.ListEntryImage;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.ComponentPath;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractWidget;
+import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.narration.NarratedElementType;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.gui.navigation.FocusNavigationEvent;
@@ -36,7 +40,7 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
     }
 
     private static final int ARTWORK_HEIGHT = 36;
-    private static final int SCROLLBAR_WIDTH = 6;
+    private static final int TOGGLE_SIZE = 14;
     // Left frame edge, scrollbar separator, scrollbar, right frame edge.
     private static final int COMPACT_FRAME_WIDTH = 1 + 1 + SCROLLBAR_WIDTH + 1;
     private static final ResourceLocation VEHICLE_BUTTON_BACKGROUND = ResourceLocation.fromNamespaceAndPath(
@@ -48,8 +52,12 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         return artworkWidth + COMPACT_FRAME_WIDTH;
     }
 
-    private final List<T> items;
-    private final Function<T, String> group;
+    private final Map<String, List<T>> groups = new LinkedHashMap<>();
+    private final List<Row<T>> matches = new ArrayList<>();
+    private final Set<String> collapsed = new HashSet<>();
+    private Set<String> activeCollapsed = collapsed;
+    // One slot per heading, two per model. Keep a single selectable entry for each model.
+    private final List<Row<T>> slots = new ArrayList<>();
     private final Function<T, Component> groupLabel;
     private final Function<T, Component> label;
     private final Function<T, String> detail;
@@ -58,6 +66,9 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
     private final Component emptyMessage;
     private final Layout layout;
     private T selectedValue;
+    private boolean selectionMatches;
+    private Row<T> hoveredRow;
+    private Runnable onGroupToggle;
 
     public TrainListWidget(Minecraft minecraft, int width, int height, List<T> items,
                            Function<T, Path> archive, Function<T, Component> label,
@@ -75,15 +86,10 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         super(minecraft, layout.compact() ? width - COMPACT_FRAME_WIDTH : width, height, 0,
                 layout.compact() ? ARTWORK_HEIGHT : ARTWORK_HEIGHT + 4);
         this.emptyMessage = emptyMessage;
-        var groups = new LinkedHashMap<String, List<T>>();
         for (var item : items) groups.computeIfAbsent(groupKey.apply(item), key -> new ArrayList<>()).add(item);
-        var ordered = new ArrayList<T>(items.size());
         for (var group : groups.values()) {
             group.sort((first, second) -> compareNames(label.apply(first).getString(), label.apply(second).getString()));
-            ordered.addAll(group);
         }
-        this.items = List.copyOf(ordered);
-        this.group = groupKey;
         this.groupLabel = groupLabel;
         this.label = label;
         this.detail = detail;
@@ -125,33 +131,68 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
 
     public void filter(String query) {
         String filter = query.strip().toLowerCase(Locale.ROOT);
-        clearEntries();
-        var groups = new LinkedHashMap<String, List<T>>();
-        for (var item : items) {
-            String pack = group.apply(item);
-            String search = label.apply(item).getString() + " " + groupLabel.apply(item).getString() + " " + detail.apply(item);
-            if (search.toLowerCase(Locale.ROOT).contains(filter)) {
-                groups.computeIfAbsent(pack, key -> new ArrayList<>()).add(item);
-            }
-        }
+        activeCollapsed = filter.isEmpty() ? collapsed : new HashSet<>();
+        matches.clear();
         for (var group : groups.entrySet()) {
-            addEntry(new Row<>(this, null, groupLabel.apply(group.getValue().getFirst())));
+            boolean first = true;
             for (var item : group.getValue()) {
-                var row = new Row<>(this, item, null);
-                addEntry(row);
-                if (Objects.equals(item, selectedValue)) super.setSelected(row);
+                if (!filter.isEmpty()) {
+                    String search = label.apply(item).getString() + " " + groupLabel.apply(item).getString() + " " + detail.apply(item);
+                    if (!search.toLowerCase(Locale.ROOT).contains(filter)) continue;
+                }
+                if (first) {
+                    matches.add(new Row<>(this, null, group.getKey(), groupLabel.apply(item)));
+                    first = false;
+                }
+                matches.add(new Row<>(this, item, group.getKey(), null));
             }
         }
+        setFocused(null);
+        rebuildRows();
         setScrollAmount(0);
         revealSelected();
     }
 
+    private void rebuildRows() {
+        clearEntries();
+        slots.clear();
+        hoveredRow = null;
+        for (var row : matches) {
+            if (row.heading == null && activeCollapsed.contains(row.groupKey)) continue;
+            row.offset = slots.size() * (itemHeight / 2);
+            addEntry(row);
+            slots.add(row);
+            if (row.heading == null) slots.add(row);
+        }
+        restoreSelection();
+        clampScrollAmount();
+    }
+
+    public void setOnGroupToggle(Runnable action) { onGroupToggle = action; }
+
+    private void toggleGroup(String key) {
+        if (!activeCollapsed.remove(key)) activeCollapsed.add(key);
+        rebuildRows();
+        if (onGroupToggle != null) onGroupToggle.run();
+    }
+
+    public boolean hasMatchingSelection() { return selectionMatches; }
+
     public void select(T item) {
         selectedValue = item;
-        for (var row : children()) if (row.heading == null && Objects.equals(row.item, item)) {
-            super.setSelected(row);
-            ensureVisible(row);
-            break;
+        restoreSelection();
+        revealSelected();
+    }
+
+    private void restoreSelection() {
+        selectionMatches = false;
+        super.setSelected(null);
+        if (selectedValue == null) return;
+        for (var row : matches) {
+            if (!Objects.equals(row.item, selectedValue)) continue;
+            selectionMatches = true;
+            if (!activeCollapsed.contains(row.groupKey)) super.setSelected(row);
+            return;
         }
     }
 
@@ -174,15 +215,59 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         super.setSelected(row);
         if (row != null && !Objects.equals(selectedValue, row.item)) {
             selectedValue = row.item;
+            selectionMatches = true;
             onSelect.accept(row.item);
         }
     }
 
-    // The native hit test uses a centered integer half-width. Include the full last column at odd widths.
-    @Override public int getRowWidth() { return layout.compact() ? getWidth() + 1 : getWidth() - 20; }
+    @Override public int getRowWidth() { return layout.compact() ? getWidth() : getWidth() - 20; }
     @Override public int getRowLeft() { return layout.compact() ? getX() : super.getRowLeft(); }
+    @Override protected int getMaxPosition() { return slots.size() * (itemHeight / 2); }
+    @Override protected int getRowTop(int index) { return getEntry(index).top(); }
+    @Override protected int getRowBottom(int index) { return getEntry(index).top() + getEntry(index).height(); }
     @Override protected int getScrollbarPosition() { return layout.compact() ? getRight() + 1 : getRight() - 7; }
     @Override protected boolean isValidMouseClick(int button) { return active && super.isValidMouseClick(button); }
+
+    private int contentTop() { return super.getRowTop(0); }
+
+    @Override
+    protected void ensureVisible(Row<T> row) {
+        int top = row.top();
+        int bottom = top + row.height();
+        if (top < getY()) setScrollAmount(getScrollAmount() + top - getY());
+        else if (bottom > getBottom()) setScrollAmount(getScrollAmount() + bottom - getBottom());
+    }
+
+    @Override
+    protected void centerScrollOn(Row<T> row) {
+        setScrollAmount(getScrollAmount() + row.top() - getY() + (row.height() - height) / 2.0);
+    }
+
+    // Native getEntryAtPosition is final and assumes every entry occupies a full itemHeight.
+    private Row<T> rowAt(double mouseX, double mouseY) {
+        if (mouseX < getRowLeft() || mouseX >= getRowRight() || mouseY < getY() || mouseY >= getBottom()) return null;
+        int y = (int)Math.floor(mouseY) - contentTop();
+        return y >= 0 && y < getMaxPosition() ? slots.get(y / (itemHeight / 2)) : null;
+    }
+
+    @Override protected Row<T> getHovered() { return hoveredRow; }
+
+    @Override
+    public NarrationPriority narrationPriority() {
+        if (isFocused()) return NarrationPriority.FOCUSED;
+        return hoveredRow != null ? NarrationPriority.HOVERED : NarrationPriority.NONE;
+    }
+
+    @Override
+    public boolean mouseClicked(double mouseX, double mouseY, int button) {
+        if (!isValidMouseClick(button) || !isMouseOver(mouseX, mouseY)) return false;
+        if (scrollbarVisible() && mouseX >= getScrollbarPosition()) return super.mouseClicked(mouseX, mouseY, button);
+        updateScrollingState(mouseX, mouseY, button);
+        var row = rowAt(mouseX, mouseY);
+        if (row == null || !row.mouseClicked(mouseX, mouseY, button)) return false;
+        setFocused(row);
+        return true;
+    }
 
     @Override
     public boolean isMouseOver(double mouseX, double mouseY) {
@@ -232,9 +317,11 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
     @Override
     protected void renderItem(GuiGraphics graphics, int mouseX, int mouseY, float partialTick,
                               int index, int left, int top, int width, int height) {
-        if (layout.compact()) {
+        var row = getEntry(index);
+        if (row.heading != null) {
+            row.render(graphics, index, top, left, width, row.height(), mouseX, mouseY, row == getHovered(), partialTick);
+        } else if (layout.compact()) {
             // Row.render reserves four units from its supplied width. Keep its image area at the original size.
-            var row = getEntry(index);
             row.render(graphics, index, top, left, getWidth() + 4, itemHeight,
                     mouseX, mouseY, row == getHovered(), partialTick);
         } else {
@@ -244,12 +331,11 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
 
     @Override
     protected void renderListItems(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+        hoveredRow = rowAt(mouseX, mouseY);
         super.renderListItems(graphics, mouseX, mouseY, partialTick);
         var selected = getSelected();
         if (!layout.compact() || selected == null) return;
-        int index = children().indexOf(selected);
-        if (index < 0) return;
-        int top = getRowTop(index) - 1;
+        int top = selected.top() - 1;
         int height = itemHeight + 2;
         if (top >= getBottom() || top + height <= getY()) return;
         graphics.renderOutline(getRowLeft(), top, getWidth(), height, isFocused() ? 0xFFFFFFFF : GuiTheme.ACCENT);
@@ -281,20 +367,38 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
     public static final class Row<T> extends ObjectSelectionList.Entry<Row<T>> {
         private final TrainListWidget<T> owner;
         private final T item;
+        private final String groupKey;
         private final Component heading;
+        private int offset;
 
-        private Row(TrainListWidget<T> owner, T item, Component heading) {
+        private Row(TrainListWidget<T> owner, T item, String groupKey, Component heading) {
             this.owner = owner;
             this.item = item;
+            this.groupKey = groupKey;
             this.heading = heading;
         }
 
+        private int top() { return owner.contentTop() + offset; }
+        private int height() { return heading != null ? owner.itemHeight / 2 : owner.itemHeight; }
+        private int toggleX() { return owner.getRowRight() - TOGGLE_SIZE - 2; }
+        private int toggleY() { return top() + (height() - TOGGLE_SIZE) / 2; }
+
+        private boolean overToggle(double x, double y) {
+            int left = toggleX(), top = toggleY();
+            return x >= left && x < left + TOGGLE_SIZE && y >= top && y < top + TOGGLE_SIZE;
+        }
+
+        @Override public boolean isMouseOver(double mouseX, double mouseY) { return owner.rowAt(mouseX, mouseY) == this; }
         @Override public Component getNarration() { return heading != null ? heading : owner.label.apply(item); }
 
         @Override
         public boolean mouseClicked(double mouseX, double mouseY, int button) {
-            if (button != 0 || heading != null) return false;
-            owner.setSelected(this);
+            if (button != 0) return false;
+            if (heading != null) {
+                if (!overToggle(mouseX, mouseY)) return false;
+                owner.toggleGroup(groupKey);
+                owner.playDownSound(owner.minecraft.getSoundManager());
+            }
             return true;
         }
 
@@ -303,14 +407,21 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
                            int mouseX, int mouseY, boolean hovered, float partialTick) {
             var font = owner.minecraft.font;
             if (heading != null) {
-                boolean compact = owner.layout.compact();
-                int inset = compact ? 0 : 2;
-                int right = left + width - (compact ? 4 : 0);
-                int bottom = top + height - inset;
-                graphics.fill(left, top + inset, right, bottom, GuiTheme.GRAPHITE);
-                graphics.drawString(font, font.plainSubstrByWidth(heading.getString(), width - 8),
-                        left + 3, top + (height - font.lineHeight) / 2, GuiTheme.ACCENT, false);
-                graphics.hLine(left, right - 1, bottom - (compact ? 1 : 0), GuiTheme.BORDER);
+                int right = left + width, bottom = top + height;
+                int x = toggleX(), y = toggleY();
+                graphics.fill(left, top, right, bottom, GuiTheme.GRAPHITE);
+                graphics.hLine(left, right - 1, bottom - 1, GuiTheme.BORDER);
+                GuiTheme.button(graphics, x, y, TOGGLE_SIZE, TOGGLE_SIZE, owner.active,
+                        hovered && overToggle(mouseX, mouseY), 0xFF);
+                boolean collapsed = owner.activeCollapsed.contains(groupKey);
+                for (int i = 0; i < 4; i++) {
+                    int lineY = y + (collapsed ? 8 - i : 5 + i);
+                    GuiTheme.fill(graphics, x + 6 - i, lineY, x + 8 + i, lineY + 1,
+                            owner.active ? GuiTheme.TEXT : GuiTheme.MUTED);
+                }
+                graphics.flush();
+                AbstractWidget.renderScrollingString(graphics, font, heading, left + 3, left + 3, top,
+                        x - 3, bottom, GuiTheme.ACCENT);
                 return;
             }
             var texture = owner.image.apply(item);

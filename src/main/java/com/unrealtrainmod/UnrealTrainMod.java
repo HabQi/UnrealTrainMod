@@ -42,14 +42,15 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.item.CreativeModeTab;
-import net.minecraft.world.item.CreativeModeTabs;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.level.block.SoundType;
 import net.minecraft.world.level.block.state.BlockBehaviour;
 import net.minecraft.world.level.material.MapColor;
 import net.minecraft.world.level.material.PushReaction;
 import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.registries.DeferredBlock;
@@ -117,7 +118,6 @@ public class UnrealTrainMod {
 
     public static final DeferredHolder<CreativeModeTab, CreativeModeTab> MOD_TAB = CREATIVE_MODE_TABS.register("example_tab", () -> CreativeModeTab.builder()
             .title(Component.translatable("itemGroup.unrealtrainmod"))
-            .withTabsBefore(CreativeModeTabs.COMBAT)
             .icon(() -> VEHICLE.get().getDefaultInstance())
             .displayItems((parameters, output) -> {
                 output.accept(VEHICLE_PLACER.get());
@@ -138,7 +138,8 @@ public class UnrealTrainMod {
                 output.accept(VEHICLE.get());
             }).build());
 
-    public UnrealTrainMod(IEventBus modEventBus) {
+    public UnrealTrainMod(IEventBus modEventBus, ModContainer container) {
+        container.registerConfig(ModConfig.Type.SERVER, ServerConfig.SPEC);
         ResourceLoader.load(FMLPaths.MODSDIR.get(), FMLPaths.CONFIGDIR.get());
 
         BLOCKS.register(modEventBus);

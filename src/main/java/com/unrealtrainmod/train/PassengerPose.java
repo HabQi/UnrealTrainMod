@@ -4,17 +4,19 @@
  */
 package com.unrealtrainmod.train;
 
-/**
- * Posture of an ordinary passenger inside a car. Posture and lying height belong to the passenger
- * session only: they are never written to NBT and disappear together with the session.
- */
+/** Standing and sitting heights follow the player and model. Lying height lasts for one ride. */
 public enum PassengerPose {
     STANDING, SITTING, LYING;
 
     public static final int LYING_MIN_HEIGHT_STEP = 3;
     public static final int MAX_HEIGHT_STEP = 26;
-    /** Visual height of one lying step, in blocks. */
+    private static final int UPRIGHT_LIMIT = 10;
     public static final float STEP_HEIGHT = 0.1F;
+
+    int clampHeightStep(int step) {
+        return this == LYING ? Math.clamp(step, LYING_MIN_HEIGHT_STEP, MAX_HEIGHT_STEP)
+                : Math.clamp(step, -UPRIGHT_LIMIT, UPRIGHT_LIMIT);
+    }
 
     public static PassengerPose byId(int id) {
         var poses = values();

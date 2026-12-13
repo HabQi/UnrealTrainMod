@@ -135,7 +135,7 @@ public final class RailModelScreen extends BaseTrainScreen {
     }
 
     private void updateWidgets() {
-        apply.active = pendingRequest == null && selected != null && list.getSelected() != null;
+        apply.active = pendingRequest == null && selected != null && list.hasMatchingSelection();
         list.active = pendingRequest == null;
         search.setEditable(pendingRequest == null);
         preview.active = selected != null;

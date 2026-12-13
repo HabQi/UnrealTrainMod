@@ -10,7 +10,7 @@ import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.VehicleLivery;
 import com.unrealtrainmod.client.model.PartSelection;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
-import com.unrealtrainmod.compat.ir.IrLightingDefinition;
+import com.unrealtrainmod.vehicle.VehicleFlare;
 import net.minecraft.resources.ResourceLocation;
 
 /** Model commands are independent of the view and the eventual drawing backend. */
@@ -27,8 +27,7 @@ public interface ModelDrawSink {
     void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                         int light, boolean directionalLighting, SurfaceLighting lighting);
 
-    void submitFlare(IrLightingDefinition.Flare flare,
-                     ResourceLocation texture, PoseStack.Pose pose, int color, float strength);
+    void submitFlare(VehicleFlare flare, ResourceLocation texture, PoseStack.Pose pose, int color, float strength);
 
     default InstancingStats statistics() { return null; }
 

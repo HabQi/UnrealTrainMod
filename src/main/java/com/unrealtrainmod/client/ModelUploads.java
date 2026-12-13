@@ -2,14 +2,20 @@
 package com.unrealtrainmod.client;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import java.util.ArrayDeque;
 
 /** Shared first-use budget, also active in menus. Finished resources become visible at a frame boundary. */
 public final class ModelUploads {
     public static final int SLICE_BYTES = 512 * 1024;
+    private static int maxSlices = 16;
+    private static long budgetNanos = 2_000_000L;
+    private static final ArrayDeque<Task> PREVIEWS = new ArrayDeque<>();
+    private static ByteBufferBuilder workspace;
+
     private static final ArrayDeque<Task> TASKS = new ArrayDeque<>();
     private static final ArrayDeque<Runnable> COMMITS = new ArrayDeque<>();
-    private static int slices, bytes;
+    private static int slices;
     private static long elapsed, frame, uploadNanos, uploadBytes, packingNanos;
 
     public interface Task {
@@ -18,17 +24,30 @@ public final class ModelUploads {
     }
 
     private ModelUploads() {}
+
+    /** The render thread consumes and closes each result inside a single slice. */
+    public static ByteBufferBuilder workspace() {
+        if (workspace == null) workspace = new ByteBufferBuilder(SLICE_BYTES);
+        else workspace.clear();
+        return workspace;
+    }
+    public static void releaseWorkspace() {
+        if (workspace != null) { workspace.close(); workspace = null; }
+    }
+    public static void enqueuePreview(Task task) { PREVIEWS.addLast(task); }
+    public static void promote(Task task) {
+        if (PREVIEWS.remove(task)) TASKS.addLast(task);
+    }
     public static long frame() { return frame; }
     public static void enqueue(Task task) { TASKS.addLast(task); }
     public static void commit(Runnable commit) { COMMITS.addLast(commit); }
-    public static boolean available() { return slices < 4 && bytes < 2 * 1024 * 1024 && elapsed < 2_000_000L; }
     public static boolean run(int size, Runnable operation) {
-        if (!available() || size > SLICE_BYTES || bytes + size > 2 * 1024 * 1024) return false;
+        if (slices >= maxSlices || elapsed >= budgetNanos || size > SLICE_BYTES) return false;
         long start = System.nanoTime();
         try { operation.run(); }
         finally {
             long nanos = System.nanoTime() - start;
-            elapsed += nanos; uploadNanos += nanos; bytes += size; uploadBytes += size; slices++;
+            elapsed += nanos; uploadNanos += nanos; uploadBytes += size; slices++;
         }
         return true;
     }
@@ -37,22 +56,37 @@ public final class ModelUploads {
     public static void beginFrame() {
         RenderSystem.assertOnRenderThread();
         frame++;
+        boolean low = GpuMemory.low() || GpuMemory.critical();
+        maxSlices = low ? 8 : 16;
+        budgetNanos = low ? 1_500_000L : 2_000_000L;
         int commits = COMMITS.size();
         for (int i = 0; i < commits; i++) COMMITS.removeFirst().run();
-        slices = bytes = 0; elapsed = 0;
+        slices = 0; elapsed = 0;
         ModelPreparation.beginFrame();
-        int idle = TASKS.size();
-        while (idle > 0 && !TASKS.isEmpty() && available()) {
+        // Static track pages run during the views, after this queue. Leave room for their four steps.
+        drain(TASKS, maxSlices - 4, budgetNanos / 2);
+    }
+
+    public static void endFrame() {
+        // Selected previews still make progress under sustained world streaming.
+        if (!PREVIEWS.isEmpty() && (frame & 3) == 0) drain(PREVIEWS, slices + 1, budgetNanos);
+        drain(TASKS, maxSlices, budgetNanos);
+        drain(PREVIEWS, GpuMemory.constrained() ? Math.min(maxSlices, slices + 1) : maxSlices, budgetNanos);
+    }
+
+    private static void drain(ArrayDeque<Task> queue, int sliceLimit, long timeLimit) {
+        int idle = queue.size();
+        while (idle > 0 && !queue.isEmpty() && slices < sliceLimit && slices < maxSlices && elapsed < timeLimit) {
             int previous = slices;
-            var task = TASKS.removeFirst();
-            if (!task.step()) TASKS.addLast(task);
-            idle = slices == previous ? idle - 1 : TASKS.size();
+            var task = queue.removeFirst();
+            if (!task.step()) queue.addLast(task);
+            idle = slices == previous ? idle - 1 : queue.size();
         }
     }
-    static void clear() { TASKS.clear(); COMMITS.clear(); }
+    static void clear() { TASKS.clear(); PREVIEWS.clear(); COMMITS.clear(); releaseWorkspace(); }
 
     static String statistics() {
-        String result = "uploadsPending=" + TASKS.size() + " upload=" + uploadBytes + "B renderPrepareUpload="
+        String result = "uploadsPending=" + (TASKS.size() + PREVIEWS.size()) + " upload=" + uploadBytes + "B renderPrepareUpload="
                 + uploadNanos / 1_000_000.0 + "ms renderPacking=" + packingNanos / 1_000_000.0 + "ms";
         uploadNanos = uploadBytes = packingNanos = 0;
         return result;

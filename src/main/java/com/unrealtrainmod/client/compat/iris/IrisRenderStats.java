@@ -214,7 +214,7 @@ public final class IrisRenderStats {
         if (!enabled) { WINDOWS[kind].release(); return null; }
         return new Sample(WINDOWS[kind], shadow, true);
     }
-    static Sample beginTranslucentDraw() {
+    public static Sample beginTranslucentDraw() {
         return ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean()
                 ? new Sample(WINDOWS[VEHICLE], false, false) : null;
     }
@@ -297,6 +297,13 @@ public final class IrisRenderStats {
             current.triangles += triangles; current.cpuVertices += (long)triangles * 3;
             current.lightTriangles += triangles; current.lightCpuVertices += (long)triangles * 3;
         }
+    }
+    public static void lightOwned(int triangles, int vertexSize) {
+        if (current == null) return;
+        lightBuffered(triangles);
+        current.gpuDraws++;
+        current.lightGpuDraws++;
+        upload((long)triangles * 3 * vertexSize, true);
     }
     public static void owned(int triangles) { if (current != null) { current.gpuDraws++; current.triangles += triangles; current.cpuVertices += (long)triangles * 3; } }
     public static void upload(long bytes) { upload(bytes, false); }

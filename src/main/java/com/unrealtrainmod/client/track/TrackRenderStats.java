@@ -74,6 +74,7 @@ final class TrackRenderStats {
     private long endpointBuilds, endpointHits, endpointBytes, windowEndpointBytes;
     private final java.util.Map<String, Long> nativeFallbacks = new java.util.LinkedHashMap<>();
 
+    private long windowCrossCalls, windowCrossSaved;
     private long windowRangeBefore, windowRangeAfter, windowMultiDrawCalls, windowMultiDrawRanges;
     private long windowLightBytes, windowPageBuilds, windowPageRebuilds, windowResidentPages, windowResidentBytes;
     private int rangeBefore, rangeAfter, multiDrawCalls, multiDrawRanges, pageBuilds, pageRebuilds, residentPages;
@@ -189,6 +190,7 @@ final class TrackRenderStats {
         windowRenderTypeSetups = windowShaderBinds = windowProgramSwitches = 0L;
         windowBudgetSkipped = windowSlowBuilds = windowMaxSlowBuild = 0L;
         windowSlowResource = "n/a";
+        windowCrossCalls = windowCrossSaved = 0;
         windowRangeBefore = windowRangeAfter = windowMultiDrawCalls = windowMultiDrawRanges = 0;
         windowLightBytes = windowPageBuilds = windowPageRebuilds = windowResidentPages = windowResidentBytes = 0;
     }
@@ -317,6 +319,8 @@ final class TrackRenderStats {
         turnoutMovingParts[tier] += parts;
         turnoutMovingTris[tier] += triangles;
     }
+
+    void crossChunk(int saved) { windowCrossCalls++; windowCrossSaved += saved; }
 
     void ranges(int before, int after, int multiRanges) {
         rangeBefore += before; rangeAfter += after;
@@ -499,12 +503,13 @@ final class TrackRenderStats {
                 windowAnimatedGpuSamples == 0 ? "n/a" : ms(windowMaxAnimatedGpu),
                 windowBudgetSkipped, windowSlowBuilds, ms(windowMaxSlowBuild), windowSlowResource);
         LOGGER.info("Track buffers [{}] path={} bufferMode=sharedPages perFrame rangesBefore={} rangesAfter={} multiDrawCalls={} "
-                        + "multiDrawRanges={} savedCalls={} lightBytes={} pageBuilds={} pageRebuilds={} residentPages={} residentBytes={} "
+                        + "multiDrawRanges={} savedCalls={} crossChunkCalls={} crossChunkSaved={} lightBytes={} pageBuilds={} pageRebuilds={} residentPages={} residentBytes={} "
                         + "| pageDomains fixedBuilds={} fixedGeometryUpload={} endpointBuilds={} endpointGeometryUpload={} "
                         + "lodBuilds={} lodGeometryUpload={}",
                 scene, path, avg(windowRangeBefore, frames), avg(windowRangeAfter, frames),
                 avg(windowMultiDrawCalls, frames), avg(windowMultiDrawRanges, frames),
                 avg(windowRangeBefore - windowRangeAfter + windowMultiDrawRanges - windowMultiDrawCalls, frames),
+                avg(windowCrossCalls, frames), avg(windowCrossSaved, frames),
                 windowLightBytes / frames, avg(windowPageBuilds, frames), avg(windowPageRebuilds, frames),
                 avg(windowResidentPages, frames), windowResidentBytes / frames,
                 fixedPageBuilds,fixedPageUploadBytes,endpointPageBuilds,endpointPageUploadBytes,lodPageBuilds,lodPageUploadBytes);

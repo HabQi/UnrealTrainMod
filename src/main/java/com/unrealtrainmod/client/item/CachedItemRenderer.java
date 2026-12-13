@@ -4,9 +4,8 @@
  */
 package com.unrealtrainmod.client.item;
 
+import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.platform.GlStateManager;
-import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.unrealtrainmod.client.ClientModelManager;
@@ -34,8 +33,6 @@ import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL30;
 
 /** Owns static item GPU geometry and demand-generated GUI screenshots for one resource generation. */
 public final class CachedItemRenderer extends BlockEntityWithoutLevelRenderer {
@@ -145,15 +142,11 @@ public final class CachedItemRenderer extends BlockEntityWithoutLevelRenderer {
         if (StaticModelShader.state() == null) return false;
         if (!entry.uploadAttempted) {
             entry.uploadAttempted = true;
-            int vao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-            int array = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
-            try { entry.gpu = GpuModel.upload(entry.model.geometry().batches()); }
-            catch (RuntimeException exception) { LOGGER.warn("Cannot upload item geometry; retaining standard model rendering", exception); }
-            finally {
-                BufferUploader.invalidate();
-                GlStateManager._glBindVertexArray(vao);
-                GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, array);
+            try {
+                entry.gpu = GpuModel.upload(entry.model.geometry().batches());
+                GpuResidency.pinned(entry.gpu, entry.gpu.byteSize());
             }
+            catch (RuntimeException exception) { LOGGER.warn("Cannot upload item geometry; retaining standard model rendering", exception); }
         }
         return entry.gpu != null;
     }

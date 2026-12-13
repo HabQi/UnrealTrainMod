@@ -28,8 +28,9 @@ public final class RtmTrainState {
     }
 
     public static int notch(VehicleRuntimeState state) {
-        if (state.emergencyBrake()) return -TrainControlProfile.BRAKE_NOTCHES;
-        if (state.trainBrake() > 0) return -(int)Math.round(state.trainBrake() * TrainControlProfile.BRAKE_NOTCHES);
-        return (int)Math.round(state.throttle() * TrainControlProfile.POWER_NOTCHES);
+        var profile = TrainControlProfile.RTM;
+        if (state.emergencyBrake()) return -profile.brakeNotches();
+        if (state.trainBrake() > 0) return -profile.brakeNotch(state.trainBrake());
+        return profile.powerNotch(state.throttle());
     }
 }

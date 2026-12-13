@@ -19,22 +19,36 @@ public final class ModelPreparation {
     private static final AtomicLong RETAINED = new AtomicLong(), CPU = new AtomicLong(), WAIT = new AtomicLong();
     private static final AtomicLong DISCARDED = new AtomicLong();
     private static final ConcurrentLinkedQueue<Ticket<?>> COMPLETED = new ConcurrentLinkedQueue<>();
-    private static final ThreadPoolExecutor GEOMETRY = worker("UTM model geometry");
-    private static final ThreadPoolExecutor SCRIPTS = worker("UTM script compiler");
+    // Cache misses can spend seconds simplifying one body. Keep first draws and finished LOD packing independent.
+    private static final ThreadPoolExecutor GEOMETRY = worker("UTM vehicle geometry", 1);
+    private static final ThreadPoolExecutor REDUCTIONS = worker("UTM vehicle reduction", 1);
+    private static final ThreadPoolExecutor TRACK = worker("UTM track geometry", 1);
+    private static final ThreadPoolExecutor TEXTURES = worker("UTM model texture",
+            Math.clamp(Runtime.getRuntime().availableProcessors() / 4, 1, 3));
+    private static final ThreadPoolExecutor SCRIPTS = worker("UTM script compiler", 1);
     private static long lastLog = System.nanoTime();
 
     private ModelPreparation() {}
 
-    private static ThreadPoolExecutor worker(String name) {
-        return new ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16), task -> {
-            var thread = new Thread(task, name);
-            thread.setDaemon(true);
-            return thread;
-        });
+    private static ThreadPoolExecutor worker(String name, int threads) {
+        return new ThreadPoolExecutor(threads, threads, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(16),
+                Thread.ofPlatform().daemon().name(name + " ", 1).factory());
     }
 
     public static <T> Ticket<T> geometry(Supplier<T> build, ToLongFunction<T> bytes, Consumer<T> dispose) {
         return submit(GEOMETRY, build, bytes, dispose);
+    }
+
+    public static <T> Ticket<T> reduction(Supplier<T> build, ToLongFunction<T> bytes) {
+        return submit(REDUCTIONS, build, bytes, ignored -> {});
+    }
+
+    public static <T> Ticket<T> track(Supplier<T> build, ToLongFunction<T> bytes, Consumer<T> dispose) {
+        return submit(TRACK, build, bytes, dispose);
+    }
+
+    public static <T> Ticket<T> texture(Supplier<T> build, ToLongFunction<T> bytes, Consumer<T> dispose) {
+        return submit(TEXTURES, build, bytes, dispose);
     }
 
     public static <T> Ticket<T> script(Supplier<T> build, Consumer<T> dispose) {
@@ -43,6 +57,7 @@ public final class ModelPreparation {
 
     private static <T> Ticket<T> submit(ThreadPoolExecutor worker, Supplier<T> build,
                                        ToLongFunction<T> bytes, Consumer<T> dispose) {
+        if (worker.getQueue().remainingCapacity() == 0) return null;
         var ticket = new Ticket<T>(worker, build, bytes, dispose);
         try { worker.execute(ticket); return ticket; }
         catch (RejectedExecutionException exception) { return null; }
@@ -132,8 +147,9 @@ public final class ModelPreparation {
         String uploads = ModelUploads.statistics();
         if (ClientConfig.LOG_TRACK_RENDER_STATS.getAsBoolean() || ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean()) {
             LoggerFactory.getLogger("UnrealTrainMod/Preparation").info(
-                    "Model preparation: geometryPending={} scriptPending={} staging={}B cpu={}ms queueWait={}ms discarded={} | {}",
-                    GEOMETRY.getQueue().size(), SCRIPTS.getQueue().size(), RETAINED.get(),
+                    "Model preparation: geometryPending={} reductionPending={} trackPending={} texturePending={} scriptPending={} staging={}B cpu={}ms queueWait={}ms discarded={} | {}",
+                    GEOMETRY.getQueue().size(), REDUCTIONS.getQueue().size(), TRACK.getQueue().size(), TEXTURES.getQueue().size(),
+                    SCRIPTS.getQueue().size(), RETAINED.get(),
                     cpu / 1_000_000.0, wait / 1_000_000.0, discarded, uploads);
         }
         lastLog = System.nanoTime();
@@ -141,6 +157,9 @@ public final class ModelPreparation {
 
     public static void shutdown() {
         for (var queued : GEOMETRY.shutdownNow()) cancelQueued((Ticket<?>)queued);
+        for (var queued : REDUCTIONS.shutdownNow()) cancelQueued((Ticket<?>)queued);
+        for (var queued : TRACK.shutdownNow()) cancelQueued((Ticket<?>)queued);
+        for (var queued : TEXTURES.shutdownNow()) cancelQueued((Ticket<?>)queued);
         for (var queued : SCRIPTS.shutdownNow()) cancelQueued((Ticket<?>)queued);
         beginFrame();
         ModelUploads.clear();

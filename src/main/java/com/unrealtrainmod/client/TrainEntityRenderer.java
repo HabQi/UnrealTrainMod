@@ -94,7 +94,7 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
         var previous = last != null && last.model().get() == model ? last.detail() : Detail.FULL;
         var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
         double distanceSquared = entity.getBoundingBox().distanceToSqr(camera.getPosition());
-        double scale = ClientConfig.VEHICLE_LOD_DISTANCE_SCALE.get();
+        double scale = GpuMemory.lod(false);
         double reduced = 64 * scale;
         double rigid = 32 * scale;
         if (previous == Detail.REDUCED) reduced -= ClientConfig.LOD_HYSTERESIS_BLOCKS;

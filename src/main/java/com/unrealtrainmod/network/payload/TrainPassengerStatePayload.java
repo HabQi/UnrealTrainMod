@@ -15,13 +15,14 @@ import net.minecraft.resources.ResourceLocation;
 
 /**
  * Authoritative vehicle-local walking point and posture for either a driver or ordinary passenger.
+ * heightStep is the current posture's visual offset in steps and may be negative when upright.
  * The sequence acknowledges the last input applied by the server; the tick orders snapshots across
  * a quick leave-and-board sequence.
  */
 public record TrainPassengerStatePayload(UUID player, UUID vehicle, ResourceLocation dimension,
                                         UUID session, boolean present, long sequence, long tick,
                                         double localX, double floorY, double localZ, PassengerPose pose, int heightStep,
-                                        TrainWalkRole role)
+                                        boolean lyingReversed, TrainWalkRole role)
         implements CustomPacketPayload {
     public static final Type<TrainPassengerStatePayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "train_passenger_state"));
@@ -39,11 +40,12 @@ public record TrainPassengerStatePayload(UUID player, UUID vehicle, ResourceLoca
                 buffer.writeDouble(value.localZ());
                 buffer.writeVarInt(value.pose().ordinal());
                 buffer.writeVarInt(value.heightStep());
+                buffer.writeBoolean(value.lyingReversed());
                 buffer.writeVarInt(value.role().ordinal());
             }, buffer -> new TrainPassengerStatePayload(buffer.readUUID(), buffer.readUUID(),
                     buffer.readResourceLocation(), buffer.readUUID(), buffer.readBoolean(),
                     buffer.readLong(), buffer.readLong(), buffer.readDouble(), buffer.readDouble(), buffer.readDouble(),
-                    PassengerPose.byId(buffer.readVarInt()), buffer.readVarInt(),
+                    PassengerPose.byId(buffer.readVarInt()), buffer.readVarInt(), buffer.readBoolean(),
                     TrainWalkRole.byId(buffer.readVarInt())));
     @Override public Type<TrainPassengerStatePayload> type() { return TYPE; }
 }

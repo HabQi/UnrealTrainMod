@@ -9,6 +9,7 @@ import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.resource.PackageArchive;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.track.geometry.TrackVector;
+import com.unrealtrainmod.vehicle.VehicleFlare;
 import com.unrealtrainmod.vehicle.VehicleRuntimeState;
 import java.io.IOException;
 import java.util.LinkedHashMap;
@@ -18,15 +19,19 @@ import net.minecraft.util.GsonHelper;
 import org.slf4j.LoggerFactory;
 
 /** Authored object lighting, independent of both geometry ownership and locomotive power. */
-public record IrLightingDefinition(float interiorLevel, Map<String, Rule> objects) {
-    public static final IrLightingDefinition NONE = new IrLightingDefinition(0.4f, Map.of());
+public record IrLightingDefinition(float interiorLevel, Map<String, Rule> objects, int switchMask) {
+    public static final IrLightingDefinition NONE = new IrLightingDefinition(0.4f, Map.of(), 0);
     private static final Pattern HEAD = Pattern.compile("^HEADLIGHT_(?:(?:BOGEY_)?(?:FRONT|REAR)(?:_LOCOMOTIVE)?_)?\\d+(?=_|$)");
     private static final Pattern COLOR = Pattern.compile("(?:^|_)0[xX]([0-9a-fA-F]{6})(?=_|$)");
 
     public IrLightingDefinition { objects = Map.copyOf(objects); }
 
-    public record Flare(PackageAsset texture, boolean enabled, TrackVector center, float size,
-                        int direction, int color, Integer reverseColor, double interval, double offset,
+    public boolean hasSwitch(boolean head) {
+        return (switchMask & (head ? 1 : 2)) != 0;
+    }
+
+    public record Flare(PackageAsset texture, boolean enabled, VehicleFlare placement,
+                        int color, Integer reverseColor, double interval, double offset,
                         boolean blinkFullBright) {
         public boolean on(double ticks) {
             return interval == 0 || ((ticks / 20 + offset) % interval + interval) % interval < interval / 2;
@@ -34,10 +39,11 @@ public record IrLightingDefinition(float interiorLevel, Map<String, Rule> object
     }
 
     public record Rule(String group, boolean knownGroup, boolean invert, boolean emissive,
-                       boolean interior, Flare flare) {
+                       boolean interior, Flare flare, int switchBit) {
         public float strength(IrVehicleDefinition definition, Map<String, Float> values,
-                              VehicleRuntimeState runtime, boolean front, boolean rear) {
+                              VehicleRuntimeState runtime, boolean front, boolean rear, int lights) {
             if (!knownGroup) return 0;
+            if (switchBit != 0 && runtime != null) return (lights & switchBit) != 0 ? 1 : 0;
             float value = group == null ? 1 : definition.value(group, values, runtime, front, rear);
             return Math.clamp(invert ? 1 - value : value, 0, 1);
         }
@@ -59,6 +65,7 @@ public record IrLightingDefinition(float interiorLevel, Map<String, Rule> object
             else logger.warn("IR {}: lights must be an object; ignoring flare configuration", archive.path());
         }
         var result = new LinkedHashMap<String, Rule>();
+        int switchMask = 0;
         var unknown = new java.util.HashSet<String>();
         for (var entry : parts.entrySet()) {
             String name = entry.getKey();
@@ -72,6 +79,7 @@ public record IrLightingDefinition(float interiorLevel, Map<String, Rule> object
             if (!known && unknown.add(group)) logger.warn("IR {} {}: unknown light control group '{}'", archive.path(),
                     GsonHelper.getAsString(json, "name"), group);
             Flare flare = null;
+            int switchBit = 0;
             if (isHead) {
                 var bounds = entry.getValue();
                 var center = new TrackVector(bounds.centerZ() * scale, bounds.centerY() * scale, -bounds.centerX() * scale);
@@ -98,15 +106,20 @@ public record IrLightingDefinition(float interiorLevel, Map<String, Rule> object
                             logger.warn("IR {} light {}: disabling flare: {}", archive.path(), name, exception.getMessage());
                         }
                     }
-                    flare = new Flare(texture, enabled, center, size, direction, color, reverse, interval, offset,
+                    flare = new Flare(texture, enabled, new VehicleFlare(center, size / 2, direction), color, reverse, interval, offset,
                             GsonHelper.getAsBoolean(config, "blinkFullBright", true));
                 } catch (RuntimeException exception) {
                     logger.warn("IR {} light {}: invalid flare configuration: {}", archive.path(), name, exception.getMessage());
                 }
+                // Bind by authored facing, even when the lamp surface has no usable flare texture.
+                if (group == null) {
+                    switchBit = direction > 0 ? 1 : 2;
+                    switchMask |= switchBit;
+                }
             }
-            result.put(name, new Rule(group, known, IrModelComponents.token(name, "LINVERT"), full || isHead, inside, flare));
+            result.put(name, new Rule(group, known, IrModelComponents.token(name, "LINVERT"), full || isHead, inside, flare, switchBit));
         }
-        return new IrLightingDefinition(interior, result);
+        return new IrLightingDefinition(interior, result, switchMask);
     }
 
     private static float unit(float value) {

@@ -19,7 +19,7 @@ import net.minecraft.resources.ResourceLocation;
 /** Atlas input for one vehicle source, independent of the reload's winning texture aliases. */
 record VehicleAtlasInputs(List<String> assets, List<VehicleAtlasInputs.Use> uses) {
     static final String KIND = "vehicle-atlas";
-    private static final String RECIPE = "inputs-1";
+    private static final String RECIPE = "inputs-2";
     private static final int MISSING = -1;
     record Use(int texture, TextureAtlas.Usage usage) {}
 

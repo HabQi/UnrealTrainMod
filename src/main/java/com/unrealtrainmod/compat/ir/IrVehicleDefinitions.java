@@ -27,7 +27,8 @@ final class IrVehicleDefinitions {
     private IrVehicleDefinitions() {}
 
     static IrVehicleDefinition read(JsonObject json, Map<String, ModelBounds> parts, float scale,
-                                     PackageArchive archive, String prefix, IrVehicleProperties properties) throws IOException {
+                                     PackageArchive archive, String prefix, IrVehicleProperties properties,
+                                     IrExhaust exhaust) throws IOException {
         var defaults = new HashMap<String, Float>();
         @SuppressWarnings("null") // Missing controls use an empty object.
         var configured = GsonHelper.getAsJsonObject(json, "controls", new JsonObject()).entrySet();
@@ -122,9 +123,9 @@ final class IrVehicleDefinitions {
             return type == control.type() ? control : new IrModelControl(control.group(), type, control.interactive());
         });
         return new IrVehicleDefinition(controls, modelControls, animations, properties.performance().maxSpeed() * 3.6,
-                properties.throttleNotches(),
+                properties.controlProfile(),
                 sounds,
-                IrLightingDefinition.read(json, parts, scale, controls, archive, prefix));
+                IrLightingDefinition.read(json, parts, scale, controls, archive, prefix), exhaust);
     }
 
     private static IrControlDefinition merge(IrControlDefinition a, IrControlDefinition b) {

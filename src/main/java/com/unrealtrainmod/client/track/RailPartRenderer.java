@@ -84,7 +84,7 @@ final class RailPartRenderer implements AutoCloseable {
             if (pending != null || failed) return;
             var identities = members.stream().map(member -> new IrisFixedMember(member.part.source(), new Matrix4f(member.pose.pose()))).toList();
             identities.forEach(member -> NativeTurnoutModels.retain(member.source()));
-            var ticket = com.unrealtrainmod.client.ModelPreparation.geometry(() -> {
+            var ticket = com.unrealtrainmod.client.ModelPreparation.track(() -> {
                 var origin = new TrackVector((double)ChunkPos.getX(chunk) * 16, originY, (double)ChunkPos.getZ(chunk) * 16);
                 var output = new RailMeshAccumulator(origin);
                 var position = new Vector3f(); var normal = new Vector3f();

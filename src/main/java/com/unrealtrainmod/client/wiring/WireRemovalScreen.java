@@ -41,6 +41,7 @@ public final class WireRemovalScreen extends BaseTrainScreen implements WiringCl
                             : ClientButtonTextureManager.INSTANCE.texture(WiringCatalog.find(w.model()).buttonTexture()),
                     value -> { selected = value; update(); }, Component.translatable("wiring.unrealtrainmod.no_connections"),
                     TrainListWidget.Layout.SPACED);
+            list.setOnGroupToggle(this::update);
             list.filter("");
             remove = Button.builder(Component.translatable("wiring.unrealtrainmod.remove"), b -> submit())
                     .bounds(0, 0, 90, 20).build(TrainButton::new);
@@ -51,8 +52,12 @@ public final class WireRemovalScreen extends BaseTrainScreen implements WiringCl
         addRenderableWidget(Button.builder(Component.translatable("wiring.unrealtrainmod.cancel"), b -> onClose())
                 .bounds(left + panelWidth - 195, top + panelHeight - 30, 90, 20).build(TrainButton::new)); update();
     }
-    private void update() { if (remove != null) remove.active = selected != null && pending == null; if (list != null) list.active = pending == null; }
+    private void update() {
+        list.active = pending == null;
+        remove.active = list.active && list.getSelected() != null;
+    }
     private void submit() {
+        if (!remove.active) return;
         var tag = new CompoundTag(); tag.putUUID("Wire", selected.id()); pending = UUID.randomUUID();
         WiringClient.command(pending, WiringPayloads.Action.REMOVE_WIRE, tag); update();
     }

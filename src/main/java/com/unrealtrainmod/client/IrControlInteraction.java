@@ -20,7 +20,6 @@ import com.unrealtrainmod.network.payload.TrainControlSyncPayload.Feedback;
 import com.unrealtrainmod.network.payload.TrainIrControlInputPayload.Operation;
 import com.unrealtrainmod.network.payload.TrainIrInteractionPayload;
 import com.unrealtrainmod.network.payload.TrainIrInteractionResultPayload;
-import com.unrealtrainmod.train.TrainControlProfile;
 import com.unrealtrainmod.vehicle.VehiclePose;
 import java.util.HashMap;
 import java.util.Locale;
@@ -190,13 +189,13 @@ public final class IrControlInteraction {
     private static float quantize(Hit hit, float value) {
         value = Math.clamp(value, 0, 1);
         var driver = hit.control().driver();
-        int notches = hit.model().ir().throttleNotches();
-        if (driver == IrReadout.THROTTLE) return Math.round(value * notches) / (float)notches;
-        if (driver == IrReadout.TRAIN_BRAKE) return Math.round(value * TrainControlProfile.BRAKE_NOTCHES) / (float)TrainControlProfile.BRAKE_NOTCHES;
+        var profile = hit.model().ir().controlProfile();
+        if (driver == IrReadout.THROTTLE) return (float)profile.quantizePower(value);
+        if (driver == IrReadout.TRAIN_BRAKE) return (float)profile.quantizeBrake(value);
         if (driver == IrReadout.REVERSER) return Math.round(value * 2) / 2f;
         if (driver == IrReadout.THROTTLE_BRAKE) {
-            int steps = value >= 0.5f ? notches : TrainControlProfile.BRAKE_NOTCHES;
-            return 0.5f + Math.round((value - 0.5f) * 2 * steps) / (2f * steps);
+            double offset = value >= 0.5f ? profile.quantizePower(value * 2 - 1) : -profile.quantizeBrake(1 - value * 2);
+            return (float)((1 + offset) * 0.5);
         }
         return value;
     }
@@ -242,14 +241,14 @@ public final class IrControlInteraction {
         if (!active() || TrainDrivingOverlay.contains(x, y) || hovered == null || !permitted(hovered)
                 || held != null || delta == 0 || hovered.part().control().type() != IrControlDefinition.Type.CONTINUOUS) return;
         var driver = hovered.control().driver();
-        int notches = hovered.model().ir().throttleNotches();
+        var profile = hovered.model().ir().controlProfile();
         float current = value(hovered);
         float direction = -(float)Math.signum(delta);
-        float step = driver == IrReadout.THROTTLE ? 1f / notches
-                : driver == IrReadout.TRAIN_BRAKE ? 1f / TrainControlProfile.BRAKE_NOTCHES
+        float step = driver == IrReadout.THROTTLE ? 1f / profile.powerNotches()
+                : driver == IrReadout.TRAIN_BRAKE ? 1f / profile.brakeNotches()
                 : driver == IrReadout.REVERSER ? 0.5f
                 : driver == IrReadout.THROTTLE_BRAKE ? 1f / (2 * (current > 0.5f || current == 0.5f && direction > 0
-                        ? notches : TrainControlProfile.BRAKE_NOTCHES)) : 0.05f;
+                        ? profile.powerNotches() : profile.brakeNotches())) : 0.05f;
         request(hovered, UUID.randomUUID(), quantize(hovered, current + direction * step), Operation.CLICK);
     }
 

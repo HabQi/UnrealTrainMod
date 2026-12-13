@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
@@ -12,6 +13,10 @@ import com.unrealtrainmod.client.compat.iris.IrisGeometryCache;
 import com.unrealtrainmod.client.compat.iris.IrisRenderTypes;
 import com.unrealtrainmod.client.compat.iris.IrisRenderStats;
 import java.nio.IntBuffer;
+import java.util.Comparator;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -33,6 +38,30 @@ final class TrackDrawQueue implements AutoCloseable {
     private IntBuffer first, counts;
     private PointerBuffer offsets;
     private int capacity;
+    private final Long2ObjectOpenHashMap<Matrix4f> views = new Long2ObjectOpenHashMap<>();
+    private final LongOpenHashSet chunks = new LongOpenHashSet(16);
+    private final Matrix4f world = new Matrix4f();
+    private Vec3 camera;
+    private static final Comparator<Draw> PAGE_ORDER = Comparator
+            .comparingLong((Draw draw) -> draw.range.page().chunk)
+            .thenComparingLong(draw -> draw.range.page().order)
+            .thenComparingInt(draw -> draw.range.first());
+
+    void beginWorld(Matrix4f view, Vec3 camera) {
+        begin();
+        world.set(view);
+        this.camera = camera;
+    }
+
+    Matrix4f regionView(TrackStaticBuffers.Page page) {
+        var view = views.get(page.chunk);
+        if (view == null) {
+            view = new Matrix4f(world).translate((float)(page.origin.x() - camera.x), (float)-camera.y,
+                    (float)(page.origin.z() - camera.z));
+            views.put(page.chunk, view);
+        }
+        return view;
+    }
 
     void begin() {
         clear();
@@ -64,7 +93,7 @@ final class TrackDrawQueue implements AutoCloseable {
                 range.count(), range.count() / 3, range.storedVertices(),
                 Float.NaN, null, 0, null, range, loading, lodSample));
         if (stats != null && page.source == TrackRenderStats.RAIL_MODEL
-                && page.structure == TrackRenderStats.STRUCTURE_TRACK) stats.railChunkBatch(page.chunk, page.type);
+                && page.structure == TrackRenderStats.STRUCTURE_TRACK) stats.railChunkBatch(range.sourceChunk(), page.type);
     }
 
     void addNative(VertexBuffer buffer, Matrix4f modelView, int structure, int vertices) {
@@ -111,7 +140,19 @@ final class TrackDrawQueue implements AutoCloseable {
         draw(state, projection, null);
     }
 
+    private static boolean regional(Draw draw) {
+        return draw.range != null && draw.range.page().regional;
+    }
+
     private void drawList(List<Draw> draws, TrackRenderState state, Matrix4f projection, TrackRenderStats stats) {
+        // Reorder ordinary opaque rail only. Dynamic and assembly draws retain their original boundaries.
+        for (int i = 0; i < draws.size();) {
+            if (!regional(draws.get(i))) { i++; continue; }
+            int end = i + 1;
+            while (end < draws.size() && regional(draws.get(end))) end++;
+            if (end - i > 1) draws.subList(i, end).sort(PAGE_ORDER);
+            i = end;
+        }
         for (int i = 0; i < draws.size();) {
             var draw = draws.get(i);
             if (draw.range() != null) {
@@ -125,9 +166,12 @@ final class TrackDrawQueue implements AutoCloseable {
                 ensure(end - i);
                 first.clear(); counts.clear(); offsets.clear();
                 int ranges = 0, vertices = 0, triangles = 0, stored = 0;
+                boolean measure = draw.range.page().regional && end > i + 1;
+                if (measure) chunks.clear();
                 for (int j = i; j < end; j++) {
                     var member = draws.get(j);
                     var range = member.range();
+                    if (measure) chunks.add(range.sourceChunk());
                     if (ranges > 0 && first.get(ranges - 1) + counts.get(ranges - 1) == range.first()) {
                         counts.put(ranges - 1, counts.get(ranges - 1) + range.count());
                     } else {
@@ -163,6 +207,10 @@ final class TrackDrawQueue implements AutoCloseable {
                     if (member.lodSample() != null) {
                         member.lodSample().submitted(member.range().page().domain, member.triangles());
                     }
+                }
+                if (measure && chunks.size() > 1) {
+                    GpuResidency.crossChunk(chunks.size() - 1);
+                    if (stats != null) stats.crossChunk(chunks.size() - 1);
                 }
                 if (stats != null) {
                     stats.ranges(end - i, ranges, ranges > 1 ? ranges : 0);
@@ -207,7 +255,7 @@ final class TrackDrawQueue implements AutoCloseable {
     }
 
     void clear() {
-        requests.clear(); groups.clear();
+        requests.clear(); groups.clear(); views.clear(); camera = null;
     }
 
     @Override public void close() {

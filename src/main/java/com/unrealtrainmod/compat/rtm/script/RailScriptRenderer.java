@@ -97,7 +97,9 @@ public final class RailScriptRenderer extends RtmPartsRenderer {
     public double getRailModelScale() { return current().modelScale(); }
 
     /** Repeats the prepared geometry along the native centerline and applies shouldRenderObject. */
-    public void renderStaticParts(Object tile, double x, double y, double z) { current().repeat(sources, x, y, z); }
+    public void renderStaticParts(Object tile, double x, double y, double z) {
+        current().repeat(((RailScriptTile)tile).getRailMap(null), sources, x, y, z);
+    }
 
     /** Explicit rigid samples, used by legacy scripts for the non-branching ends of a turnout. */
     public void renderRailMapStatic(RailScriptTile tile, RailScriptMap map, int split, int first, int last, Parts... groups) {

@@ -23,11 +23,11 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.function.Predicate;
 import java.util.regex.Pattern;
 
 /** Package-local OBJ/MTL lookup and orientation. No files are extracted. */
 public final class IrModelLoader {
+    public static final String VISIBILITY_RECIPE = ":ir-visibility-2";
     private static final Logger LOGGER = LoggerFactory.getLogger(IrModelLoader.class);
     private static final Charset LEGACY_MTL_CHARSET = Charset.forName("GB18030");
     private static final Pattern HIDDEN = Pattern.compile("(?:^|_)HIDE(?:_|$)");
@@ -40,17 +40,16 @@ public final class IrModelLoader {
 
     public static Imported load(PackageAsset asset) throws IOException {
         try (var archive = new PackageArchive(asset.archive())) {
-            return load(archive, asset, IrModelLoader::isVisible, true);
+            return load(archive, asset, true);
         }
     }
 
     /** Retains the track orientation and uses the startup scan's archive without vehicle visibility rules. */
     public static Imported loadRail(PackageArchive archive, PackageAsset asset) throws IOException {
-        return load(archive, asset, ignored -> true, false);
+        return load(archive, asset, false);
     }
 
-    private static Imported load(PackageArchive archive, PackageAsset asset, Predicate<String> visible,
-                                 boolean vehicle) throws IOException {
+    private static Imported load(PackageArchive archive, PackageAsset asset, boolean vehicle) throws IOException {
         try (var reader = new InputStreamReader(archive.open(asset.entry()), StandardCharsets.UTF_8.newDecoder())) {
             var raw = ObjParser.parse(reader, asset.entry(), path -> openMaterial(archive, path));
             var textures = new HashMap<String, ModelTexture>();
@@ -69,6 +68,8 @@ public final class IrModelLoader {
             // Vehicle front (-X) maps to +Z; rails retain their existing opposite Y rotation.
             float direction = vehicle ? 1 : -1;
             for (var part : raw.parts()) {
+                // The bounds scan has already captured outlets. Never mesh them or let them trim contact faces.
+                if (vehicle && IrExhaust.marker(part.name())) continue;
                 var positions = part.positions().stream()
                         .map(p -> new ModelData.Position(direction * p.z(), p.y(), -direction * p.x())).toList();
                 for (var face : part.faces()) {
@@ -80,21 +81,28 @@ public final class IrModelLoader {
                         normals[n + 2] = -direction * x;
                     }
                 }
-                parts.add(new ModelData.Part(part.name(), (visible.test(part.name()) && (!vehicle || isDrawable(part.name()))), false, 0, positions, part.faces()));
+                parts.add(new ModelData.Part(part.name(), !vehicle || drawableGeometry(part.name()), false, 0, positions, part.faces()));
             }
             return new Imported(new ModelData(raw.materials(), parts), textures);
         }
     }
 
-    /** Recognised controls evaluate HIDE dynamically; unsupported hidden objects retain static visibility. */
-    public static boolean isVisible(String name) {
+    /** Keep hidden outlet markers and invisible seats for the startup scan only. */
+    static boolean includeInScan(String name) {
+        return IrExhaust.marker(name) || visible(name);
+    }
+
+    private static boolean visible(String name) {
         return !name.contains("CARGO_ITEMS_") && !name.contains("CARGO_FILL_")
                 && (!HIDDEN.matcher(name).find() || IrModelComponents.isControl(name) || IrModelComponents.isReadout(name));
     }
 
-    /** Seat markers still participate in the startup height scan. */
     public static boolean isDrawable(String name) {
-        return isVisible(name) && !IrModelComponents.token(name, "INVISIBLE");
+        return !IrExhaust.marker(name) && drawableGeometry(name);
+    }
+
+    private static boolean drawableGeometry(String name) {
+        return visible(name) && !IrModelComponents.token(name, "INVISIBLE");
     }
 
     private static String findTexture(PackageArchive archive, PackageAsset model, String path) {

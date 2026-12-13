@@ -7,6 +7,7 @@ package com.unrealtrainmod.train;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.network.payload.TrainPassengerPosePayload;
+import com.unrealtrainmod.network.payload.TrainPassengerPosePayload.Action;
 import com.unrealtrainmod.network.payload.TrainPassengerStatePayload;
 import com.unrealtrainmod.network.payload.TrainWalkInputPayload;
 import com.unrealtrainmod.track.geometry.TrackVector;
@@ -22,7 +23,6 @@ import java.util.UUID;
 import net.minecraft.network.chat.Component;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
-import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.neoforged.neoforge.network.PacketDistributor;
 import net.neoforged.neoforge.network.handling.IPayloadContext;
@@ -103,7 +103,7 @@ public final class TrainPassengerManager {
             if (!existing.exiting) return false;
             remove(existing);
         }
-        var session = new TrainPassengerSession(player, UUID.randomUUID(), entity.getUUID(),
+        var session = new TrainPassengerSession(player, UUID.randomUUID(), entity,
                 spec.clampX(local.x()), spec.centerY(), spec.clampZ(local.z()), role);
         sessions.put(player.getUUID(), session);
         if (!player.startRiding(entity)) {
@@ -127,20 +127,19 @@ public final class TrainPassengerManager {
         }
     }
 
-    /** Posture is session state; a height change only ever applies one bounded step while lying. */
+    /** Ignore height requests for a posture the rider has already left. */
     private void pose(ServerPlayer player, TrainPassengerPosePayload payload) {
-        if (payload.heightStepDelta() < -1 || payload.heightStepDelta() > 1) return;
         var session = sessions.get(player.getUUID());
         if (session == null || session.player != player || !session.session.equals(payload.session())
                 || validVehicle(session) == null) return;
-        if (payload.heightStepDelta() == 0) {
-            session.pose = payload.pose();
-            if (session.pose == PassengerPose.LYING) {
-                session.heightStep = Math.max(session.heightStep, PassengerPose.LYING_MIN_HEIGHT_STEP);
+        if (payload.action() != Action.SET_POSE && session.pose != payload.pose()) return;
+        switch (payload.action()) {
+            case SET_POSE -> session.pose = payload.pose();
+            case RAISE -> session.adjustHeight(1);
+            case LOWER -> session.adjustHeight(-1);
+            case REVERSE_LYING -> {
+                if (session.pose == PassengerPose.LYING) session.lyingReversed = !session.lyingReversed;
             }
-        } else if (session.pose == PassengerPose.LYING && payload.pose() == PassengerPose.LYING) {
-            session.heightStep = Mth.clamp(session.heightStep + payload.heightStepDelta(),
-                    PassengerPose.LYING_MIN_HEIGHT_STEP, PassengerPose.MAX_HEIGHT_STEP);
         }
     }
 
@@ -262,7 +261,8 @@ public final class TrainPassengerManager {
     private TrainPassengerStatePayload payload(TrainPassengerSession session, boolean present) {
         return new TrainPassengerStatePayload(session.player.getUUID(), session.vehicle, level.dimension().location(),
                 session.session, present, session.appliedSequence, level.getGameTime(),
-                session.localX, session.floorY, session.localZ, session.pose, session.heightStep, session.role);
+                session.localX, session.floorY, session.localZ, session.pose, session.heightStep(),
+                session.lyingReversed, session.role);
     }
 
     private List<TrainPassengerSession> sessionsFor(TrainEntity entity) {

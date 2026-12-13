@@ -33,27 +33,31 @@ public final class RailScriptMap {
     }
 
     private final TrackGeometry geometry;
-    private final int cachedSplit;
     private final TrackPose[] samples;
 
-    RailScriptMap(TrackGeometry geometry) { this(geometry, false); }
-
-    RailScriptMap(TrackGeometry geometry, boolean animated) {
+    RailScriptMap(TrackGeometry geometry) {
         this.geometry = geometry;
-        cachedSplit = Math.max(1, (int)Math.floor(geometry.getLength() * 2));
-        samples = animated ? new TrackPose[cachedSplit + 1] : null;
-        if (animated) for (int i = 0; i <= cachedSplit; i++) samples[i] = geometry.sample(geometry.getLength() * i / cachedSplit);
+        int split = (int)Math.floor(geometry.getLength() * 2);
+        samples = new TrackPose[split + 1];
+        for (int i = 0; i <= split; i++) samples[i] = sampleAt(split, i);
     }
 
+    /** Number of intervals used by renderStaticParts, with both endpoints included. */
+    public int getSplitCount() { return samples.length - 1; }
     public double getLength() { return geometry.getLength(); }
-    public Position getStartRP() { return new Position(sample(cachedSplit, 0)); }
-    public Position getEndRP() { return new Position(sample(cachedSplit, cachedSplit)); }
+    public Position getStartRP() { return new Position(samples[0]); }
+    public Position getEndRP() {
+        return new Position(getSplitCount() == 0 ? geometry.sample(getLength()) : samples[getSplitCount()]);
+    }
 
     TrackPose sample(int split, double index) {
         if (split < 0 || !Double.isFinite(index)) throw new IllegalArgumentException("Invalid rail sampling parameters");
-        if (split == 0) return samples == null ? geometry.sample(0) : samples[0];
-        if (samples != null && split == cachedSplit && index == Math.rint(index)) return samples[(int)Math.clamp(index, 0, cachedSplit)];
-        return geometry.sample(getLength() * (index / split));
+        if (split == getSplitCount() && index == Math.rint(index)) return samples[(int)Math.clamp(index, 0, split)];
+        return sampleAt(split, index);
+    }
+
+    private TrackPose sampleAt(int split, double index) {
+        return geometry.sample(split == 0 ? 0 : getLength() * (index / split));
     }
 
     public double[] getRailPos(int split, double index) {
@@ -63,17 +67,19 @@ public final class RailScriptMap {
 
     public double getRailHeight(int split, double index) { return sample(split, index).position().y() + HEIGHT_OFFSET; }
 
-    public float getRailYaw(int split, double index) {
-        var t = sample(split, index).tangent();
+    static float yaw(TrackPose frame) {
+        var t = frame.tangent();
         return (float)Math.toDegrees(Math.atan2(t.x(), t.z()));
     }
 
-    public float getRailRotation(int split, double index) { return getRailYaw(split, index); }
-
-    public float getRailPitch(int split, double index) {
-        var t = sample(split, index).tangent();
+    static float pitch(TrackPose frame) {
+        var t = frame.tangent();
         return (float)Math.toDegrees(Math.atan2(t.y(), Math.hypot(t.x(), t.z())));
     }
+
+    public float getRailYaw(int split, double index) { return yaw(sample(split, index)); }
+    public float getRailRotation(int split, double index) { return getRailYaw(split, index); }
+    public float getRailPitch(int split, double index) { return pitch(sample(split, index)); }
 
     /** Native normal-track geometry currently has no cant. */
     public float getRailRoll(int split, double index) { sample(split, index); return 0; }

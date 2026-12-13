@@ -136,7 +136,7 @@ final class RtmVehicleAdapter {
                     readMotionSpec(json, bounds, bogiePositions, front, rear), VehiclePerformanceSpec.DEFAULT,
                     readInteriorSpec(json, bounds, name), com.unrealtrainmod.compat.ir.IrVehicleDefinition.NONE,
                     RtmRollsign.read(json, archive, prefix, config), RtmVehicleSounds.read(json, archive, prefix, config, sounds),
-                    RtmVehicleControls.read(json));
+                    RtmVehicleControls.read(json, name), RtmSmoke.read(json, name));
             definitions.put(id, definition);
             report.registered(LoadReport.Kind.RTM_VEHICLE);
         } catch (IOException | RuntimeException exception) {
@@ -362,9 +362,11 @@ final class RtmVehicleAdapter {
         if (Double.isFinite(floor)) return floor;
         floor = lowestY(json, "seatPos", trainName, true);
         if (Double.isFinite(floor)) return floor;
-        // Apply the RTMU cab offset once when estimating the walking plane from a driver position.
         double driverY = lowestY(json, "playerPos", trainName, false);
-        return Double.isFinite(driverY) ? driverY - 0.2 : fallback;
+        if (!Double.isFinite(driverY)) return fallback;
+        // Estimate the floor from the lowest cab position, preserving nonpositive heights.
+        if (driverY <= 0) return driverY;
+        return driverY - (driverY < 0.8 ? 0.2 : 0.6);
     }
 
     private static double lowestY(JsonObject json, String field, String trainName, boolean sixteenth) throws IOException {

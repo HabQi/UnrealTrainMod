@@ -21,7 +21,7 @@ import net.minecraft.resources.ResourceLocation;
 /** Discovers supported RTM configuration entries inside one shared ZIP session. */
 public final class RtmPackageReader {
     private static final Pattern TRAIN = Pattern.compile(
-            "^([^/]+/)?(?:mods/RTM/train/|assets/minecraft/models/json/)ModelTrain[^/]*\\.json$");
+            "^([^/]+/)?(?:mods/RTM/train/|assets/minecraft/models/(?:json/)?)ModelTrain[^/]*\\.json$");
     private static final Pattern RAIL = Pattern.compile(
             "^([^/]+/)?(?:mods/RTM/rail/|assets/minecraft/models/json/)ModelRail[^/]*\\.json$");
     private final RtmVehicleAdapter vehicles;

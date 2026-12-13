@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.platform.GlStateManager;
 import java.nio.IntBuffer;
 import org.lwjgl.PointerBuffer;
@@ -62,6 +63,7 @@ final class TrackPageBuffer extends com.unrealtrainmod.client.StagedVertexBuffer
     }
 
     @Override public void close() {
+        GpuResidency.released(this);
         try {
             if (indexBuffer != 0) { GlStateManager._glDeleteBuffers(indexBuffer); indexBuffer = 0; }
         } finally { super.close(); }

@@ -20,6 +20,6 @@ public record PreparedModel(List<ModelPart> parts, PartSelection visibleParts,
                             Map<String, PartSelection> partsByName, Map<IrVehicleDefinition, IrModelBinding> irBindings,
                             Map<RtmRollsign, List<RollsignFrame>> rollsigns, List<RenderBatch> batches,
                             Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles, String packageDigest, boolean voxelLod,
-                            VehicleScriptModel scriptModel) {
+                            VehicleScriptModel scriptModel, VehicleGeometryPool.Layout layout) {
     public record RollsignFrame(PartSelection lit, PartSelection fullBright) {}
 }

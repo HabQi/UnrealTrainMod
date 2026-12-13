@@ -22,10 +22,12 @@ public final class TrainConsist {
         COUPLING_REJECTED, UNCOUPLE_REQUIRED, TURNOUT_OPERATION_BLOCKED, NOT_COUPLED, DRIVER_PRESENT,
         PASSENGER_PRESENT,
         // Operation results only. Never persist these as the train's actual stop reason.
-        OPERATION_LOADING, OPERATION_CHUNK_LIMIT
+        OPERATION_LOADING, OPERATION_CHUNK_LIMIT,
+        WAITING_FOR_CHUNKS, CHUNK_WAIT_TIMEOUT
     }
 
     public static final double DEFAULT_SPEED = 4;
+    private static final int STARTUP_TICKS = 200;
     public static final double MAX_SPEED = 100;
     private final UUID id;
     private List<TrainCarState> cars;
@@ -44,6 +46,10 @@ public final class TrainConsist {
     private UUID monitorEpoch = UUID.randomUUID();
     private double monitorDistance;
     private StopReason stopReason = StopReason.STOPPED;
+    private int chunkWaitTicks;
+    // Signed distance from the committed pose, independent of route window rebasing and control input.
+    private double blockedStep;
+    private int stationaryTicks;
 
     TrainConsist(UUID id, List<TrainCarState> cars, double configuredSpeed) {
         this(id, cars, configuredSpeed, List.of());
@@ -114,12 +120,21 @@ public final class TrainConsist {
     public TrainDynamicsState dynamics() { return dynamics; }
     UUID monitorEpoch() { return monitorEpoch; }
     double monitorDistance() { return monitorDistance; }
-    void recordMovement(double distance) { monitorDistance += distance; }
+    void recordMovement(double distance) {
+        monitorDistance += distance;
+        if (distance == 0) return;
+        stationaryTicks = 0;
+        if (blockedStep == 0) return;
+        if (Math.signum(distance) != Math.signum(blockedStep) || Math.abs(distance) >= Math.abs(blockedStep)
+                || TrainMotion.sameDistance(distance, blockedStep)) clearBlockedStep();
+        else blockedStep -= distance;
+    }
     boolean simulationActive() { return simulationActive; }
     boolean commandControlled() { return commandControlled; }
     double commandTarget() { return commandTarget; }
 
     int planningDirection() {
+        if (waitingForChunks()) return blockedStep > 0 ? 1 : -1;
         if (actualSpeed() != 0) return actualSpeed() > 0 ? 1 : -1;
         if (commandControlled && commandTarget != 0) return commandTarget > 0 ? 1 : -1;
         return control.reverser().direction() != 0 ? control.reverser().direction() : configuredSpeed > 0 ? 1 : -1;
@@ -133,6 +148,51 @@ public final class TrainConsist {
     }
     public boolean routeDirty() { return routeDirty; }
     public StopReason stopReason() { return stopReason; }
+
+    boolean waitingForChunks() { return stopReason == StopReason.WAITING_FOR_CHUNKS; }
+
+    private static boolean tractionRequested(TrainControlState control) {
+        return control.throttle() > 0 && control.trainBrake() == 0 && !control.emergencyBrake()
+                && control.reverser() != TrainControlState.Reverser.NEUTRAL;
+    }
+
+    boolean requestingPower() {
+        return simulationActive && (commandControlled ? commandTarget != 0 : tractionRequested(control));
+    }
+
+    boolean needsMovementCoverage() {
+        return waitingForChunks() || (running() || requestingPower()) && stationaryTicks < STARTUP_TICKS;
+    }
+
+    void beginMovementTick() {
+        // A transient ready tick may start releasing the brakes without getting past the obstruction.
+        if (blockedStep != 0) chunkWaitTicks++;
+        if (!requestingPower() && !running()) stationaryTicks = 0;
+        else if (!waitingForChunks() && stationaryTicks < STARTUP_TICKS) stationaryTicks++;
+    }
+
+    double blockedStep() { return blockedStep; }
+    boolean restarting() { return blockedStep != 0 && !running(); }
+
+    private void clearBlockedStep() {
+        blockedStep = 0;
+        chunkWaitTicks = 0;
+    }
+
+    void waitForChunks(double distance) {
+        dynamics.stop();
+        if (blockedStep == 0) chunkWaitTicks = 1;
+        // A shorter acceleration step may hit the same boundary again. Keep the original deadline.
+        if (Math.signum(distance) != Math.signum(blockedStep) || Math.abs(distance) > Math.abs(blockedStep)) {
+            blockedStep = distance;
+        }
+        stopReason = StopReason.WAITING_FOR_CHUNKS;
+    }
+
+    int chunkWaitTicks() { return chunkWaitTicks; }
+    boolean chunkWaitExpired(int timeout) { return chunkWaitTicks >= timeout; }
+
+    void resumeFromChunks() { stopReason = StopReason.STOPPED; }
 
     TrainRouteWindow window() { return window; }
     TrackPathSampler sampler() { return window.sampler(); }
@@ -148,6 +208,12 @@ public final class TrainConsist {
     void setCars(List<TrainCarState> cars) { this.cars = List.copyOf(cars); }
     void setConfiguredSpeed(double speed) { configuredSpeed = speed; }
 
+    void reverseConfiguredSpeed() {
+        configuredSpeed = -configuredSpeed;
+        control = new TrainControlState(configuredSpeed > 0 ? TrainControlState.Reverser.FORWARD
+                : TrainControlState.Reverser.REVERSE, 0, 1, false);
+    }
+
     /** Preserve the current travel direction while planning a possible change of command target. */
     TrainConsist activationPreview(Double target) {
         var preview = new TrainConsist(id, cars, configuredSpeed, couplings);
@@ -160,10 +226,26 @@ public final class TrainConsist {
     }
 
     void startCommand(double target) {
+        if (!commandControlled || commandTarget != target) clearBlockedStep();
+        stationaryTicks = 0;
         commandTarget = target;
         commandControlled = true;
         simulationActive = true;
         stopReason = StopReason.STOPPED;
+    }
+
+    void setDriverControl(TrainControlState control) {
+        if (restarting()) {
+            if (!tractionRequested(control) || this.control.reverser() != control.reverser()) {
+                // Keep the parked brakes applied on slopes until the driver explicitly requests traction again.
+                stop(StopReason.STOPPED);
+            }
+            this.control = control;
+        } else if (!simulationActive && tractionRequested(control)) startManual(control);
+        else {
+            if (!tractionRequested(control) || this.control.reverser() != control.reverser()) clearBlockedStep();
+            setControl(control);
+        }
     }
 
     void setControl(TrainControlState control) {
@@ -172,6 +254,8 @@ public final class TrainConsist {
     }
 
     void startManual(TrainControlState control) {
+        clearBlockedStep();
+        stationaryTicks = 0;
         commandControlled = false;
         simulationActive = true;
         this.control = control;
@@ -187,6 +271,8 @@ public final class TrainConsist {
     }
 
     void stop(StopReason reason, boolean keepSimulationActive) {
+        clearBlockedStep();
+        stationaryTicks = 0;
         simulationActive = keepSimulationActive;
         commandControlled = false;
         dynamics.stop();

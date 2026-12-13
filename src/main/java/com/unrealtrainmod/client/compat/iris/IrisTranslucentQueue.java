@@ -8,6 +8,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.RenderType;
 import org.joml.Matrix4f;
 
@@ -137,7 +138,8 @@ public final class IrisTranslucentQueue {
         try {
             IrisCompat.currentIdentity(DRAW_IDENTITY);
             try {
-                boolean background = hasBackgroundLights && IrisEmissivePass.supportsBackground();
+                boolean background = hasBackgroundLights && IrisEmissivePass.supportsBackground(
+                        GameRenderer.getRendertypeEntityTranslucentEmissiveShader());
                 if (background) for (int i = 0; i < batchCount; i++) BATCHES.get(i).drawBackgroundLights();
                 for (int i = 0; i < batchCount; i++) BATCHES.get(i).draw(background);
             } finally {

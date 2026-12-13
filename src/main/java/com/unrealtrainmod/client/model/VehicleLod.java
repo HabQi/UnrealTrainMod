@@ -5,6 +5,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.ModelUploads;
 import com.unrealtrainmod.client.RenderCategory;
+import com.unrealtrainmod.client.model.VehicleDetailLod.Cell;
 import com.unrealtrainmod.client.renderer.IrModelRenderer;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
 import com.unrealtrainmod.client.renderer.ModelRenderQueue;
@@ -57,27 +58,15 @@ public final class VehicleLod {
     private record Draw(Group group, PartSelection selection, boolean replaced) {}
     private record Piece(ResourceLocation texture, IndexedMesh mesh) {}
     private record Replacement(int[] indices, List<Piece> pieces, int planarRemoved, int partialEdgeRemoved,
-                               int partialEdgeVerticesRemoved, int interiorRemoved, int sliceAdded, float error) {
+                               int partialEdgeVerticesRemoved, int interiorRemoved, int detailRemoved, int sliceAdded, float error) {
         int indexCount() {
             int size = indices.length;
             for (var piece : pieces) size += piece.mesh.indices().length;
             return size;
         }
     }
-    private record InteriorCell(double x, double y, double z) {
-        private static final double WIDTH = 0.24;
-
-        static InteriorCell containing(VehicleOcclusion.Point point) {
-            return new InteriorCell(center(point.x()), center(point.y()), center(point.z()));
-        }
-
-        private static double center(float coordinate) { return (Math.floor(coordinate / WIDTH) + .5) * WIDTH; }
-
-        double distanceSquared(VehicleOcclusion.Point point) {
-            double dx = point.x() - x, dy = point.y() - y, dz = point.z() - z;
-            return dx * dx + dy * dy + dz * dz;
-        }
-    }
+    private static final double INTERIOR_CELL = 0.24;
+    private static final long COLD_REDUCTION_WAIT_NANOS = 250_000_000L;
 
     private record InteriorFace(int a, int b, int c) {
         static InteriorFace oriented(int a, int b, int c) {
@@ -118,7 +107,8 @@ public final class VehicleLod {
             }
             if (copy != null) return copy.geometry.nativeReady() && !copy.geometry.uploadFailed() && ready;
             if (!failed && pending == null) {
-                var job = ModelPreparation.geometry(this::prepare, NativeCopy::bytes, ignored -> {});
+                var copies = source.pool().nativeCopies();
+                var job = ModelPreparation.geometry(() -> prepare(copies), NativeCopy::bytes, ignored -> {});
                 if (job != null) {
                     pending = job;
                     job.whenReady(() -> {
@@ -154,7 +144,7 @@ public final class VehicleLod {
             return texturesReady && !texturesFailed;
         }
 
-        private NativeCopy prepare() {
+        private NativeCopy prepare(VehicleGeometryPool pool) {
             var copies = new IdentityHashMap<PartSelection, PartSelection>();
             var batches = new IdentityHashMap<RenderBatch, RenderBatch>();
             var packed = new ArrayList<RenderBatch>();
@@ -177,7 +167,7 @@ public final class VehicleLod {
                 copies.put(selection, new PartSelection(List.of(), ranges, selection.surface()));
             }
             packed.addAll(signs);
-            return new NativeCopy(new LoadedModel.Geometry(packed), copies, batches.size(), bytes);
+            return new NativeCopy(new LoadedModel.Geometry(packed, pool.prepare(packed, true)), copies, batches.size(), bytes);
         }
 
         boolean uploadFailed(LoadedModel.Geometry source) {
@@ -215,21 +205,26 @@ public final class VehicleLod {
 
     public static final class Result {
         private final List<Draw> draws;
+        private final long[] savedByLights;
         private final LoadedModel.Geometry changed;
         private final Map<LoadedModel.Geometry, NativeFallback> nativeFallbacks;
         private final PackageAsset asset;
         private final String slot;
         private final long bytes;
 
-        private Result(List<Draw> draws, LoadedModel.Geometry changed,
+        private Result(List<Draw> draws, long[] savedByLights, LoadedModel.Geometry changed,
                        Map<LoadedModel.Geometry, NativeFallback> nativeFallbacks, PackageAsset asset, String slot, long bytes) {
             this.draws = List.copyOf(draws);
+            this.savedByLights = savedByLights;
             this.changed = changed;
             this.nativeFallbacks = Map.copyOf(nativeFallbacks);
             this.asset = asset;
             this.slot = slot;
             this.bytes = bytes;
         }
+
+        /** Opaque triangles removed from the rigid snapshot, including fully culled ranges. */
+        public long savedVsRigid(int lights) { return savedByLights[lights & 3]; }
 
         public boolean nativeReady() {
             boolean ready = changed.texturesReady() && !changed.texturesFailed();
@@ -327,13 +322,14 @@ public final class VehicleLod {
     private final Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles;
     private final Collection<List<PreparedModel.RollsignFrame>> rollsigns;
     private final List<PartSelection> distantParts;
-    private final boolean voxel, inferInterior, markedInterior;
+    private final boolean voxel, bogie, inferInterior, markedInterior;
     private final float errorLimit;
     private ModelPreparation.Ticket<Candidate> pending;
     private ModelPreparation.Ticket<Result> packing;
     private Candidate candidate;
     private Result result;
-    private boolean unavailable;
+    private long reductionRequested;
+    private boolean delayed, unavailable;
 
     VehicleLod(LoadedModel.Source source, PackageAsset asset, String packageDigest, String slot, List<Group> groups,
                Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles,
@@ -349,6 +345,7 @@ public final class VehicleLod {
         this.rollsigns = rollsigns;
         this.distantParts = distantParts;
         this.voxel = voxel;
+        bogie = !voxel && !body;
         errorLimit = body ? .18f : .24f;
         markedInterior = !voxel && body && groups.stream().anyMatch(Group::interior);
         inferInterior = !voxel && body && !markedInterior
@@ -358,8 +355,15 @@ public final class VehicleLod {
     public Result result() { return result; }
     public boolean unavailable() { return unavailable; }
 
+    /** Once started, keep the rigid fallback available while the reduced mesh uploads. */
+    public boolean reductionDelayed() {
+        if (!delayed && result == null) delayed = System.nanoTime() - reductionRequested >= COLD_REDUCTION_WAIT_NANOS;
+        return delayed;
+    }
+
     public void requestReduction() {
         if (unavailable || result != null) return;
+        if (reductionRequested == 0) reductionRequested = System.nanoTime();
         if (candidate == null) {
             request();
             return;
@@ -377,7 +381,7 @@ public final class VehicleLod {
     private void request() {
         if (candidate != null || unavailable) return;
         if (pending == null) {
-            pending = ModelPreparation.geometry(this::prepareCandidate, value -> value == null ? 0 : value.bytes, ignored -> {});
+            pending = ModelPreparation.reduction(this::prepareCandidate, value -> value == null ? 0 : value.bytes);
             if (pending != null) pending.whenReady(this::publishCandidate);
         }
     }
@@ -396,6 +400,8 @@ public final class VehicleLod {
     }
 
     void releaseGpu() {
+        reductionRequested = 0;
+        delayed = false;
         if (pending != null) { pending.close(); pending = null; }
         if (packing != null) { packing.close(); packing = null; }
         if (result != null) result.releaseGpu();
@@ -425,13 +431,16 @@ public final class VehicleLod {
         if (!voxel && !MeshOptimizer.available()) return null;
         try (var cache = new ModelCache("vehicle LOD2")) {
             String recipe = voxel ? VehicleVoxelLod.RECIPE : CACHE_RECIPE;
+            if (!voxel) recipe += bogie ? "-bogie-core-2" : "-small-parts-1";
             if (markedInterior) recipe += "-marked-interior-2";
             else if (inferInterior) recipe += "-interior-4";
             boolean decals = batches.stream().anyMatch(RenderBatch::decal);
             if (decals) recipe += "-decals-1";
             String key = recipe + ModelMesh.VEHICLE_SLICE_RECIPE + ":" + slot + ":" + fingerprint(decals);
             boolean[] generated = {false};
-            var reduced = cache.load(asset, packageDigest, "vehicle-lod2", key, codec(), () -> {
+            var bogieStats = bogie ? new VehicleBogieLod.Stats() : null;
+            var reduced = cache.load(asset, packageDigest, "vehicle-lod2", key, codec(bogieStats), () -> {
+                if (bogie) bogieStats.clear();
                 generated[0] = true;
                 var replacements = new Replacement[batches.size()];
                 var usage = voxel ? null : new VehiclePlanarLod.Uses(groups.stream().filter(group -> group.localPose == null)
@@ -442,20 +451,19 @@ public final class VehicleLod {
                                 groups.stream().filter(Group::interior).flatMap(group -> group.selection.batches().stream())
                                         .filter(batch -> !batch.isLightLayer()).toList())
                         : null;
-                var occlusion = inferInterior || markedInterior ? VehicleOcclusion.prepare(groups, tiles, markedInterior) : null;
+                var occlusion = voxel ? null : VehicleOcclusion.prepare(groups, tiles, markedInterior, bogie);
                 int i = 0;
                 for (var group : groups) {
-                    var interiorProtection = inferInterior || group.interior() ? occlusion : null;
                     for (var batch : group.selection.batches()) {
                         if (reducible(batch)) replacements[i] = voxel ? reduceVoxel(batch, exterior, group.interior())
-                                : reduce(batch, usage, group.localPose(), interiorProtection);
+                                : reduce(batch, usage, group, occlusion, bogieStats);
                         i++;
                     }
                 }
                 return replacements;
             });
             long before = 0, after = 0, indexed = 0, rebuilt = 0, planar = 0, partialEdges = 0;
-            long partialVertices = 0, interior = 0, sliceAdded = 0;
+            long partialVertices = 0, interior = 0, details = 0, sliceAdded = 0;
             int outputBatches = 0;
             float maxError = 0;
             var standalone = new HashSet<ResourceLocation>();
@@ -472,6 +480,7 @@ public final class VehicleLod {
                 partialEdges += replacement.partialEdgeRemoved;
                 partialVertices += replacement.partialEdgeVerticesRemoved;
                 interior += replacement.interiorRemoved;
+                details += replacement.detailRemoved;
                 sliceAdded += replacement.sliceAdded;
                 maxError = Math.max(maxError, replacement.error);
                 var textures = new HashSet<ResourceLocation>();
@@ -485,10 +494,12 @@ public final class VehicleLod {
             }
             long removed = before - after + sliceAdded;
             long clustered = voxel ? removed : 0;
-            LOGGER.info("Vehicle LOD2 {} {} cache={} triangles={}->{} clusterRemoved={} planarRemoved={} partialEdgeRemoved={} partialEdgeVerticesRemoved={} simplifyRemoved={} interiorRemoved={} sliceAdded={} approximateError={} batches={}->{} standaloneTextures={} indexBytes={} rebuiltBytes={}",
+            LOGGER.info("Vehicle LOD2 {} {} cache={} triangles={}->{} clusterRemoved={} planarRemoved={} partialEdgeRemoved={} partialEdgeVerticesRemoved={} simplifyRemoved={} interiorRemoved={} sliceAdded={} approximateError={} batches={}->{} standaloneTextures={} indexBytes={} rebuiltBytes={} smallPartRemoved={} bogieInnerRemoved={}",
                     asset.entry(), slot, generated[0] ? "miss" : "hit", before, after, clustered, planar, partialEdges, partialVertices,
                     removed - planar - clustered, interior, sliceAdded, voxel ? "n/a" : Float.toString(maxError),
-                    batches.size(), outputBatches, standalone.size(), indexed, rebuilt);
+                    batches.size(), outputBatches, standalone.size(), indexed, rebuilt, bogie ? 0 : details, bogie ? details : 0);
+            if (bogie) LOGGER.info("Vehicle bogie LOD2 {} {} cache={} vertices {} bogieInnerRemoved={}",
+                    asset.entry(), slot, generated[0] ? "miss" : "hit", bogieStats, details);
             return new Candidate(reduced, before, after, indexed + rebuilt);
         } catch (IOException exception) {
             throw new IllegalStateException("Cannot prepare cached reduced geometry", exception);
@@ -497,6 +508,7 @@ public final class VehicleLod {
 
     private Result compactGeometry(Replacement[] reduced) {
         var draws = new ArrayList<Draw>();
+        var savedByLights = new long[4];
         var changed = new ArrayList<RenderBatch>();
         var originalSelections = new IdentityHashMap<LoadedModel.Geometry, List<PartSelection>>();
         var sourceVertices = new IntArrayList();
@@ -527,6 +539,12 @@ public final class VehicleLod {
                         bytes += bytes(mesh);
                     }
                     draws.add(new Draw(group, new PartSelection(List.of(), output, group.selection.surface()), true));
+                    if (group.selection.surface().opaque()) {
+                        int saved = (batch.indexCount() - replacement.indexCount()) / 3;
+                        for (int lights = 0; lights < savedByLights.length; lights++) {
+                            if (VehicleScriptSnapshot.lightPassEnabled(group.lightMask, lights)) savedByLights[lights] += saved;
+                        }
+                    }
                 }
             }
         }
@@ -538,7 +556,7 @@ public final class VehicleLod {
                 new NativeFallback(values, geometry == source ? signBatches : List.of())));
         LOGGER.info("Vehicle LOD2 geometry {} {} replacementBatches={} preparedBytes={}",
                 asset.entry(), slot, changed.size(), bytes);
-        return new Result(draws, new LoadedModel.Geometry(changed), nativeFallbacks, asset, slot, bytes);
+        return new Result(draws, savedByLights, new LoadedModel.Geometry(changed, source.pool().prepare(changed, false)), nativeFallbacks, asset, slot, bytes);
     }
 
     static List<RenderBatch> rollsignBatches(Collection<List<PreparedModel.RollsignFrame>> rollsigns) {
@@ -566,11 +584,13 @@ public final class VehicleLod {
         int added = (clustered.indices().length - reduction.clustered().indices().length) / 3;
         if (slicer.limitReached() || added < 0) return null;
         var result = new Replacement(reduction.originalIndices(), List.of(new Piece(TextureLoader.WHITE, clustered)),
-                0, 0, 0, 0, added, 0);
+                0, 0, 0, 0, 0, added, 0);
         return result.indexCount() < batch.indexCount() ? result : null;
     }
 
-    private Replacement reduce(RenderBatch batch, VehiclePlanarLod.Uses usage, PoseStack.Pose pose, VehicleOcclusion occlusion) {
+    private Replacement reduce(RenderBatch batch, VehiclePlanarLod.Uses usage, Group group, VehicleOcclusion occlusion,
+                               VehicleBogieLod.Stats bogieStats) {
+        var pose = group.localPose();
         var mesh = batch.mesh();
         var ranges = tiles.get(mesh);
         if (ranges == null) return null;
@@ -588,7 +608,7 @@ public final class VehicleLod {
         if (classified != batch.indexCount()) return null;
         var positions = new VehiclePlanarLod.Positions(mesh, usage);
         var pieces = new ArrayList<Piece>();
-        int planarRemoved = 0, partialEdgeRemoved = 0, partialEdgeVerticesRemoved = 0, interiorRemoved = 0;
+        int planarRemoved = 0, partialEdgeRemoved = 0, partialEdgeVerticesRemoved = 0, interiorRemoved = 0, detailRemoved = 0;
         float maxError = 0;
         float[] error = new float[1];
         var sourceVertices = new IntArrayList();
@@ -617,10 +637,18 @@ public final class VehicleLod {
             var output = MeshOptimizer.simplifyVehicle(compact.vertices(), compact.colors(), compact.indices(),
                     tile.scaleU(), tile.scaleV(), errorLimit, error);
             maxError = Math.max(maxError, error[0]);
-            if (occlusion != null && output.length >= 12) {
+            if ((inferInterior || markedInterior && group.interior()) && occlusion != null && output.length >= 12) {
                 var interior = reduceInterior(compact, output, pose, occlusion);
                 interiorRemoved += (output.length - interior.length) / 3;
                 output = interior;
+            }
+            if (occlusion != null && output.length >= 12 && (bogie || !group.interior())) {
+                var detail = VehicleDetailLod.reduce(compact, output, pose, occlusion, bogieStats);
+                if (detail != null) {
+                    detailRemoved += detail.removed();
+                    output = detail.retained();
+                    if (detail.clustered() != null) pieces.add(new Piece(batch.texture(), detail.clustered()));
+                }
             }
             for (int index : output) reduced.add(sourceVertices.getInt(index));
         }
@@ -643,7 +671,7 @@ public final class VehicleLod {
         }
         if (added < 0) return null;
         var result = new Replacement(indexed.retained(), List.copyOf(pieces), planarRemoved, partialEdgeRemoved,
-                partialEdgeVerticesRemoved, interiorRemoved, added, maxError);
+                partialEdgeVerticesRemoved, interiorRemoved, detailRemoved, added, maxError);
         int count = result.indexCount();
         return count > 0 && count < batch.indexCount() ? result : null;
     }
@@ -672,8 +700,8 @@ public final class VehicleLod {
         }
         if (interior.size() < 12) return baseline;
 
-        var representatives = new HashMap<InteriorCell, Integer>();
-        var cells = new InteriorCell[points.length];
+        var representatives = new HashMap<Cell, Integer>();
+        var cells = new Cell[points.length];
         var pinned = new boolean[points.length];
         for (int i = 0; i < interior.size(); i++) {
             int index = interior.getInt(i);
@@ -683,7 +711,7 @@ public final class VehicleLod {
                 pinned[index] = true;
                 continue;
             }
-            var cell = InteriorCell.containing(point);
+            var cell = Cell.at(point, INTERIOR_CELL);
             cells[index] = cell;
             var previous = representatives.putIfAbsent(cell, index);
             if (previous != null && cell.distanceSquared(point) < cell.distanceSquared(points[previous])) {
@@ -730,7 +758,7 @@ public final class VehicleLod {
         return ((long)mesh.vertices().length + mesh.colors().length + mesh.indices().length) * Integer.BYTES;
     }
 
-    private static IndexedMesh compact(IndexedMesh mesh, int[] indices, int first, int count, IntArrayList source) {
+    static IndexedMesh compact(IndexedMesh mesh, int[] indices, int first, int count, IntArrayList source) {
         var remap = new Int2IntOpenHashMap();
         remap.defaultReturnValue(-1);
         source.clear();
@@ -822,7 +850,7 @@ public final class VehicleLod {
         return HexFormat.of().formatHex(digest.digest());
     }
 
-    private ModelCache.Codec<Replacement[]> codec() {
+    private ModelCache.Codec<Replacement[]> codec(VehicleBogieLod.Stats bogieStats) {
         return new ModelCache.Codec<>() {
             @Override public Replacement[] read(ModelCache.Reader input, PackageAsset asset) throws IOException {
                 int count = input.count(1);
@@ -836,6 +864,7 @@ public final class VehicleLod {
                     int partialEdges = input.readInt();
                     int partialVertices = input.readInt();
                     int interior = voxel ? 0 : input.readInt();
+                    int details = voxel ? 0 : input.readInt();
                     int sliceAdded = input.readInt();
                     float error = input.number();
                     int[] indices = readIndices(input, batch.mesh().colors().length);
@@ -856,18 +885,19 @@ public final class VehicleLod {
                         ModelCache.Reader.require(!voxel || mesh.indices().length > 0, "Empty clustered LOD geometry");
                         output.add(new Piece(ResourceLocation.parse(texture), mesh));
                     }
-                    var replacement = new Replacement(indices, List.copyOf(output), planar, partialEdges, partialVertices, interior, sliceAdded, error);
+                    var replacement = new Replacement(indices, List.copyOf(output), planar, partialEdges, partialVertices, interior, details, sliceAdded, error);
                     int size = replacement.indexCount();
                     long removed = (batch.indexCount() - size) / 3L + sliceAdded;
                     ModelCache.Reader.require(size > 0 && size < batch.indexCount() && planar >= 0
                             && sliceAdded >= 0 && sliceAdded < size / 3
                             && partialEdges >= 0 && partialEdges <= planar && planar <= removed
                             && partialVertices >= 0 && partialVertices <= batch.indexCount()
-                            && interior >= 0 && interior <= removed - planar
+                            && interior >= 0 && details >= 0 && (long)interior + details <= removed - planar
                             && (partialEdges == 0) == (partialVertices == 0),
                             "Invalid LOD index count");
                     result[i] = replacement;
                 }
+                if (bogie) bogieStats.read(input);
                 return result;
             }
 
@@ -879,7 +909,10 @@ public final class VehicleLod {
                     output.writeInt(replacement.planarRemoved);
                     output.writeInt(replacement.partialEdgeRemoved);
                     output.writeInt(replacement.partialEdgeVerticesRemoved);
-                    if (!voxel) output.writeInt(replacement.interiorRemoved);
+                    if (!voxel) {
+                        output.writeInt(replacement.interiorRemoved);
+                        output.writeInt(replacement.detailRemoved);
+                    }
                     output.writeInt(replacement.sliceAdded);
                     output.writeFloat(replacement.error);
                     writeIndices(output, replacement.indices);
@@ -889,6 +922,7 @@ public final class VehicleLod {
                         writeMesh(output, piece.mesh);
                     }
                 }
+                if (bogie) bogieStats.write(output);
             }
         };
     }

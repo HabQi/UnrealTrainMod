@@ -4,9 +4,8 @@
  */
 package com.unrealtrainmod.client.track;
 
-import com.mojang.blaze3d.platform.GlStateManager;
+import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.math.Axis;
@@ -41,9 +40,6 @@ import net.neoforged.neoforge.event.level.LevelEvent;
 import org.joml.Matrix4f;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL30;
 
 /** A shared, transient endpoint instrument. Model and beam use the same optical axis. */
 public final class TotalStationRenderer {
@@ -216,17 +212,12 @@ public final class TotalStationRenderer {
     private static boolean upload(Entry entry, boolean shadow) {
         if (entry.uploadAttempted) return entry.gpu != null;
         entry.uploadAttempted = true;
-        int vao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-        int array = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
         try {
             entry.gpu = GpuModel.upload(entry.geometry.batches());
+            GpuResidency.pinned(entry.gpu, entry.gpu.byteSize());
             ConstructionRenderStats.uploaded(shadow);
         } catch (RuntimeException exception) {
             LOGGER.warn("Cannot upload construction model geometry; using standard fallback", exception);
-        } finally {
-            BufferUploader.invalidate();
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, array);
         }
         return entry.gpu != null;
     }

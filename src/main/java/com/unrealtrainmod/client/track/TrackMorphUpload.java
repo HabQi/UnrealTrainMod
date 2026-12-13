@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
@@ -9,7 +10,7 @@ import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.ModelUploads;
-import com.unrealtrainmod.client.StagedVertexBuffer;
+import com.unrealtrainmod.client.VertexBufferBinding;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.unrealtrainmod.track.mesh.TrackMeshData;
 import java.nio.ByteBuffer;
@@ -31,12 +32,14 @@ final class TrackMorphUpload implements AutoCloseable {
     private final boolean iris, morph;
     private final TrackLightBuffer light;
     private TrackPageBuffer buffer;
+    private GpuResidency.Reservation reservation;
+    private long allocation;
     private int phase, offset;
     private boolean transferred;
 
     static TrackMorphUpload request(TrackMeshData normal, TrackMeshData reverse, float movement,
                                    boolean iris, boolean morph, TrackLightBuffer light) {
-        var ticket = ModelPreparation.geometry(() -> prepare(normal, reverse, movement, iris, morph), Prepared::bytes, Prepared::close);
+        var ticket = ModelPreparation.track(() -> prepare(normal, reverse, movement, iris, morph), Prepared::bytes, Prepared::close);
         return ticket == null ? null : new TrackMorphUpload(ticket, iris, morph, light);
     }
     private TrackMorphUpload(ModelPreparation.Ticket<Prepared> pending, boolean iris, boolean morph, TrackLightBuffer light) {
@@ -106,13 +109,14 @@ final class TrackMorphUpload implements AutoCloseable {
         if (iris && phase == 0) size = Math.min(data.colors.length - offset / stride, ModelUploads.SLICE_BYTES / stride / 3 * 3) * stride;
         int amount = size;
         return ModelUploads.run(amount, () -> {
-            try (var binding = new StagedVertexBuffer.Binding()) {
+            try (var binding = new VertexBufferBinding()) {
                 if (buffer == null) initialize(data, stride);
                 if (phase == 0) {
                     if (iris) {
                         int[] identity = IrisCompat.currentIdentity();
                         long start = System.nanoTime();
-                        try (var bytes = new ByteBufferBuilder(Math.max(256, amount))) {
+                        try {
+                            var bytes = ModelUploads.workspace();
                             IrisCompat.restoreTrackIdentity(new int[3]);
                             var builder = new BufferBuilder(bytes, VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.NEW_ENTITY);
                             for (int i = offset / stride; i < (offset + amount) / stride; i++) emit(builder, data, i);
@@ -134,6 +138,8 @@ final class TrackMorphUpload implements AutoCloseable {
         }) && phase == 3;
     }
     private void initialize(Prepared data, int stride) {
+        allocation = (long)data.colors.length * (stride + 4) + (iris ? 0 : data.indices.capacity());
+        reservation = new GpuResidency.Reservation(allocation, false);
         buffer = new TrackPageBuffer(iris, data.colors.length);
         try (var bytes = new ByteBufferBuilder(stride * 3)) {
             if (iris) {
@@ -162,6 +168,8 @@ final class TrackMorphUpload implements AutoCloseable {
                 OverlayTexture.NO_OVERLAY, 0, v[i + 5], v[i + 6], v[i + 7]);
     }
     VertexBuffer finish(TrackRenderStats stats) {
+        reservation.close();
+        GpuResidency.pinned(buffer, allocation);
         transferred = true;
         if (stats != null) stats.uploaded(pending.value().colors.length * (iris ? IrisCompat.entityVertexSize() : morph ? 28 : 20),
                 iris ? 0 : pending.value().indices.capacity(), 0);
@@ -170,6 +178,7 @@ final class TrackMorphUpload implements AutoCloseable {
     }
     @Override public void close() {
         pending.close();
+        if (reservation != null) reservation.close();
         if (!transferred && buffer != null) buffer.close();
     }
 }

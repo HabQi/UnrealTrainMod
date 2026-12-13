@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.client.GpuMemory;
 import com.unrealtrainmod.track.mesh.NativeLayoutProfile;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -17,7 +18,6 @@ import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
 import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.client.model.TextureLoader;
-import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.client.texture.PbrDiscovery;
 import com.unrealtrainmod.client.texture.PreparedTexture;
@@ -114,7 +114,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
     private static final class RailTextures {
         final Map<PackageAsset, PreparedTexture> images = new HashMap<>();
         final PbrDiscovery discovery = new PbrDiscovery();
-        final int maximum = ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
+        final int maximum = GpuMemory.textureSize();
         long peak;
 
         void prepare(PackageAsset asset) throws IOException {
@@ -131,7 +131,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
     @Override
     protected Prepared prepare(ResourceManager resources, ProfilerFiller profiler) {
         var models = new HashMap<ResourceLocation, Model>();
-        var scripts = RtmScriptCache.forRails();
+        var scripts = new RtmScriptCache();
         var railTextures = new RailTextures();
         var meshes = new HashMap<MeshKey, ModelMesh>();
         var sources = new HashMap<RailDefinition.Source, Model>();

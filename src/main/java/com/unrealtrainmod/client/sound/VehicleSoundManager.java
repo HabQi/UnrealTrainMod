@@ -17,7 +17,6 @@ import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -155,7 +154,7 @@ public final class VehicleSoundManager implements ResourceManagerReloadListener 
             var state = entity.runtimeState();
             var snapshot = entity.irSnapshot();
             double speed = Math.abs(state.speed());
-            boolean engine = active(sounds.engineGroups());
+            boolean engine = definition.active(sounds.engineGroups(), snapshot, state);
             float throttle = (float)state.throttle();
             working += Math.clamp((engine ? throttle : 0) - working, -0.05f, 0.05f);
             float pitch = Math.clamp(1 - sounds.enginePitchRange() + working * sounds.enginePitchRange(), 0.5f, 2);
@@ -164,10 +163,10 @@ public final class VehicleSoundManager implements ResourceManagerReloadListener 
             idle.update(entity, engine, sounds.running() == null ? 1 : 1 - working,
                     sounds.running() == null ? pitch : 1, distanceSquared, enabled);
             running.update(entity, engine, working, pitch, distanceSquared, enabled);
-            horn.updateTriggered(entity, active(sounds.hornGroups()), snapshot.hornActivations(),
+            horn.updateTriggered(entity, definition.active(sounds.hornGroups(), snapshot, state), snapshot.hornActivations(),
                     snapshot.hornPulse() || !sounds.hornSustained(), 1, 1, distanceSquared, enabled);
-            bell.updateTriggered(entity, active(sounds.bellGroups()), snapshot.bellActivations(), snapshot.bellPulse(),
-                    1, 1, distanceSquared, enabled);
+            bell.updateTriggered(entity, definition.active(sounds.bellGroups(), snapshot, state), snapshot.bellActivations(),
+                    snapshot.bellPulse(), 1, 1, distanceSquared, enabled);
             if (sounds.couple() != null) {
                 frontCouple.updateEvent(entity, snapshot.frontCouplings(), listener, enabled);
                 rearCouple.updateEvent(entity, snapshot.rearCouplings(), listener, enabled);
@@ -175,15 +174,6 @@ public final class VehicleSoundManager implements ResourceManagerReloadListener 
             for (var animation : animations) animation.update(entity, distanceSquared, enabled);
             controls.forEach((key, player) -> player.update(entity,
                     snapshot.controlSounds().getOrDefault(key, IrControlSoundState.IDLE), listener, enabled));
-        }
-
-        private boolean active(Set<String> groups) {
-            var snapshot = entity.irSnapshot();
-            for (String group : groups) {
-                if (definition.value(group, snapshot.values(), entity.runtimeState(),
-                        snapshot.frontCoupled(), snapshot.rearCoupled()) >= 0.5f) return true;
-            }
-            return false;
         }
 
         void close() {

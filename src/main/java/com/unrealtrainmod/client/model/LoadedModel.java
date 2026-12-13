@@ -5,8 +5,7 @@
 package com.unrealtrainmod.client.model;
 
 import com.unrealtrainmod.client.GpuModel;
-import com.unrealtrainmod.client.GpuResidency;
-import com.unrealtrainmod.client.ModelPreparation;
+import com.unrealtrainmod.client.renderer.RenderBatch;
 import com.unrealtrainmod.client.ModelUploads;
 import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.model.ModelBounds;
@@ -24,7 +23,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.slf4j.LoggerFactory;
 
 /** Vehicle assembly referencing shared source geometry. */
 public final class LoadedModel {
@@ -47,86 +45,71 @@ public final class LoadedModel {
     public VehicleLivery livery() { return livery; }
     public boolean isIr() { return ir != IrVehicleDefinition.NONE; }
 
-    /** Owns the upload and residency state of one source or one independently renderable LOD. */
-    public static class Geometry implements AutoCloseable {
-        private final List<com.unrealtrainmod.client.renderer.RenderBatch> batches;
-        private GpuModel gpu;
-        private boolean uploadFailed;
-        private ModelPreparation.Ticket<GpuModel.Prepared> pending;
-        private GpuModel.Upload upload;
-        private long generation;
+    /** Material selections refer to shared native blocks. A GPU lease starts only on first use. */
+    public static class Geometry implements AutoCloseable, GpuModel.Parts {
+        private final List<RenderBatch> batches;
+        private final VehicleGeometryPool.Layout layout;
         private final List<net.minecraft.resources.ResourceLocation> textures;
-        private long texturesFrame = -1;
-        private boolean texturesReady;
+        private long texturesFrame = -1, requestFrame = -1;
+        private boolean texturesReady, previewTextures, retained, previewRequest, ready;
 
-        Geometry(List<com.unrealtrainmod.client.renderer.RenderBatch> batches) {
+        Geometry(List<RenderBatch> batches, VehicleGeometryPool.Layout layout) {
             this.batches = List.copyOf(batches);
-            textures = batches.stream().map(com.unrealtrainmod.client.renderer.RenderBatch::texture).distinct().toList();
+            this.layout = layout;
+            textures = batches.stream().map(RenderBatch::texture).distinct().toList();
         }
-        public List<com.unrealtrainmod.client.renderer.RenderBatch> batches() { return batches; }
-        public boolean resident() { return gpu != null || batches.isEmpty(); }
-        public boolean uploadFailed() { return uploadFailed; }
+        VehicleGeometryPool pool() { return layout.pool(); }
+        public List<RenderBatch> batches() { return batches; }
+        public boolean resident() {
+            for (var block : layout.storage()) if (block.gpu == null) return false;
+            return true;
+        }
+        public boolean uploadFailed() {
+            for (var block : layout.storage()) if (block.uploadFailed) return true;
+            return false;
+        }
         public boolean texturesFailed() {
             for (var texture : textures) if (MaterialTexture.failed(texture)) return true;
             return false;
         }
-
-        public boolean texturesReady() {
-            if (texturesFrame != ModelUploads.frame()) {
-                texturesFrame = ModelUploads.frame(); texturesReady = true;
-                for (var texture : textures) texturesReady &= MaterialTexture.ready(texture);
+        public boolean texturesReady() { return texturesReady(false); }
+        public boolean texturesReady(boolean preview) {
+            if (texturesFrame != ModelUploads.frame() || !preview && previewTextures) {
+                texturesFrame = ModelUploads.frame();
+                previewTextures = preview;
+                texturesReady = true;
+                for (var texture : textures) texturesReady &= MaterialTexture.ready(texture, preview);
             }
             return texturesReady;
         }
 
-        public boolean nativeReady() {
-            gpu();
-            return resident() || uploadFailed;
-        }
+        public boolean nativeReady() { return request(false); }
+        public boolean previewReady() { return request(true); }
 
-        /** Native world/preview submission requests storage; Iris world rendering never calls this. */
-        public GpuModel gpu() {
-            if (gpu == null && !uploadFailed && !batches.isEmpty()) {
-                if (pending == null) {
-                    pending = ModelPreparation.geometry(() -> GpuModel.prepare(batches),
-                            GpuModel.Prepared::byteSize, GpuModel.Prepared::close);
-                    if (pending != null) {
-                        long version = generation;
-                        ModelUploads.enqueue(() -> {
-                            if (version != generation) return true;
-                            if (!pending.ready()) return false;
-                            try {
-                                if (upload == null) upload = new GpuModel.Upload(pending.value());
-                                if (!upload.step()) return false;
-                                ModelUploads.commit(() -> {
-                                    if (version != generation) return;
-                                    gpu = upload.finish(); upload.close(); upload = null;
-                                    pending.close(); pending = null;
-                                    GpuResidency.uploaded(this, GpuResidency.Kind.NATIVE_GEOMETRY, gpu.byteSize(), this::releaseStorage);
-                                });
-                            } catch (RuntimeException exception) {
-                                if (upload != null) { upload.close(); upload = null; }
-                                pending.close(); pending = null;
-                                uploadFailed = true;
-                                LoggerFactory.getLogger(Source.class).warn("Cannot upload native vehicle geometry; keeping buffered submission", exception);
-                            }
-                            return true;
-                        });
-                    }
-                }
+        private boolean request(boolean preview) {
+            if (requestFrame == ModelUploads.frame() && (preview || !previewRequest)) return ready;
+            requestFrame = ModelUploads.frame();
+            previewRequest = preview;
+            ready = true;
+            for (var block : layout.storage()) {
+                if (!retained) block.retain();
+                block.request(preview, this instanceof Source);
+                ready &= block.gpu != null || block.uploadFailed;
             }
-            GpuResidency.used(this);
-            return gpu;
+            retained = true;
+            return ready;
         }
 
-        @Override public void close() { releaseStorage(); }
+        @Override public GpuModel.Part part(RenderBatch batch) {
+            var range = layout.ranges().get(batch);
+            return range == null ? null : range.part();
+        }
 
-        private void releaseStorage() {
-            generation++;
-            if (upload != null) { upload.close(); upload = null; }
-            if (pending != null) { pending.close(); pending = null; }
-            GpuResidency.released(this);
-            if (gpu != null) { gpu.close(); gpu = null; }
+        @Override public void close() {
+            if (!retained) return;
+            for (var block : layout.storage()) block.release();
+            retained = false;
+            requestFrame = -1;
         }
     }
 
@@ -138,7 +121,7 @@ public final class LoadedModel {
         private final Map<VehiclePartRole, VehicleScriptLod> scriptLods = new EnumMap<>(VehiclePartRole.class);
 
         public Source(ModelSource asset, PreparedModel prepared, VehicleScriptSnapshot.Capture capture, String modelName) {
-            super(prepared.batches());
+            super(prepared.batches(), prepared.layout());
             this.asset = asset.model();
             this.prepared = prepared;
             if (asset.rendererPath() != null) {

@@ -57,10 +57,11 @@ public abstract class TrainCameraMixin {
         // Preserve vanilla eye-height smoothing, but place the eyes along the car's own up axis.
         var eyeOffset = getPosition().subtract(entity.getPosition(partialTick));
         var eyes = new Vector3f((float) eyeOffset.x, (float) eyeOffset.y, (float) eyeOffset.z);
-        // A lying passenger's eyes drop with the body; the render offset itself belongs to the renderer.
+        // Apply the rider's visual adjustment along the same local up axis as the model.
         var state = TrainPassengerClientState.entry(entity.getUUID());
-        if (state != null && state.pose == PassengerPose.LYING && train.getUUID().equals(state.vehicle)) {
-            eyes.y += -LYING_CAMERA_DROP + state.heightStep * PassengerPose.STEP_HEIGHT;
+        if (state != null && train.getUUID().equals(state.vehicle)) {
+            eyes.y += state.heightStep * PassengerPose.STEP_HEIGHT;
+            if (state.pose == PassengerPose.LYING) eyes.y -= LYING_CAMERA_DROP;
         }
         bodyRotation.transform(eyes);
         setPosition(train.renderPassengerPosition(Minecraft.getInstance().player, body, partialTick)

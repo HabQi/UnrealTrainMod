@@ -6,13 +6,14 @@ package com.unrealtrainmod.client.compat.iris;
 
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.unrealtrainmod.client.VertexBufferBinding;
 import java.nio.IntBuffer;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.renderer.GameRenderer;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.neoforged.neoforge.client.GlStateBackup;
@@ -20,7 +21,6 @@ import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
-import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 import org.lwjgl.system.MemoryUtil;
@@ -38,13 +38,13 @@ public final class IrisDrawScope implements AutoCloseable {
     private final int program = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
     private final int readTarget = GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING);
     private final int drawTarget = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-    private final int vao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-    private final int array = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+    private final VertexBufferBinding vertexBinding = new VertexBufferBinding();
     private final int activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
     private final int[] viewport = new int[4], textures = new int[3], bindings = new int[3];
     private final float[] color = RenderSystem.getShaderColor().clone();
     private final int[] identity, drawIdentity;
-    private final boolean entity, backgroundLight;
+    private final boolean entity;
+    private final int backgroundDepthFunc;
     private int backgroundFramebuffer;
     private boolean retainShader;
     private int lastDrawAppliedProgram = -1;
@@ -53,25 +53,34 @@ public final class IrisDrawScope implements AutoCloseable {
     private RenderType activeType;
     private ShaderInstance appliedShader;
     private VertexBuffer boundBuffer;
+    private int lightSlot = -1, identitySlot = -1, appliedLight;
     private final Matrix4f appliedView = new Matrix4f(), appliedProjection = new Matrix4f();
 
     public IrisDrawScope() { this(false, false); }
     public static IrisDrawScope entity() { return new IrisDrawScope(true, false); }
-    static IrisDrawScope backgroundLight() { return new IrisDrawScope(true, false, false, true); }
+    static IrisDrawScope backgroundLight() { return new IrisDrawScope(true, false, false, GL11.GL_EQUAL); }
+    /** A flare floats in front of its lamp, whereas an RTM overlay coincides with the opaque surface. */
+    public static IrisDrawScope flare() {
+        return IrisEmissivePass.supportsBackground(GameRenderer.getRendertypeEyesShader())
+                ? new IrisDrawScope(true, false, false, GL11.GL_LEQUAL) : entity();
+    }
     /** World preview models use the entity phase with a neutral, non-item identity. */
-    public static IrisDrawScope preview() { return new IrisDrawScope(true, false, true, false); }
+    public static IrisDrawScope preview() { return new IrisDrawScope(true, false, true, 0); }
     /** HandRenderer already owns the hand phase and projection; do not wrap it as an entity pass. */
     public static IrisDrawScope hand() { return new IrisDrawScope(false, true); }
     public static IrisDrawScope current() { return current; }
     public int lastDrawAppliedProgram() { return lastDrawAppliedProgram; }
-
-    private IrisDrawScope(boolean entity, boolean hand) {
-        this(entity, hand, false, false);
+    long identityKey() {
+        return (drawIdentity[0] & 0xffffL) << 32 | (drawIdentity[1] & 0xffffL) << 16 | (drawIdentity[2] & 0xffffL);
     }
 
-    private IrisDrawScope(boolean entity, boolean hand, boolean preview, boolean backgroundLight) {
+    private IrisDrawScope(boolean entity, boolean hand) {
+        this(entity, hand, false, 0);
+    }
+
+    private IrisDrawScope(boolean entity, boolean hand, boolean preview, int backgroundDepthFunc) {
         this.entity = entity;
-        this.backgroundLight = backgroundLight;
+        this.backgroundDepthFunc = backgroundDepthFunc;
         retainShader = entity;
         RenderSystem.backupGlState(state);
         GL11.glGetIntegerv(GL11.GL_VIEWPORT, viewport);
@@ -85,7 +94,7 @@ public final class IrisDrawScope implements AutoCloseable {
         drawIdentity = (entity || hand) && !preview ? identity : new int[3];
         if ((!entity && !hand) || preview) IrisCompat.restoreTrackIdentity(drawIdentity);
         current = this;
-        if (backgroundLight) IrisEmissivePass.setBackgroundDrawing(true);
+        if (backgroundDepthFunc != 0) IrisEmissivePass.setBackgroundDrawing(true);
         if (metrics != null) metrics.captured();
     }
 
@@ -101,8 +110,8 @@ public final class IrisDrawScope implements AutoCloseable {
         endBatch();
         type.setupRenderState();
         activeType = type;
-        if (backgroundLight) {
-            RenderSystem.depthFunc(GL11.GL_EQUAL);
+        if (backgroundDepthFunc != 0) {
+            RenderSystem.depthFunc(backgroundDepthFunc);
             RenderSystem.depthMask(false);
         }
         if (metrics != null) metrics.setups++;
@@ -111,7 +120,7 @@ public final class IrisDrawScope implements AutoCloseable {
 
     /** Call before handing control back to MultiBufferSource, whose wrappers own their own entity phase. */
     public void endBatch() {
-        boundBuffer = null;
+        invalidateBindings();
         try {
             if (appliedShader != null) {
                 var shader = appliedShader;
@@ -125,6 +134,11 @@ public final class IrisDrawScope implements AutoCloseable {
                 type.clearRenderState();
             }
         }
+    }
+
+    private void invalidateBindings() {
+        boundBuffer = null;
+        lightSlot = identitySlot = -1;
     }
 
     private void saveConstant(int attribute) {
@@ -181,19 +195,26 @@ public final class IrisDrawScope implements AutoCloseable {
             if (metrics != null) metrics.bufferBinds++;
         }
         if (mesh != null) {
-            saveConstant(mesh.storage.lightAttribute);
-            saveConstant(mesh.storage.identityAttribute);
-            GL30.glVertexAttribI2i(mesh.storage.lightAttribute, light & 0xffff, light >>> 16 & 0xffff);
-            GL30.glVertexAttribI3i(mesh.storage.identityAttribute,
-                    drawIdentity[0] & 0xffff, drawIdentity[1] & 0xffff, drawIdentity[2] & 0xffff);
-        }
+            if (lightSlot != mesh.storage.lightAttribute || appliedLight != light) {
+                lightSlot = mesh.storage.lightAttribute;
+                appliedLight = light;
+                saveConstant(lightSlot);
+                GL30.glVertexAttribI2i(lightSlot, light & 0xffff, light >>> 16 & 0xffff);
+            }
+            if (identitySlot != mesh.storage.identityAttribute) {
+                identitySlot = mesh.storage.identityAttribute;
+                saveConstant(identitySlot);
+                GL30.glVertexAttribI3i(identitySlot, drawIdentity[0] & 0xffff,
+                        drawIdentity[1] & 0xffff, drawIdentity[2] & 0xffff);
+            }
+        } else lightSlot = identitySlot = -1;
         boolean matricesChanged = !appliedView.equals(modelView) || !appliedProjection.equals(projection);
         if (shader != appliedShader || matricesChanged) {
             // A changed pose still uses Iris apply(), including inverse/normal matrices and custom uniforms.
             shader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, projection, Minecraft.getInstance().getWindow());
             appliedShader = shader;
             shader.apply();
-            if (backgroundLight && backgroundFramebuffer == 0) {
+            if (backgroundDepthFunc != 0 && backgroundFramebuffer == 0) {
                 // Iris binds the current HDR attachment when it applies the emissive shader.
                 backgroundFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
                 GL20.glDrawBuffers(BACKGROUND_LIGHT_TARGET);
@@ -220,7 +241,7 @@ public final class IrisDrawScope implements AutoCloseable {
             appliedShader = null;
             try { shader.clear(); }
             finally {
-                boundBuffer = null;
+                invalidateBindings();
                 VertexBuffer.unbind();
             }
         }
@@ -234,7 +255,7 @@ public final class IrisDrawScope implements AutoCloseable {
             restore();
             completed = true;
         } finally {
-            if (previous != null) previous.boundBuffer = null;
+            if (previous != null) previous.invalidateBindings();
             if (metrics != null) metrics.restored(completed);
         }
     }
@@ -248,14 +269,12 @@ public final class IrisDrawScope implements AutoCloseable {
             endBatch();
         }
         finally {
-            if (backgroundLight) IrisEmissivePass.setBackgroundDrawing(false);
+            if (backgroundDepthFunc != 0) IrisEmissivePass.setBackgroundDrawing(false);
             for (var entry : constants.entrySet()) {
                 int[] v = entry.getValue();
                 GL30.glVertexAttribI4i(entry.getKey(), v[0], v[1], v[2], v[3]);
             }
-            BufferUploader.invalidate();
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, array);
+            vertexBinding.close();
             // Iris clear() invalidates its extra sampler/uniform caches for the next complete apply().
             for (int i = 0; i < 3; i++) {
                 RenderSystem.setShaderTexture(i, textures[i]);

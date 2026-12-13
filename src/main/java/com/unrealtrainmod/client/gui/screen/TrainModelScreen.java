@@ -155,6 +155,10 @@ public final class TrainModelScreen extends BaseTrainScreen {
 
     public boolean previewPreparing() { return preview != null && preview.preparing(); }
 
+    public ResourceLocation defaultPreviewId() {
+        return selected != null && liveryIndex == 0 ? selected.id() : null;
+    }
+
     private void selectModel(VehicleDefinition model) {
         if (model == selected) return;
         selected = model;
@@ -198,7 +202,7 @@ public final class TrainModelScreen extends BaseTrainScreen {
 
     private void updateApplyButton() {
         previousLivery.active = liveryButton.active = nextLivery.active = pendingRequest == null;
-        apply.active = pendingRequest == null && selected != null && list.getSelected() != null
+        apply.active = pendingRequest == null && selected != null && list.hasMatchingSelection()
                 && ClientModelManager.INSTANCE.model(selected.id()) != null;
         preview.active = selected != null;
         reset.active = selected != null;

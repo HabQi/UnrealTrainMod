@@ -123,16 +123,28 @@ public final class TrackReservationManager {
         AABB bounds = entity.getBoundingBox().minmax(new AABB(entity.getX(), entity.getY(), entity.getZ(),
                 entity.getX(), entity.getY(), entity.getZ()));
         var pose = entity.getRailPose();
-        if (pose != null) {
-            var rotation = VehiclePose.Body.rotation(entity.getYRot(), entity.getXRot());
-            for (var bogie : List.of(pose.frontBogie(), pose.rearBogie())) {
-                var p = bogie.position();
-                var local = rotation.transform(new Vector3f((float)p.x(), (float)p.y(), (float)p.z()));
-                double x = entity.getX() + local.x, y = entity.getY() + local.y, z = entity.getZ() + local.z;
-                bounds = bounds.minmax(new AABB(x, y, z, x, y, z));
-            }
+        if (pose == null) return bounds.inflate(0.01);
+        return withBogies(bounds, pose, entity.getX(), entity.getY(), entity.getZ(), entity.getYRot(), entity.getXRot())
+                .inflate(0.01);
+    }
+
+    /** Include the same world-space bogie centres before and after a pose is committed. */
+    public static AABB withBogies(AABB bounds, VehiclePose pose) {
+        var body = pose.body();
+        var p = body.position();
+        return withBogies(bounds, pose, p.x(), p.y(), p.z(), body.yaw(), body.pitch());
+    }
+
+    private static AABB withBogies(AABB bounds, VehiclePose pose, double x, double y, double z, float yaw, float pitch) {
+        var rotation = VehiclePose.Body.rotation(yaw, pitch);
+        var local = new Vector3f();
+        for (var bogie : List.of(pose.frontBogie(), pose.rearBogie())) {
+            var p = bogie.position();
+            rotation.transform(local.set((float)p.x(), (float)p.y(), (float)p.z()));
+            double bx = x + local.x, by = y + local.y, bz = z + local.z;
+            bounds = bounds.minmax(new AABB(bx, by, bz, bx, by, bz));
         }
-        return bounds.inflate(0.01);
+        return bounds;
     }
 
     public void refreshLoaded() {

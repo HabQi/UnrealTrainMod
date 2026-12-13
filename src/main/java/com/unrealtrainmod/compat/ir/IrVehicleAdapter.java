@@ -28,6 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.ArrayList;
 import java.util.EnumMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
@@ -85,9 +86,9 @@ final class IrVehicleAdapter {
         if (!Float.isFinite(scale) || scale <= 0) throw new IOException("Invalid IR model gauge scale");
         var rawParts = boundsCache.get(model);
         if (rawParts == null) {
-            rawParts = cache.load(model, "bounds", "ir-vehicle-parts", ModelCacheCodecs.PART_BOUNDS, () -> {
+            rawParts = cache.load(model, "bounds", "ir-vehicle-parts" + IrModelLoader.VISIBILITY_RECIPE, ModelCacheCodecs.PART_BOUNDS, () -> {
                 try (var reader = new InputStreamReader(archive.open(model.entry()), StandardCharsets.UTF_8.newDecoder())) {
-                    return ObjParser.scanPartBounds(reader, model.entry(), IrModelLoader::isVisible);
+                    return ObjParser.scanPartBounds(reader, model.entry(), IrModelLoader::includeInScan);
                 }
             });
             boundsCache.put(model, rawParts);
@@ -117,9 +118,11 @@ final class IrVehicleAdapter {
             parts.add(new VehicleDefinition.Instance(source, new ModelData.Position(0, 0, 0), role,
                     new TrackVector(0, 0, z), builder.build(), VehicleActions.NONE));
         });
+        var exhaust = IrExhaust.read(json, rawParts, scale, gauge / STANDARD_GAUGE);
         return new VehicleDefinition(id, name, config, null, type, parts, bounds, spec,
                 properties.performance(), VehicleInteriorSpec.fromBounds(bounds, floorY),
-                IrVehicleDefinitions.read(json, rawParts, scale, archive, prefix, properties), null, null, null);
+                IrVehicleDefinitions.read(json, rawParts, scale, archive, prefix, properties, exhaust),
+                null, null, null, List.of());
     }
 
     private static double readFloorY(Map<String, ModelBounds> rawParts, double scale,

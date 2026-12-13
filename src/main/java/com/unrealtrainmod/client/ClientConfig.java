@@ -11,6 +11,29 @@ import net.minecraft.network.chat.Component;
 public final class ClientConfig {
     private static final ModConfigSpec.Builder BUILDER = new ModConfigSpec.Builder();
 
+    public enum MemoryProfile implements TranslatableEnum {
+        AUTO, VRAM_6GB, VRAM_8GB, VRAM_12GB, VRAM_16GB, CUSTOM;
+        @Override public Component getTranslatedName() {
+            return Component.translatable("unrealtrainmod.configuration.gpuMemoryProfile." + name());
+        }
+    }
+
+    public static final ModConfigSpec.EnumValue<MemoryProfile> GPU_MEMORY_PROFILE = BUILDER
+            .comment("AUTO selects a dedicated VRAM tier. CUSTOM uses individual cache and quality settings.",
+                    "Reload resources after changing texture size, PBR quality or profile.")
+            .translation("unrealtrainmod.configuration.gpuMemoryProfile")
+            .defineEnum("gpuMemoryProfile", MemoryProfile.AUTO);
+
+    public static final ModConfigSpec.IntValue TRACK_GEOMETRY_CACHE_MIB = BUILDER
+            .comment("Soft budget in MiB for ordinary package rail geometry, indices and UV2 in CUSTOM mode.")
+            .translation("unrealtrainmod.configuration.trackGeometryCacheMiB")
+            .defineInRange("trackGeometryCacheMiB", 128, 16, 4096);
+
+    public static final ModConfigSpec.BooleanValue LOG_GPU_MEMORY_STATS = BUILDER
+            .comment("Report managed GPU allocations, pressure and cache turnover approximately every five seconds.")
+            .translation("unrealtrainmod.configuration.logGpuMemoryStats")
+            .define("logGpuMemoryStats", false);
+
     public enum PbrQuality implements TranslatableEnum {
         OFF, LOW, FULL;
         @Override public Component getTranslatedName() {
@@ -32,6 +55,12 @@ public final class ClientConfig {
                     "Each return threshold stays 4 blocks below its scaled entry distance (60 and 28 blocks by default).")
             .translation("unrealtrainmod.configuration.vehicleLodDistanceScale")
             .defineInRange("vehicleLodDistanceScale", 1.0, 0.25, 4.0);
+
+    public static final ModConfigSpec.BooleanValue IRIS_VEHICLE_SHADOW_LOD = BUILDER
+            .comment("Use whole LOD2 parts for Iris shadows from 8 blocks, switching back below 6 (scaled by vehicle LOD distance).",
+                    "Shadows may simplify animations such as doors. Main view detail is unchanged. No reload required.")
+            .translation("unrealtrainmod.configuration.irisVehicleShadowLod")
+            .define("irisVehicleShadowLod", true);
 
     public static final ModConfigSpec.DoubleValue TRACK_LOD_DISTANCE_SCALE = BUILDER
             .comment("Scales the track and turnout LOD entry distance. At 1.0, switch to reduced detail at 48 blocks.",
@@ -146,6 +175,7 @@ public final class ClientConfig {
                     "GPU spans include instance uploads and possible idle gaps; they are not full-frame GPU times.",
                     "Reports native range-merge phase timings, workload and workspace growth without rescanning geometry.",
                     "Iris reports separate main/shadow material and shader state counts, CPU scope phases and sampled GPU direct-range times.",
+                    "Iris shadow windows report train LOD, part and model totals, fallbacks, and sampled pass, vehicle and track GPU spans.",
                     "Iris state counts include actual buffer binds, requested/saved binds and window totals for preparation pool growth.",
                     "Iris opaque diagnostics compare pose runs before grouping with exact per-material pose/light groups.",
                     "Iris also reports actual opaque range calls before/after merging, merge CPU cost, and shared buffer uploads/residency.",
@@ -153,6 +183,7 @@ public final class ClientConfig {
                     "Once per warmed-up main/shadow window, samples one train's buffer/source/range layout without scanning vertices.",
                     "Iris GPU samples cover one direct vehicle range, not an entire view or the shader pack's full frame.",
                     "IR loading reports static/animated batch layout and transform-group composition while enabled.",
+                    "Vehicle batch potential estimates additional opaque calls that could be merged by geometry and texture layout.",
                     "Disabling skips counters/timing and releases queries at the next vehicle queue frame.")
             .translation("unrealtrainmod.configuration.logVehicleInstancingStats")
             .define("logVehicleInstancingStats", false);

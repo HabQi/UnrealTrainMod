@@ -6,9 +6,9 @@ package com.unrealtrainmod.client.track;
 
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.unrealtrainmod.client.VertexBufferBinding;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
@@ -17,9 +17,7 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
-import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
-import org.lwjgl.opengl.GL30;
 
 /**
  * One track draw pass: reuses RenderType, shader program, samplers and light directions across
@@ -40,8 +38,7 @@ final class TrackRenderState implements AutoCloseable {
     private final ShaderInstance previousShader = RenderSystem.getShader();
     private final float[] previousColor = RenderSystem.getShaderColor().clone();
     private final int previousProgram = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
-    private final int previousVao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-    private final int previousArrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+    private final VertexBufferBinding vertexBinding = new VertexBufferBinding();
     private final int previousActiveTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
     private final int[] previousShaderTextures = new int[TEXTURE_UNITS];
     private final int[] previousBoundTextures = new int[TEXTURE_UNITS];
@@ -166,9 +163,7 @@ final class TrackRenderState implements AutoCloseable {
         try {
             endBatch();
         } finally {
-            BufferUploader.invalidate();
-            GlStateManager._glBindVertexArray(previousVao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, previousArrayBuffer);
+            vertexBinding.close();
             for (int i = 0; i < TEXTURE_UNITS; i++) {
                 RenderSystem.setShaderTexture(i, previousShaderTextures[i]);
                 RenderSystem.activeTexture(GL13.GL_TEXTURE0 + i);

@@ -82,9 +82,9 @@ public final class TrainDriverManager {
                 boolean emergency = old.emergencyBrake();
                 var reverser = TrainControlState.Reverser.FORWARD.inFrame(
                         train.member(entity.getUUID()).direction() * front.sign());
-                var control = train.commandControlled() ? TrainControlProfile.control(
-                        0, train.running() || emergency ? 0 : TrainControlProfile.BRAKE_NOTCHES,
-                        reverser, emergency) : new TrainControlState(reverser, old.throttle(), old.trainBrake(), emergency);
+                var control = train.commandControlled()
+                        ? new TrainControlState(reverser, 0, train.running() || emergency ? 0 : 1, emergency)
+                        : new TrainControlState(reverser, old.throttle(), old.trainBrake(), emergency);
                 train.startManual(control);
             }
             var session = new TrainDriverSession(player, train, entity.getUUID(), front);
@@ -141,7 +141,7 @@ public final class TrainDriverManager {
         if (!authorized(player, entity)) return Feedback.IR_CONTROL_UNAVAILABLE;
         var train = session.train;
         var old = train.control();
-        int notches = powerNotches(session);
+        var profile = controlProfile(session);
         double power = old.throttle(), brake = old.trainBrake();
         var reverser = old.reverser();
         if (driver == IrReadout.REVERSER) {
@@ -154,25 +154,22 @@ public final class TrainDriverManager {
         } else {
             if (old.emergencyBrake()) return Feedback.EMERGENCY_LOCKED;
             if (driver == IrReadout.THROTTLE) {
-                power = Math.round(value * notches) / (double)notches;
+                power = profile.quantizePower(value);
                 if (power > 0) brake = 0;
             } else if (driver == IrReadout.TRAIN_BRAKE) {
-                brake = Math.round(value * TrainControlProfile.BRAKE_NOTCHES) / (double)TrainControlProfile.BRAKE_NOTCHES;
+                brake = profile.quantizeBrake(value);
                 if (brake > 0) power = 0;
             } else if (driver == IrReadout.THROTTLE_BRAKE) {
-                var target = TrainControlProfile.control(Math.round(Math.max(0, value * 2 - 1) * notches),
-                        Math.round(Math.max(0, 1 - value * 2) * TrainControlProfile.BRAKE_NOTCHES),
-                        reverser, false, notches);
-                power = target.throttle();
-                brake = target.trainBrake();
+                power = profile.quantizePower(value * 2 - 1);
+                brake = profile.quantizeBrake(1 - value * 2);
             } else throw new IllegalArgumentException("Unsupported driving control");
         }
-        train.setControl(new TrainControlState(reverser, power, brake, old.emergencyBrake()));
+        train.setDriverControl(new TrainControlState(reverser, power, brake, old.emergencyBrake()));
         return Feedback.NONE;
     }
 
-    private static int powerNotches(TrainDriverSession session) {
-        return VehicleCatalog.find(session.train.member(session.vehicle).modelId()).ir().throttleNotches();
+    private static TrainControlProfile controlProfile(TrainDriverSession session) {
+        return VehicleCatalog.find(session.train.member(session.vehicle).modelId()).ir().controlProfile();
     }
 
     private void input(ServerPlayer player, TrainControlInputPayload payload) {
@@ -180,40 +177,36 @@ public final class TrainDriverManager {
         if (session == null || !(player.getVehicle() instanceof TrainEntity entity)) return;
         var action = payload.action();
         if (action == TrainControlInputPayload.Action.HEARTBEAT) return;
-        int notches = powerNotches(session);
+        var profile = controlProfile(session);
         if (action == TrainControlInputPayload.Action.POWER_SET
-                && (payload.notch() < 0 || payload.notch() > notches)) return;
+                && (payload.notch() < 0 || payload.notch() > profile.powerNotches())) return;
         if (action == TrainControlInputPayload.Action.BRAKE_SET
-                && (payload.notch() < 0 || payload.notch() > TrainControlProfile.BRAKE_NOTCHES)) return;
+                && (payload.notch() < 0 || payload.notch() > profile.brakeNotches())) return;
         if (action == TrainControlInputPayload.Action.REVERSER_SET
                 && (payload.notch() < -1 || payload.notch() > 1)) return;
         var train = session.train;
         var old = train.control();
-        int powerNotch = TrainControlProfile.powerNotch(old, notches), brakeNotch = TrainControlProfile.brakeNotch(old);
         double power = old.throttle(), brake = old.trainBrake();
+        int brakeNotch = profile.brakeNotch(brake);
         var reverser = old.reverser();
         boolean emergency = old.emergencyBrake();
         boolean controlChange = true;
         Feedback feedback = Feedback.NONE;
+        // Resolve each combined-handle press against the latest consist state, one notch at a time.
+        if (action == TrainControlInputPayload.Action.HANDLE_UP) {
+            action = brake > 0 ? TrainControlInputPayload.Action.BRAKE_DOWN : TrainControlInputPayload.Action.POWER_UP;
+        } else if (action == TrainControlInputPayload.Action.HANDLE_DOWN) {
+            action = power > 0 ? TrainControlInputPayload.Action.POWER_DOWN : TrainControlInputPayload.Action.BRAKE_UP;
+        }
         switch (action) {
-            case HANDLE_UP, HANDLE_DOWN -> {
-                if (emergency) feedback = Feedback.EMERGENCY_LOCKED;
-                else if (action == TrainControlInputPayload.Action.HANDLE_UP) {
-                    if (brake > 0) brake = 0;
-                    else power = Math.min(notches, powerNotch + 1) / (double)notches;
-                } else {
-                    if (power > 0) power = 0;
-                    else brake = Math.min(TrainControlProfile.BRAKE_NOTCHES, brakeNotch + 1) / (double)TrainControlProfile.BRAKE_NOTCHES;
-                }
-            }
             case POWER_SET, BRAKE_SET, POWER_UP, POWER_DOWN, BRAKE_UP, BRAKE_DOWN -> {
                 if (emergency) feedback = Feedback.EMERGENCY_LOCKED;
-                else if (action == TrainControlInputPayload.Action.POWER_SET) power = payload.notch() / (double)notches;
-                else if (action == TrainControlInputPayload.Action.BRAKE_SET) brake = payload.notch() / (double)TrainControlProfile.BRAKE_NOTCHES;
-                else if (action == TrainControlInputPayload.Action.POWER_UP) power = Math.min(notches, powerNotch + 1) / (double)notches;
-                else if (action == TrainControlInputPayload.Action.POWER_DOWN) power = Math.max(0, powerNotch - 1) / (double)notches;
-                else if (action == TrainControlInputPayload.Action.BRAKE_UP) brake = Math.min(TrainControlProfile.BRAKE_NOTCHES, brakeNotch + 1) / (double)TrainControlProfile.BRAKE_NOTCHES;
-                else brake = Math.max(0, brakeNotch - 1) / (double)TrainControlProfile.BRAKE_NOTCHES;
+                else if (action == TrainControlInputPayload.Action.POWER_SET) power = profile.power(payload.notch());
+                else if (action == TrainControlInputPayload.Action.BRAKE_SET) brake = profile.brake(payload.notch());
+                else if (action == TrainControlInputPayload.Action.POWER_UP) power = profile.power(profile.powerNotch(power) + 1);
+                else if (action == TrainControlInputPayload.Action.POWER_DOWN) power = profile.power(profile.powerNotch(power) - 1);
+                else if (action == TrainControlInputPayload.Action.BRAKE_UP) brake = profile.brake(brakeNotch + 1);
+                else brake = profile.brake(brakeNotch - 1);
                 // A positive request selects that handle; releasing to zero never restores the other one.
                 if (!emergency) {
                     if ((action == TrainControlInputPayload.Action.POWER_SET && power > 0)
@@ -278,7 +271,7 @@ public final class TrainDriverManager {
             case HEARTBEAT -> { }
         }
         if (controlChange && feedback == Feedback.NONE) {
-            train.setControl(new TrainControlState(reverser, power, brake, emergency));
+            train.setDriverControl(new TrainControlState(reverser, power, brake, emergency));
             if (!emergency && (old.emergencyBrake() || brake < old.trainBrake())) {
                 entity.playRtmBrakeRelease(!old.emergencyBrake() && brakeNotch == 1);
             }
@@ -350,8 +343,12 @@ public final class TrainDriverManager {
             sessions.remove(session.player.getUUID());
             affected.add(session.train);
         }
+        for (var train : affected) {
+            if (hasDriver(train)) continue;
+            if (train.restarting()) train.stop(TrainConsist.StopReason.STOPPED);
+            else train.safetyBrake();
+        }
         for (var session : failed) finish(session);
-        for (var train : affected) if (!hasDriver(train)) train.safetyBrake();
     }
 
     void publish() {
@@ -388,7 +385,7 @@ public final class TrainDriverManager {
         var reverser = source.control().reverser().inFrame(source.member(vehicle).direction())
                 .inFrame(combined.member(vehicle).direction());
         boolean emergency = first.control().emergencyBrake() || second.control().emergencyBrake();
-        var control = TrainControlProfile.control(0, emergency ? 0 : TrainControlProfile.BRAKE_NOTCHES, reverser, emergency);
+        var control = new TrainControlState(reverser, 0, emergency ? 0 : 1, emergency);
         if (ordered.isEmpty()) {
             combined.setControl(control);
             return;
@@ -416,8 +413,7 @@ public final class TrainDriverManager {
             var vehicle = drivers.isEmpty() ? component.cars().getFirst().entityId() : drivers.getFirst().vehicle;
             var reverser = control.reverser().inFrame(original.member(vehicle).direction())
                     .inFrame(component.member(vehicle).direction());
-            var parked = TrainControlProfile.control(0, control.emergencyBrake() ? 0 : TrainControlProfile.BRAKE_NOTCHES,
-                    reverser, control.emergencyBrake());
+            var parked = new TrainControlState(reverser, 0, control.emergencyBrake() ? 0 : 1, control.emergencyBrake());
             if (drivers.isEmpty()) component.setControl(parked);
             else component.startManual(parked);
             for (var session : drivers) {
@@ -431,6 +427,9 @@ public final class TrainDriverManager {
 
     private void close(TrainDriverSession session) {
         sessions.remove(session.player.getUUID());
+        if (session.train.restarting() && !hasDriver(session.train)) {
+            session.train.stop(TrainConsist.StopReason.STOPPED);
+        }
         finish(session);
     }
 
@@ -465,14 +464,16 @@ public final class TrainDriverManager {
 
     private void send(TrainDriverSession session, boolean open, Feedback feedback) {
         var train = session.train;
-        int notches = powerNotches(session);
+        var profile = controlProfile(session);
+        var control = train.control();
         int direction = session.direction();
         int monitorDirection = session.updateMonitorDirection();
         var routeProfile = open ? manager.routeProfile(session, monitorDirection) : TrainRouteProfile.EMPTY;
         PacketDistributor.sendToPlayer(session.player, new TrainControlSyncPayload(session.id, level.dimension().location(),
-                train.id(), session.vehicle, session.front, open, session.sequence, notches, TrainControlProfile.powerNotch(train.control(), notches),
-                TrainControlProfile.brakeNotch(train.control()),
-                train.control().reverser().inFrame(direction), train.control().emergencyBrake(),
+                train.id(), session.vehicle, session.front, open, session.sequence,
+                profile.powerNotches(), profile.powerNotch(control.throttle()),
+                profile.brakeNotches(), profile.brakeNotch(control.trainBrake()),
+                control.reverser().inFrame(direction), control.emergencyBrake(),
                 direction * train.actualSpeed(), direction * train.dynamics().acceleration(), direction * train.dynamics().grade(),
                 train.monitorEpoch(), monitorDirection * train.monitorDistance(), monitorDirection,
                 routeProfile,

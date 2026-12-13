@@ -7,6 +7,7 @@ package com.unrealtrainmod.registry;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.track.construction.TrackConstructionType;
 import java.util.function.Supplier;
+import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.world.entity.player.Player;
@@ -23,6 +24,10 @@ public final class ModAttachments {
             TYPES.register("turnout_type", () -> AttachmentType.builder(() -> TrackConstructionType.SIMPLE_TURNOUT)
                     .serialize(TrackConstructionType.CODEC).copyOnDeath().sync((holder, viewer) -> holder == viewer, TYPE_CODEC)
                     .build());
+    // Only the active posture's height is sent to clients through the passenger state packet.
+    public static final Supplier<AttachmentType<CompoundTag>> RIDER_HEIGHTS =
+            TYPES.register("rider_heights", () -> AttachmentType.builder(() -> new CompoundTag())
+                    .serialize(CompoundTag.CODEC, heights -> !heights.isEmpty()).copyOnDeath().build());
 
     private ModAttachments() {}
 

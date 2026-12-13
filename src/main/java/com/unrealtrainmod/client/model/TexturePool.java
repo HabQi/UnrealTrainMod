@@ -27,12 +27,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.DoubleUnaryOperator;
 import net.minecraft.resources.ResourceLocation;
 
 /** Metadata survives the reload; decoded pixels and alpha tables have bounded working caches. */
 final class TexturePool implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger(TexturePool.class);
     private static final long WORKING_BYTES = 64L << 20;
+    private static final ResourceLocation DEFAULT_FLARE = ResourceLocation.fromNamespaceAndPath(
+            UnrealTrainMod.MODID, "textures/ir/default_flare");
+    private static final int[] FLARE_WEIGHTS = {1, 4, 6, 4, 1};
     record Entry(ResourceLocation id, int width, int height, int alphaMask, int opaqueColor,
                  boolean uniform, PbrSource pbr) {}
     private record PixelKey(int width, int height, long hash, PackageAsset slot) {}
@@ -58,7 +62,6 @@ final class TexturePool implements AutoCloseable {
     private final Set<PackageAsset> liverySlots = new HashSet<>();
     private final Set<ResourceLocation> liveryTextures = new HashSet<>();
     private final Map<ModelSource, Map<String, VehicleLivery>> liveries = new HashMap<>();
-    private ResourceLocation defaultFlare;
 
     TexturePool(int maximumTextureSize) { this.maximumTextureSize = maximumTextureSize; }
 
@@ -262,26 +265,78 @@ final class TexturePool implements AutoCloseable {
         }
     }
 
+    void registerRtmFlare() {
+        flareTextures.add(TextureLoader.RTM_FLARE);
+        images.put(TextureLoader.RTM_FLARE, new PreparedTexture(null, null,
+                () -> radialFlare(128, t -> t * t * (3 - 2 * t))));
+    }
+
     ResourceLocation flare(PackageAsset asset) throws IOException {
-        ResourceLocation id;
-        if (asset != null) id = load(asset).id();
-        else {
-            if (defaultFlare == null) {
-                defaultFlare = ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "textures/ir/default_flare");
-                images.put(defaultFlare, new PreparedTexture(null, null, TexturePool::defaultFlareImage));
-            }
-            id = defaultFlare;
+        if (asset == null) {
+            if (flareTextures.add(DEFAULT_FLARE))
+                images.put(DEFAULT_FLARE, new PreparedTexture(null, null, () -> radialFlare(64, t -> t * t * t)));
+            return DEFAULT_FLARE;
         }
-        flareTextures.add(id);
+        // A package may also bind this image to a regular mesh. Only the flare gets filtered pixels.
+        var base = load(asset).id();
+        var id = base.withSuffix("_ir_flare");
+        if (flareTextures.add(id)) {
+            var original = source(base);
+            images.put(id, new PreparedTexture(null, null, () -> smoothFlare(original.read())));
+        }
         return id;
     }
 
-    private static NativeImage defaultFlareImage() {
-        var image = new NativeImage(64, 64, false);
-        for (int y = 0; y < 64; y++) for (int x = 0; x < 64; x++) {
-            double dx = (x + 0.5 - 32) / 32, dy = (y + 0.5 - 32) / 32;
+    /** Filter the freshly decoded copy in place, with one scratch line for both separable passes. */
+    private static NativeImage smoothFlare(NativeImage image) {
+        int width = image.getWidth(), height = image.getHeight();
+        if (Math.min(width, height) < FLARE_WEIGHTS.length) return image;
+        try {
+            int[] line = new int[Math.max(width, height)];
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) line[x] = image.getPixelRGBA(x, y);
+                for (int x = 0; x < width; x++) image.setPixelRGBA(x, y, flarePixel(line, x, width));
+            }
+            for (int x = 0; x < width; x++) {
+                for (int y = 0; y < height; y++) line[y] = image.getPixelRGBA(x, y);
+                for (int y = 0; y < height; y++) image.setPixelRGBA(x, y, flarePixel(line, y, height));
+            }
+            return image;
+        } catch (RuntimeException | Error exception) {
+            image.close();
+            throw exception;
+        }
+    }
+
+    private static int flarePixel(int[] line, int index, int length) {
+        int pixel = line[index], alpha = pixel >>> 24;
+        // Full smoothing below 25% opacity, tapering to zero at 75% to preserve the bright core.
+        if (alpha >= 192) return pixel;
+        int sum = 0, red = 0, green = 0, blue = 0;
+        for (int i = 0; i < FLARE_WEIGHTS.length; i++) {
+            int sample = line[Math.clamp(index + i - 2, 0, length - 1)];
+            int weight = (sample >>> 24) * FLARE_WEIGHTS[i];
+            sum += weight;
+            if (alpha == 0) {
+                red += (sample & 255) * weight;
+                green += ((sample >>> 8) & 255) * weight;
+                blue += ((sample >>> 16) & 255) * weight;
+            }
+        }
+        if (sum == 0) return pixel;
+        // Extend visible colour into transparent texels so linear sampling does not pick up black.
+        int rgb = alpha == 0 ? (blue / sum << 16) | (green / sum << 8) | (red / sum) : pixel & 0xffffff;
+        float blend = Math.min(1f, (192 - alpha) / 128f);
+        return (Math.round(alpha + (sum / 16f - alpha) * blend) << 24) | rgb;
+    }
+
+    private static NativeImage radialFlare(int size, DoubleUnaryOperator falloff) {
+        var image = new NativeImage(size, size, false);
+        double half = size * 0.5;
+        for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) {
+            double dx = (x + 0.5 - half) / half, dy = (y + 0.5 - half) / half;
             double radius = Math.sqrt(dx * dx + dy * dy);
-            int alpha = (int)Math.round(255 * Math.pow(Math.max(0, 1 - radius), 3));
+            int alpha = (int)Math.round(255 * falloff.applyAsDouble(Math.max(0, 1 - radius)));
             image.setPixelRGBA(x, y, alpha << 24 | 0xffffff);
         }
         return image;

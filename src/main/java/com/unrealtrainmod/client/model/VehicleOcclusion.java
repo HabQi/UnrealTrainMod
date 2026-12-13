@@ -20,6 +20,22 @@ final class VehicleOcclusion {
     private static final double CLEARANCE = 0.20;
     private static final double EDGE_EPSILON = 1e-6;
     private static final Direction[] DIRECTIONS = directions();
+    private static final Direction LEFT = new Direction(-1, 0, 0, -1, 0, 0);
+    private static final Direction RIGHT = new Direction(1, 0, 0, 1, 0, 0);
+    private static final Direction[] LEFT_FAN = sideFan(-1);
+    private static final Direction[] RIGHT_FAN = sideFan(1);
+
+    enum BogieVisibility { MARGIN, EXPOSED, DIRECT, OBLIQUE }
+
+    private static Direction[] sideFan(int side) {
+        double x = side * 2 / Math.sqrt(5), offset = 1 / Math.sqrt(5);
+        return new Direction[] {
+                new Direction(x, offset, 0, 1 / x, 1 / offset, 0),
+                new Direction(x, -offset, 0, 1 / x, -1 / offset, 0),
+                new Direction(x, 0, offset, 1 / x, 0, 1 / offset),
+                new Direction(x, 0, -offset, 1 / x, 0, -1 / offset)
+        };
+    }
 
     record Point(float x, float y, float z) {
         Point {
@@ -185,14 +201,15 @@ final class VehicleOcclusion {
     }
 
     static VehicleOcclusion prepare(List<VehicleLod.Group> groups, Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles,
-                                    boolean markedInterior) {
+                                    boolean markedInterior, boolean bogie) {
         var builder = new Builder();
         for (var group : groups) {
-            boolean includeSurface = !markedInterior || !group.interior();
             var pose = group.localPose() == null ? null : group.localPose().pose();
             var points = new IdentityHashMap<IndexedMesh, Point[]>();
             for (var batch : group.selection().batches()) {
                 if (batch.isLightLayer()) continue;
+                boolean includeSurface = bogie ? batch.category() == RenderCategory.CUTOUT && !batch.decal()
+                        : !markedInterior || !group.interior();
                 var mesh = batch.mesh();
                 var coordinates = points.computeIfAbsent(mesh, key -> new Point[key.colors().length]);
                 var ranges = batch.category() == RenderCategory.CUTOUT ? tiles.getOrDefault(mesh, List.of())
@@ -246,6 +263,33 @@ final class VehicleOcclusion {
     }
 
     boolean seam(Point point) { return seams.contains(point); }
+
+    BogieVisibility bogieVisibility(Point p) {
+        var b = tree.bounds;
+        double width = b.maxX - b.minX;
+        double margin = Math.max(CLEARANCE, width * .15);
+        if (p.x <= b.minX + margin || p.x >= b.maxX - margin
+                || p.y <= b.minY + .08 || p.y >= b.maxY - .08
+                || p.z <= b.minZ + .12 || p.z >= b.maxZ - .12) return BogieVisibility.MARGIN;
+
+        boolean left = tree.blocked(triangles, p, LEFT);
+        boolean right = tree.blocked(triangles, p, RIGHT);
+        if (left && right) return BogieVisibility.DIRECT;
+        // Near a side frame, an unobstructed horizontal view still protects the outer detail.
+        if (Math.abs(p.x - b.center(0)) > width * .20) return BogieVisibility.EXPOSED;
+        int required = left || right ? 2 : 3;
+        return (left || covered(p, LEFT_FAN, required)) && (right || covered(p, RIGHT_FAN, required))
+                ? BogieVisibility.OBLIQUE : BogieVisibility.EXPOSED;
+    }
+
+    private boolean covered(Point p, Direction[] fan, int required) {
+        int hits = 0;
+        for (int i = 0; i < fan.length; i++) {
+            if (tree.blocked(triangles, p, fan[i]) && ++hits >= required) return true;
+            if (hits + fan.length - i - 1 < required) return false;
+        }
+        return false;
+    }
 
     boolean deep(Point a, Point b, Point c) {
         var bounds = Bounds.of(a, b, c);

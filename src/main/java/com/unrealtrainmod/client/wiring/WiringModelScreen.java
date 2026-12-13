@@ -83,7 +83,7 @@ public final class WiringModelScreen extends BaseTrainScreen implements WiringCl
     }
     private void select(WiringDefinition value) { selected = value; preview.model(value.id()); status = null; update(); }
     private void update() {
-        apply.active = pending == null && selected != null && list.getSelected() != null;
+        apply.active = pending == null && selected != null && list.hasMatchingSelection();
         search.setEditable(pending == null); list.active = pending == null;
         preview.active = selected != null; reset.active = selected != null;
     }

@@ -10,6 +10,7 @@ import com.unrealtrainmod.client.TrainDrivingClient;
 import com.unrealtrainmod.client.TrainPassengerPoseClient;
 import com.unrealtrainmod.client.TrainWalkingClient;
 import com.unrealtrainmod.client.TrainPoseClient;
+import com.unrealtrainmod.client.VehicleSmoke;
 import com.unrealtrainmod.client.ClientButtonTextureManager;
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.ClientThumbnailManager;
@@ -109,6 +110,7 @@ public class UnrealTrainModClient {
 
     @SubscribeEvent
     static void registerReloadListeners(RegisterClientReloadListenersEvent event) {
+        com.unrealtrainmod.client.GpuMemory.detect();
         com.unrealtrainmod.client.compat.iris.IrisPbrBridge.initialize();
         event.registerReloadListener(ClientModelManager.INSTANCE);
         event.registerReloadListener(ClientRailModelManager.INSTANCE);
@@ -165,6 +167,7 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(TrainPassengerPoseClient::clonePlayer);
         NeoForge.EVENT_BUS.addListener(TrainPassengerPoseClient::render);
         NeoForge.EVENT_BUS.addListener(TrainPoseClient::tick);
+        NeoForge.EVENT_BUS.addListener(VehicleSmoke::tick);
         NeoForge.EVENT_BUS.addListener(TrainPoseClient::onFramePre);
         NeoForge.EVENT_BUS.addListener(TrainPoseClient::unload);
         NeoForge.EVENT_BUS.addListener(TrainPoseClient::logout);

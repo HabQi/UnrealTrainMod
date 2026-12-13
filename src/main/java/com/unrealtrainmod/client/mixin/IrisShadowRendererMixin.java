@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.mixin;
 
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
+import com.unrealtrainmod.client.compat.iris.IrisShadowStats;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.injection.At;
@@ -14,6 +15,16 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Pseudo
 @Mixin(targets = "net.irisshaders.iris.shadows.ShadowRenderer", remap = false)
 public abstract class IrisShadowRendererMixin {
+    @Inject(method = "renderShadows", at = @At("HEAD"))
+    private void unrealtrainmod$beginShadowPass(CallbackInfo callback) {
+        IrisShadowStats.beginPass();
+    }
+
+    @Inject(method = "renderShadows", at = @At("RETURN"))
+    private void unrealtrainmod$endShadowPass(CallbackInfo callback) {
+        IrisShadowStats.endPass();
+    }
+
     @Inject(method = "renderShadows", at = @At(value = "INVOKE", target =
             "Lnet/irisshaders/iris/shadows/ShadowRenderer;copyPreTranslucentDepth(Lnet/irisshaders/iris/mixin/LevelRendererAccessor;)V"))
     private void unrealtrainmod$trackShadows(CallbackInfo callback) {

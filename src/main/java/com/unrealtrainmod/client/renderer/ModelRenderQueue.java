@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.renderer;
 
+import com.unrealtrainmod.client.GpuMemory;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.BufferUploader;
@@ -19,7 +20,8 @@ import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.VehicleLivery;
 import com.unrealtrainmod.client.model.PartSelection;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
-import com.unrealtrainmod.compat.ir.IrLightingDefinition;
+import com.unrealtrainmod.vehicle.VehicleFlare;
+import com.unrealtrainmod.client.renderer.instancing.BatchPotential;
 import com.unrealtrainmod.client.renderer.instancing.InstanceBatchKey;
 import com.unrealtrainmod.client.renderer.instancing.InstanceBuffer;
 import com.unrealtrainmod.client.renderer.instancing.InstancedModelShader;
@@ -132,6 +134,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private final IdentityHashMap<GpuModel.Mesh, Boolean> sortedMeshes = new IdentityHashMap<>();
     private final IdentityHashMap<GpuModel.Mesh, Boolean> instancedMeshes = new IdentityHashMap<>();
     private final InstanceBuffer instanceBuffer = new InstanceBuffer();
+    private final BatchPotential potential;
     private final InstancingStats stats = new InstancingStats();
     private final Matrix4f modelView = new Matrix4f(), projection = new Matrix4f();
     private final Vector3f normal = new Vector3f();
@@ -151,6 +154,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     /** Front lighting is reserved for GUI vehicle previews; world queues retain scene lighting. */
     public ModelRenderQueue(String scene, boolean frontLighting) {
         this.scene = scene;
+        potential = new BatchPotential("native/" + scene);
         this.frontLighting = frontLighting;
         this.vehicleScene = scene.equals("world") || scene.equals("preview");
     }
@@ -161,12 +165,12 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             statsFrameStarted = true;
             collectStats = vehicleScene && ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean();
             if (collectStats) stats.beginFrame();
-            else stats.close();
+            else { stats.close(); potential.reset(); }
         }
         return collectStats ? stats : null;
     }
 
-    public void resetStatistics() { stats.close(); statsFrameStarted = collectStats = false; }
+    public void resetStatistics() { potential.reset(); stats.close(); statsFrameStarted = collectStats = false; }
 
     @Override public boolean worldView() { return scene.equals("world"); }
     @Override public int lights() { return lights; }
@@ -197,22 +201,23 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     @Override public void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                                           int light, boolean directionalLighting, SurfaceLighting lighting) {
         if (selection.batches().isEmpty()) return;
-        submitBatches(source.gpu(), selection.batches(), pose, lighting.light(light), directionalLighting,
+        if (frontLighting) source.previewReady(); else source.nativeReady();
+        submitBatches(source, selection.batches(), pose, lighting.light(light), directionalLighting,
                 lighting.emission(), selection.surface());
     }
 
-    @Override public void submitFlare(IrLightingDefinition.Flare flare,
-                                      ResourceLocation texture, PoseStack.Pose pose, int color, float strength) {
-        IrFlareRenderer.enqueue(flare, texture, pose, RenderSystem.getModelViewMatrix(), RenderSystem.getProjectionMatrix(), color, strength);
+    @Override public void submitFlare(VehicleFlare flare, ResourceLocation texture, PoseStack.Pose pose, int color, float strength) {
+        VehicleFlareRenderer.enqueue(flare, texture, pose.pose(), RenderSystem.getModelViewMatrix(),
+                RenderSystem.getProjectionMatrix(), color, strength);
     }
 
     /** Static geometry submission without a vehicle definition or named-part selection. */
     public void submitBatches(GpuModel gpu, List<RenderBatch> batches, PoseStack.Pose pose, int light,
                               boolean directionalLighting) {
-        submitBatches(gpu, batches, pose, light, directionalLighting, 0, PartSelection.Surface.ALL);
+        submitBatches(gpu == null ? null : gpu::part, batches, pose, light, directionalLighting, 0, PartSelection.Surface.ALL);
     }
 
-    private void submitBatches(GpuModel gpu, List<RenderBatch> batches, PoseStack.Pose pose, int light,
+    private void submitBatches(GpuModel.Parts gpu, List<RenderBatch> batches, PoseStack.Pose pose, int light,
                                boolean directionalLighting, float emission, PartSelection.Surface surface) {
         RenderSystem.assertOnRenderThread();
         var frameStats = statistics();
@@ -269,6 +274,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             if (frameStats != null) {
                 frameStats.addOpaque(System.nanoTime() - opaqueStart);
                 frameStats.endGpu(true, completed);
+                if (completed) potential.finishView(); else potential.reset();
             }
         }
     }
@@ -511,6 +517,8 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             drawFallback(state, first, alphaPass, 0, command.indexCount / 3, false);
             if (collectStats) stats.fallbackDraw(command.indexCount);
         }
+        if (collectStats && part != null) potential.nativeDraw(part.mesh(), command.firstIndex, command.indexCount,
+                batch, first.directionalLighting(), first.emission(), command.instances.size());
     }
 
     private static InstanceBatchKey instanceKey(Draw draw) {
@@ -537,6 +545,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         boolean completed = false;
         try {
             drawTranslucentPass();
+            if (worldView()) VehicleFlareRenderer.draw(frameStats);
             completed = true;
         } finally {
             try {
@@ -550,7 +559,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     }
 
     private void drawTranslucentPass() {
-        if (ClientConfig.TRANSLUCENT_RENDER_MODE.get() == ClientConfig.TranslucentRenderMode.PERFORMANCE) {
+        if (GpuMemory.transparency() == ClientConfig.TranslucentRenderMode.PERFORMANCE) {
             drawStaticTranslucent();
             drawLightPass();
             return;
@@ -786,7 +795,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     public void close() {
         VehicleScriptManager.releasePreview(this);
         clear();
-        stats.close();
+        resetStatistics();
         instanceBuffer.close();
         commandPool.clear();
         rangeBucketPool.clear();

@@ -6,7 +6,6 @@ package com.unrealtrainmod.client;
 
 import com.unrealtrainmod.client.track.RailSelection;
 import com.mojang.blaze3d.platform.NativeImage;
-import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.gui.ListEntryImage;
@@ -14,8 +13,10 @@ import com.unrealtrainmod.client.gui.screen.RailModelScreen;
 import com.unrealtrainmod.client.gui.screen.TrainModelScreen;
 import com.unrealtrainmod.client.renderer.preview.PreviewRenderer;
 import com.unrealtrainmod.client.renderer.preview.TrainPreviewRenderer;
+import com.unrealtrainmod.client.texture.TextureUploadState;
 import com.unrealtrainmod.client.track.ClientRailModelManager;
 import com.unrealtrainmod.client.track.RailPreviewRenderer;
+import com.unrealtrainmod.compat.ir.IrModelLoader;
 import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.model.ModelMesh;
 import com.unrealtrainmod.model.ContactFaceEliminator;
@@ -54,7 +55,6 @@ import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.neoforge.client.event.RenderFrameEvent;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.lwjgl.opengl.GL11;
 
 /** Persistent model thumbnails. Disk preparation is separate from render-thread generation and texture ownership. */
 public final class ClientThumbnailManager extends SimplePreparableReloadListener<ClientThumbnailManager.Prepared> {
@@ -134,11 +134,22 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
     public void onFramePost(RenderFrameEvent.Post event) {
         long current = generation;
         var minecraft = Minecraft.getInstance();
-        if (!ready || visible.isEmpty() || minecraft.getOverlay() != null
-                || !(minecraft.screen instanceof TrainModelScreen || minecraft.screen instanceof RailModelScreen)) return;
-        if ((minecraft.screen instanceof TrainModelScreen train && train.previewPreparing())
-                || (minecraft.screen instanceof RailModelScreen rail && rail.previewPreparing())) return;
+        if (!ready || visible.isEmpty() || minecraft.getOverlay() != null) return;
         var key = visible.iterator().next();
+        boolean selectedPreview = false;
+        if (minecraft.screen instanceof TrainModelScreen train) {
+            if (train.previewPreparing()) return;
+            // A displayed default livery already has the exact geometry and textures needed for capture.
+            var id = train.defaultPreviewId();
+            if (id != null) {
+                var selected = new Key(Kind.VEHICLE, id);
+                if (visible.contains(selected)) {
+                    key = selected;
+                    selectedPreview = true;
+                }
+            }
+        } else if (!(minecraft.screen instanceof RailModelScreen rail) || rail.previewPreparing()) return;
+        if (!GpuMemory.thumbnailAllowed(selectedPreview)) return;
         var entry = entries.get(key);
         try {
             var pixels = key.kind() == Kind.VEHICLE ? vehicles.capture(ClientModelManager.INSTANCE.model(key.id()))
@@ -224,11 +235,11 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
                 int sampleScale = sampleScale(config.getKey().kind());
                 String recipe = config.getKey().kind() == Kind.RAIL ? RECIPE + RAIL_CAPTURE_RECIPE : RECIPE;
                 if (irVehicles.contains(config.getKey())) {
-                    recipe += ":contact-v" + ContactFaceEliminator.VERSION + ":" + eliminateContactFaces;
-                    if (eliminateContactFaces) recipe += ":" + ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
+                    recipe += IrModelLoader.VISIBILITY_RECIPE + ":contact-v" + ContactFaceEliminator.VERSION + ":" + eliminateContactFaces;
+                    if (eliminateContactFaces) recipe += ":" + GpuMemory.textureSize();
                 } else if (config.getKey().kind() == Kind.VEHICLE) {
                     recipe += ":mqo-v" + MqoParser.VEHICLE_IMPORT_VERSION;
-                    if (decalVehicles.contains(config.getKey())) recipe += ":decals-1:" + ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
+                    if (decalVehicles.contains(config.getKey())) recipe += ":decals-1:" + GpuMemory.textureSize();
                 }
                 if (config.getKey().kind() == Kind.VEHICLE) recipe += ModelMesh.VEHICLE_SLICE_RECIPE;
                 if (rollsignVehicles.contains(config.getKey())) recipe += ":rollsign-v1";
@@ -345,26 +356,13 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
         var image = key.kind() == Kind.RAIL && NativeTurnoutCatalog.contains(key.id())
                 ? new ListEntryImage(id, pixels.getWidth(), pixels.getHeight())
                 : new ListEntryImage(id, pixels.getWidth(), pixels.getHeight(), scale);
-        int active = GlStateManager._getActiveTexture();
-        int bound = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
-        int alignment = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
-        int rowLength = GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH);
-        int skipRows = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_ROWS);
-        int skipPixels = GL11.glGetInteger(GL11.GL_UNPACK_SKIP_PIXELS);
-        try {
+        try (var state = new TextureUploadState()) {
             DynamicTexture texture;
             try { texture = new DynamicTexture(pixels); }
             catch (RuntimeException | Error exception) { pixels.close(); throw exception; }
             try { Minecraft.getInstance().getTextureManager().register(id, texture); }
             catch (RuntimeException | Error exception) { texture.close(); throw exception; }
             return image;
-        } finally {
-            RenderSystem.activeTexture(active);
-            RenderSystem.bindTexture(bound);
-            GlStateManager._pixelStore(GL11.GL_UNPACK_ALIGNMENT, alignment);
-            GlStateManager._pixelStore(GL11.GL_UNPACK_ROW_LENGTH, rowLength);
-            GlStateManager._pixelStore(GL11.GL_UNPACK_SKIP_ROWS, skipRows);
-            GlStateManager._pixelStore(GL11.GL_UNPACK_SKIP_PIXELS, skipPixels);
         }
     }
 

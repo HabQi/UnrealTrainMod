@@ -28,8 +28,8 @@ public final class RailScriptSwitch {
     private final RailScriptMap[] maps;
 
     RailScriptSwitch(RailTurnoutView view) {
-        var main = new RailScriptMap(view.main(), true);
-        var branch = new RailScriptMap(view.branch(), true);
+        var main = new RailScriptMap(view.main());
+        var branch = new RailScriptMap(view.branch());
         maps = new RailScriptMap[]{main, branch};
         var mainEnd = main.geometry().sample(main.getLength());
         var branchEnd = branch.geometry().sample(branch.getLength()).position();

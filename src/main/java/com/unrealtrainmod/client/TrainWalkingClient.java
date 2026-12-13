@@ -48,9 +48,7 @@ public final class TrainWalkingClient {
         if (!(event.payload() instanceof TrainPassengerStatePayload incoming)) return;
         var mc = Minecraft.getInstance();
         if (mc.level == null || !mc.level.dimension().location().equals(incoming.dimension())) return;
-        var entry = TrainPassengerClientState.accept(incoming.player(), incoming.vehicle(), incoming.session(),
-                incoming.sequence(), incoming.tick(), incoming.localX(), incoming.floorY(), incoming.localZ(),
-                incoming.pose(), incoming.heightStep(), incoming.present());
+        var entry = TrainPassengerClientState.accept(incoming);
         if (!incoming.present()) {
             if (mc.player != null && mc.player.getUUID().equals(incoming.player())
                     && snapshot != null && snapshot.session().equals(incoming.session())) {

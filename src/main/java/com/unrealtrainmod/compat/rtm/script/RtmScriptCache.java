@@ -18,13 +18,6 @@ public final class RtmScriptCache {
     private record Entry(RtmScriptProgram program, IOException failure) {}
     private final Map<PackageAsset, Entry> programs = new HashMap<>();
     private final Map<PackageAsset, ModelPreparation.Ticket<Entry>> pending = new HashMap<>();
-    private final boolean keepStaticRailScript;
-
-    public RtmScriptCache() { this(false); }
-
-    private RtmScriptCache(boolean keepStaticRailScript) { this.keepStaticRailScript = keepStaticRailScript; }
-
-    public static RtmScriptCache forRails() { return new RtmScriptCache(true); }
 
     /** The compiler owns a fresh engine until the complete program is handed to the render thread. */
     boolean request(PackageAsset asset) {
@@ -42,7 +35,7 @@ public final class RtmScriptCache {
 
     private Entry compile(PackageAsset asset) throws IOException {
         LOGGER.debug("RTM script compilation cache miss: {}!{}", asset.archive(), asset.entry());
-        try { return new Entry(new RtmScriptProgram(RtmScriptSource.load(asset, keepStaticRailScript)), null); }
+        try { return new Entry(new RtmScriptProgram(RtmScriptSource.load(asset)), null); }
         catch (RuntimeException | LinkageError exception) { throw new IOException("Script compilation failed for " + asset, exception); }
     }
 

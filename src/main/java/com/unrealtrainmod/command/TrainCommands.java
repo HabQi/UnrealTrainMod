@@ -395,6 +395,7 @@ public final class TrainCommands {
         Component state = train.running() ? Component.translatable(PREFIX + "state.running") : reason(train.stopReason());
         context.getSource().sendSuccess(() -> Component.translatable(PREFIX + "info", train.id().toString(), state,
                 number(train.configuredSpeed()), number(train.actualSpeed()), route), false);
+        for (var line : manager.chunkInfo(train)) context.getSource().sendSuccess(() -> line, false);
         for (int i = 0; i < train.cars().size(); i++) {
             int ordinal = i + 1;
             var member = train.cars().get(i);

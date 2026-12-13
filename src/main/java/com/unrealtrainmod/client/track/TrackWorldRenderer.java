@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.client.track;
 
+import com.unrealtrainmod.client.GpuMemory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.mojang.blaze3d.systems.RenderSystem;
@@ -96,7 +97,7 @@ public final class TrackWorldRenderer {
 
     public static void beginFrame() {
         frame++;
-        TrackStaticBuffers.WORLD.beginFrame(frame);
+        TrackStaticBuffers.WORLD.beginFrame();
         NativeTurnoutLoading.beginFrame(frame);
         frameBudget = new BuildBudget(null);
         frameUploads = UPLOADS_PER_FRAME;
@@ -127,7 +128,7 @@ public final class TrackWorldRenderer {
         var lodDetails = compareLods ? TrackLodDiagnostics.begin() : null;
         long stageStart = stats == null ? 0 : System.nanoTime();
         var queue = DRAW_QUEUE;
-        queue.begin();
+        queue.beginWorld(event.getModelViewMatrix(), event.getCamera().getPosition());
         TrackStaticBuffers.WORLD.beginView();
         var budget = frameBudget; budget.stats = stats;
         int uploads = frameUploads;
@@ -136,7 +137,7 @@ public final class TrackWorldRenderer {
         var dynamic = new ArrayList<ClientTrackCache.TurnoutEntry>();
         var nativeDynamic = new ArrayList<NativeDynamic>();
         var camera = event.getCamera().getPosition();
-        double enter = 48 * ClientConfig.TRACK_LOD_DISTANCE_SCALE.get();
+        double enter = 48 * GpuMemory.lod(true);
         double exit = enter - ClientConfig.LOD_HYSTERESIS_BLOCKS;
         var lodView = new LodView(Minecraft.getInstance().gameRenderer.getMainCamera().getPosition(),
                 enter * enter, exit * exit);
@@ -373,7 +374,7 @@ public final class TrackWorldRenderer {
             }
             if (entry.staticSnapshot == null) {
                 entry.staticSnapshot = entry.assemblyScript.captureAssemblyStatic(entry.animation.position(time),
-                        model.scaleForGauge(entry.owner.data.gauge()), model.period());
+                        model.scaleForGauge(entry.owner.data.gauge()));
                 if (entry.staticSnapshot == null) entry.owner.failScripts(entry, "static capture", null);
                 return;
             }
@@ -399,7 +400,7 @@ public final class TrackWorldRenderer {
             var snapshot = turnout.staticSnapshot;
             var lod = model.lod();
             var id = entry.data.id();
-            turnout.preparation = com.unrealtrainmod.client.ModelPreparation.geometry(() -> {
+            turnout.preparation = com.unrealtrainmod.client.ModelPreparation.track(() -> {
                 var result = new java.util.LinkedHashMap<Long, TrackPreparation.ScriptedTurnoutMesh>();
                 for (long chunk : missing) {
                     int x = ChunkPos.getX(chunk), z = ChunkPos.getZ(chunk);
@@ -548,12 +549,15 @@ public final class TrackWorldRenderer {
         if (!event.getFrustum().isVisible(mesh.bounds())) return uploads;
         if (stats != null) stats.visible();
         if (mesh instanceof TrackStaticMesh fixed) {
-            var origin = mesh.origin();
             TrackStaticBuffers.WORLD.request(fixed, structure);
-            modelView.set(event.getModelViewMatrix()).translate((float)(origin.x() - camera.x),
-                    (float)-camera.y, (float)(origin.z() - camera.z));
+            var view = event.getModelViewMatrix();
+            if (!TrackStaticBuffers.WORLD.regional(fixed, structure)) {
+                var origin = mesh.origin();
+                view = new Matrix4f(view).translate((float)(origin.x() - camera.x),
+                        (float)-camera.y, (float)(origin.z() - camera.z));
+            }
             long start = stats == null ? 0 : System.nanoTime();
-            queue.addStatic(fixed, new Matrix4f(modelView), structure);
+            queue.addStatic(fixed, view, structure);
             if (stats != null) stats.grouped(System.nanoTime() - start);
         } else {
             var moving = (TrackMorphMesh)mesh;
@@ -576,7 +580,7 @@ public final class TrackWorldRenderer {
         var start = entry.geometry.sample(0).position();
         var point = BlockPos.containing(start.x(), start.y() + 0.0625, start.z());
         entry.staticSnapshot = model.script().captureStatic(entry.geometry, point,
-                model.scaleForGauge(entry.data.gauge()), model.period());
+                model.scaleForGauge(entry.data.gauge()), false);
         if (entry.staticSnapshot == null) ClientTrackCache.INSTANCE.invalidateScriptedModel(model);
     }
 }

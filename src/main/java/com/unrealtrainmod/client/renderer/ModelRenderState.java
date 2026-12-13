@@ -6,10 +6,10 @@ package com.unrealtrainmod.client.renderer;
 
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
-import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.unrealtrainmod.client.StaticModelShader;
+import com.unrealtrainmod.client.VertexBufferBinding;
 import com.unrealtrainmod.client.renderer.instancing.InstancedModelShader;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.RenderType;
@@ -19,9 +19,7 @@ import org.joml.Matrix4f;
 import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
-import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
-import org.lwjgl.opengl.GL30;
 
 /** Protects the caller's state without changing framebuffer or projection. */
 final class ModelRenderState implements AutoCloseable {
@@ -32,8 +30,7 @@ final class ModelRenderState implements AutoCloseable {
     private final GlStateBackup state = new GlStateBackup();
     private final ShaderInstance shader = RenderSystem.getShader();
     private final int program = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
-    private final int vao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-    private final int arrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+    private final VertexBufferBinding vertexBinding = new VertexBufferBinding();
     private final int activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
     private final int[] shaderTextures = new int[3], boundTextures = new int[3];
     private final StaticModelShader.State custom = StaticModelShader.state();
@@ -223,9 +220,7 @@ final class ModelRenderState implements AutoCloseable {
             endGpu();
             if (active != null) active.clearRenderState();
         } finally {
-            BufferUploader.invalidate();
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, arrayBuffer);
+            vertexBinding.close();
             for (int i = 0; i < 3; i++) {
                 RenderSystem.setShaderTexture(i, shaderTextures[i]);
                 RenderSystem.activeTexture(GL13.GL_TEXTURE0 + i);

@@ -242,7 +242,7 @@ public final class VehicleScriptLod {
             nativeRanges = new VehicleLod.NativeFallback(original, VehicleLod.rollsignBatches(rollsigns));
         }
         var pantographRanges = pantographParts.isEmpty() ? null : new VehicleLod.NativeFallback(pantographParts, List.of());
-        return new Result(List.copyOf(submissions), new LoadedModel.Geometry(baked), Map.copyOf(tiles),
+        return new Result(List.copyOf(submissions), new LoadedModel.Geometry(baked, source.pool().prepare(baked, false)), Map.copyOf(tiles),
                 captured.pantograph(), nativeRanges, pantographRanges, bytes);
     }
 

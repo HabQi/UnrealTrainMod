@@ -12,22 +12,20 @@ import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
 
-/**
- * Explicit posture request for the sender's own passenger session. The request never names another
- * player. A zero delta sets the posture; a nonzero delta only adjusts an already lying passenger's
- * height by one step and never changes posture.
- */
-public record TrainPassengerPosePayload(UUID session, PassengerPose pose, int heightStepDelta)
+/** Select a pose or adjust the sender's current pose for this ride. */
+public record TrainPassengerPosePayload(UUID session, PassengerPose pose, Action action)
         implements CustomPacketPayload {
+    public enum Action { SET_POSE, RAISE, LOWER, REVERSE_LYING }
+
     public static final Type<TrainPassengerPosePayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "train_passenger_pose"));
     public static final StreamCodec<RegistryFriendlyByteBuf, TrainPassengerPosePayload> STREAM_CODEC = StreamCodec.of(
             (buffer, value) -> {
                 buffer.writeUUID(value.session());
                 buffer.writeVarInt(value.pose().ordinal());
-                buffer.writeVarInt(value.heightStepDelta());
+                buffer.writeEnum(value.action());
             }, buffer -> new TrainPassengerPosePayload(
-                    buffer.readUUID(), PassengerPose.byId(buffer.readVarInt()), buffer.readVarInt()));
+                    buffer.readUUID(), PassengerPose.byId(buffer.readVarInt()), buffer.readEnum(Action.class)));
 
     @Override
     public Type<TrainPassengerPosePayload> type() {

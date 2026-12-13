@@ -11,9 +11,12 @@ import com.unrealtrainmod.model.MaterialRenderMode;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.HashMap;
+import net.minecraft.resources.ResourceLocation;
 
 /** CPU-only range registration. No model buffers, textures or PBR channels are uploaded here. */
 public final class IrisPrewarmer {
+    private record Material(ResourceLocation texture, boolean opaque, boolean doubleSided, boolean decal) {}
     private static boolean scheduled;
 
     private IrisPrewarmer() {}
@@ -24,6 +27,7 @@ public final class IrisPrewarmer {
         var batches = Collections.newSetFromMap(new IdentityHashMap<RenderBatch, Boolean>());
         // Register the same ranges the Iris draw sink consumes.
         for (var source : sources) {
+            batches.clear();
             batches.addAll(source.visibleParts().irisBatches());
             if (source.hasScriptLod()) {
                 for (var selection : source.partsByName().values()) batches.addAll(selection.irisBatches());
@@ -51,11 +55,13 @@ public final class IrisPrewarmer {
             for (var part : source.parts()) {
                 batches.addAll(part.batches());
             }
-        }
-        // Register descriptors only. A source's first accepted upload can then include all known ranges once.
-        for (var batch : batches) if (batch.category() == RenderCategory.CUTOUT) {
-            IrisGeometryCache.registerVehicleOpaque(batch.mesh(), batch.firstIndex(), batch.indexCount(),
-                    batch.mode() == MaterialRenderMode.OPAQUE);
+            var pools = new HashMap<Material, IrisGeometryCache.Pool>();
+            for (var batch : batches) if (batch.category() == RenderCategory.CUTOUT) {
+                boolean opaque = batch.mode() == MaterialRenderMode.OPAQUE;
+                var material = new Material(batch.texture(), opaque, batch.doubleSided(), batch.decal());
+                IrisGeometryCache.registerVehicleOpaque(batch.mesh(), batch.firstIndex(), batch.indexCount(), opaque,
+                        pools.computeIfAbsent(material, ignored -> new IrisGeometryCache.Pool()));
+            }
         }
     }
 

@@ -28,12 +28,13 @@ public final class IrModelRenderer {
     private static final Map<TrainEntity, RenderState> STATES = new WeakHashMap<>();
     private static long generation;
     public record Frame(double distance, IrVehicleDefinition definition, IrVehicleSnapshot controls,
-                        VehicleRuntimeState runtime, float[] percentages, double time) {
+                        VehicleRuntimeState runtime, int lights, float[] percentages, double time) {
         private float lightStrength(IrLightingDefinition.Rule rule) {
-            return rule.strength(definition, controls.values(), runtime, controls.frontCoupled(), controls.rearCoupled());
+            return rule.strength(definition, controls.values(), runtime, controls.frontCoupled(), controls.rearCoupled(), lights);
         }
 
         private SurfaceLighting surfaceLighting(IrLightingDefinition.Rule rule, float strength) {
+            if (strength == 0) return SurfaceLighting.NONE;
             return new SurfaceLighting(rule.emissive() ? strength : 0,
                     strength * (rule.interior() ? definition.lighting().interiorLevel() : 1));
         }
@@ -99,7 +100,7 @@ public final class IrModelRenderer {
             var clock = i < controls.clocks().size() ? controls.clocks().get(i) : null;
             percentages[i] = animation.percentage(value, clock, entry.getValue().frameCount(), time, entity != null);
         }
-        var frame = new Frame(distance, definition, controls, runtime, percentages, time);
+        var frame = new Frame(distance, definition, controls, runtime, entity == null ? 0 : entity.lights(), percentages, time);
         if (cached != null) {
             cached.model = model;
             if (distant) cached.distantFrame = frame; else cached.frame = frame;
@@ -155,7 +156,7 @@ public final class IrModelRenderer {
             if (sink.worldView() && flare != null && part.flareTexture() != null && on && amount > 0) {
                 int color = flare.reverseColor() != null && frame.runtime() != null && frame.runtime().reverser() < 0
                         ? flare.reverseColor() : flare.color();
-                sink.submitFlare(flare, part.flareTexture(), pose, color, amount);
+                sink.submitFlare(flare.placement(), part.flareTexture(), pose, color, amount);
             }
         }
         if (reduced == null) sink.submitGeometry(instance.model(), part.selection(), pose, light, true, lighting);

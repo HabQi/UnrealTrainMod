@@ -11,6 +11,8 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.VehicleLivery;
+import com.unrealtrainmod.client.model.VehicleGeometryPool;
+import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.client.model.ModelPreparer;
 import com.unrealtrainmod.client.model.ModelPreparer.PreparedReload;
 import com.unrealtrainmod.client.model.TextureLoader;
@@ -38,6 +40,11 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
     private Map<ResourceLocation, Map<String, LoadedModel>> liveries = Map.of();
     private Map<ModelSource, LoadedModel.Source> sources = Map.of();
     private Set<ResourceLocation> textures = Set.of();
+    private VehicleGeometryPool geometry;
+
+    public IndexedMesh canonicalMesh(IndexedMesh mesh) {
+        return geometry == null ? mesh : geometry.canonical(mesh);
+    }
 
     private ClientModelManager() {}
     public LoadedModel model(ResourceLocation id) { return id == null ? null : models.get(id); }
@@ -50,7 +57,10 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
         return liveries.getOrDefault(id, Map.of()).keySet();
     }
     public void releaseGpu() { sources.values().forEach(LoadedModel.Source::close); }
-    public void releaseLodGpu() { sources.values().forEach(LoadedModel.Source::releaseLodGpu); }
+    public void releaseLodGpu() {
+        sources.values().forEach(LoadedModel.Source::releaseLodGpu);
+        if (geometry != null) geometry.dropNativeCopies();
+    }
 
     public void prewarmIris() {
         if (!com.unrealtrainmod.client.compat.iris.IrisPrewarmer.scheduled()) {
@@ -117,6 +127,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             }
             sources = Map.copyOf(uploaded);
             textures = Set.copyOf(registered);
+            geometry = prepared.geometry();
             models = Map.copyOf(loaded);
             liveries = Map.copyOf(variants);
             com.unrealtrainmod.client.texture.TexturePixelCache.trim();
@@ -136,6 +147,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             RenderSystem.recordRenderCall(this::close);
             return;
         }
+        ModelUploads.releaseWorkspace();
         com.unrealtrainmod.client.compat.iris.IrisModelRenderer.clear();
         com.unrealtrainmod.client.compat.iris.IrisMaterials.clear();
         TrainModelRenderer.clearWorld();
@@ -148,6 +160,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
         models = Map.of();
         liveries = Map.of();
         releaseSources(sources);
+        geometry = null;
         sources = Map.of();
         var textureManager = Minecraft.getInstance().getTextureManager();
         textures.forEach(textureManager::release);

@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.train;
 
+import com.unrealtrainmod.network.payload.TrainPassengerStatePayload;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.Map;
@@ -31,56 +32,45 @@ public final class TrainPassengerClientState {
         public double renderX;
         public double renderZ;
         public int idle;
-        public PassengerPose pose = PassengerPose.STANDING;
+        public PassengerPose pose;
         public int heightStep;
+        public boolean lyingReversed;
 
-        private Entry(UUID player, UUID vehicle, UUID session, long sequence, long tick, double x, double floorY, double z,
-                      PassengerPose pose, int heightStep) {
-            this.player = player;
-            this.vehicle = vehicle;
-            this.session = session;
-            this.sequence = sequence;
-            this.tick = tick;
-            this.targetX = x;
-            this.floorY = floorY;
-            this.targetZ = z;
-            this.prevRenderX = this.renderX = x;
-            this.prevRenderZ = this.renderZ = z;
-            this.pose = pose;
-            this.heightStep = heightStep;
+        private Entry(TrainPassengerStatePayload state) {
+            player = state.player();
+            vehicle = state.vehicle();
+            session = state.session();
+            floorY = state.floorY();
+            prevRenderX = renderX = state.localX();
+            prevRenderZ = renderZ = state.localZ();
         }
     }
 
     private TrainPassengerClientState() {}
 
     /** Updates authoritative targets and posture; render history advances only during client ticks. */
-    public static Entry accept(UUID player, UUID vehicle, UUID session, long sequence, long tick,
-                               double x, double floorY, double z, PassengerPose pose, int heightStep, boolean present) {
-        var current = ENTRIES.get(player);
-        if (!present) {
-            if (current != null && current.vehicle.equals(vehicle) && current.session.equals(session)) {
-                ENTRIES.remove(player);
+    public static Entry accept(TrainPassengerStatePayload state) {
+        var current = ENTRIES.get(state.player());
+        if (!state.present()) {
+            if (current != null && current.vehicle.equals(state.vehicle()) && current.session.equals(state.session())) {
+                ENTRIES.remove(state.player());
             }
             return null;
         }
-        if (current != null) {
-            if (current.session.equals(session)) {
-                if (sequence < current.sequence || tick < current.tick) return null;
-            } else if (tick < current.tick) {
-                return null;
-            }
+        if (current != null && state.tick() < current.tick) return null;
+        if (current == null || !current.session.equals(state.session())) {
+            current = new Entry(state);
+            ENTRIES.put(state.player(), current);
+        } else if (state.sequence() < current.sequence) {
+            return null;
         }
-        if (current == null || !current.session.equals(session)) {
-            current = new Entry(player, vehicle, session, sequence, tick, x, floorY, z, pose, heightStep);
-            ENTRIES.put(player, current);
-            return current;
-        }
-        current.sequence = sequence;
-        current.tick = tick;
-        current.targetX = x;
-        current.targetZ = z;
-        current.pose = pose;
-        current.heightStep = heightStep;
+        current.sequence = state.sequence();
+        current.tick = state.tick();
+        current.targetX = state.localX();
+        current.targetZ = state.localZ();
+        current.pose = state.pose();
+        current.heightStep = state.heightStep();
+        current.lyingReversed = state.lyingReversed();
         current.idle = 0;
         return current;
     }

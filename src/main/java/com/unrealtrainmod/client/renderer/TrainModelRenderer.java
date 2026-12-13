@@ -8,6 +8,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.LoadedModel.Detail;
+import com.unrealtrainmod.client.model.TextureLoader;
 import com.unrealtrainmod.client.model.VehicleLod;
 import com.unrealtrainmod.client.model.VehicleScriptLod;
 import java.util.function.Predicate;
@@ -41,7 +42,7 @@ public final class TrainModelRenderer {
     public static void render(LoadedModel model, VehiclePose vehiclePose, TrainEntity entity, float partialTick,
                               PoseStack pose, int light, Detail detail) {
         if (!model.livery().ready()) return;
-        submitWorld(WORLD, model, vehiclePose, entity, partialTick, pose, light, detail,
+        submitWorld(WORLD, model, vehiclePose, entity, partialTick, pose, light, detail, false,
                 TrainModelRenderer::submitNativePart, instance -> !instance.model().resident());
     }
 
@@ -54,19 +55,21 @@ public final class TrainModelRenderer {
 
     /** Reuses the entity's distance band while resolving readiness and fallback for each part. */
     public static Detail submitWorld(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose, TrainEntity entity,
-                                     float partialTick, PoseStack pose, int light, Detail requested,
+                                     float partialTick, PoseStack pose, int light, Detail requested, boolean independentShadow,
                                      PartSubmission submitter, Predicate<LoadedModel.Instance> waitForReduced) {
         var stats = queue.statistics();
         long start = stats == null ? 0L : System.nanoTime();
         int previousLights = queue.lights();
-        queue.lights(entity == null ? 0 : entity.lights());
+        int lights = entity == null ? 0 : entity.lights();
+        queue.lights(lights);
         Detail highest = null;
         boolean forceFull = entity == null || forceFullDetail(entity);
         var definition = entity == null ? null : VehicleCatalog.find(entity.getModelId());
         var controls = definition == null ? null : definition.rtmControls();
         int bodyLight = controls != null && controls.interiorLights() && entity.rtmInteriorLight() != 0
                 ? RTM_INTERIOR_FILL.light(light) : light;
-        boolean customButtons = controls != null && !controls.buttons().isEmpty();
+        boolean customButtons = !independentShadow && controls != null && !controls.buttons().isEmpty();
+        boolean showLamps = !independentShadow && lights != 0 && controls != null && !controls.forwardLights().isEmpty();
         var previousLivery = queue.livery();
         queue.livery(model.livery());
         try {
@@ -76,12 +79,21 @@ public final class TrainModelRenderer {
                 try {
                     transformInstance(instance, vehiclePose, pose);
                     if (stats != null) stats.addPose(System.nanoTime() - poseStart);
-                    int partLight = instance.definition().role() == VehiclePartRole.BODY ? bodyLight : light;
+                    boolean body = instance.definition().role() == VehiclePartRole.BODY;
+                    int partLight = body ? bodyLight : light;
                     boolean liveScript = customButtons && instance.hasRenderScript();
                     boolean full = forceFull || liveScript;
                     var actual = submitWorldPart(queue, model, instance, vehiclePose, entity, partialTick, pose, partLight,
                             full ? Detail.FULL : requested, full, submitter, waitForReduced);
-                    if (actual != null && (highest == null || actual.ordinal() > highest.ordinal())) highest = actual;
+                    if (actual == null) continue;
+                    if (highest == null || actual.ordinal() > highest.ordinal()) highest = actual;
+                    if (body && showLamps) {
+                        var lamps = entity.runtimeState().reverser() < 0 ? controls.reverseLights() : controls.forwardLights();
+                        for (var lamp : lamps) {
+                            if ((lights & lamp.switchBit()) != 0)
+                                queue.submitFlare(lamp.flare(), TextureLoader.RTM_FLARE, pose.last(), lamp.color(), 1);
+                        }
+                    }
                 } finally {
                     pose.popPose();
                 }
@@ -105,6 +117,7 @@ public final class TrainModelRenderer {
         boolean rigid = !instance.hasRenderScript() || script != null && script.captured();
         if (requested != Detail.FULL) {
             if (script != null) rigid = script.request();
+            boolean coldReduction = false;
             if (rigid && requested == Detail.REDUCED) {
                 var lod = instance.lod();
                 lod.requestReduction();
@@ -112,13 +125,17 @@ public final class TrainModelRenderer {
                 var status = reduced == null ? PartStatus.PENDING : submitter.submit(instance, Detail.REDUCED, reduced,
                         () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, reduced));
                 if (status == PartStatus.DRAWN) return Detail.REDUCED;
-                // On a cold cache, compact IR and E353 geometry before requesting their full source buffers.
-                if (status == PartStatus.PENDING && !lod.unavailable() && (script == null || script.usesE353Ranges())
-                        && waitForReduced.test(instance)) return null;
+                coldReduction = status == PartStatus.PENDING && !lod.unavailable()
+                        && (script == null || script.usesE353Ranges()) && waitForReduced.test(instance);
+                if (coldReduction && !lod.reductionDelayed()) return null;
             }
-            if (rigid && submitter.submit(instance, Detail.RIGID, null,
-                    () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, null))
-                    == PartStatus.DRAWN) return Detail.RIGID;
+            if (rigid) {
+                var status = submitter.submit(instance, Detail.RIGID, null,
+                        () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, null));
+                if (status == PartStatus.DRAWN) return Detail.RIGID;
+                // The cold fallback only needs the rigid part, not a third set of full-detail commands.
+                if (coldReduction && status == PartStatus.PENDING) return null;
+            }
         }
         if (VehicleScriptManager.ready(instance) && submitter.submit(instance, Detail.FULL, null,
                 () -> submitFullPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light)) == PartStatus.DRAWN)
@@ -172,7 +189,7 @@ public final class TrainModelRenderer {
 
     public static void submit(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
                                TrainEntity entity, float partialTick, PoseStack pose, int light) {
-        if (queue instanceof ModelRenderQueue && !ready(model)) return;
+        if (queue instanceof ModelRenderQueue && !ready(model, false)) return;
         submitReady(queue, model, vehiclePose, entity, partialTick, pose, light);
     }
 
@@ -258,12 +275,14 @@ public final class TrainModelRenderer {
         queue.submitGeometry(geometry, frame.fullBright(), pose.last(), light, false, ROLLSIGN_FULL_BRIGHT);
     }
 
-    public static boolean ready(LoadedModel model) {
+    public static boolean ready(LoadedModel model) { return ready(model, true); }
+
+    private static boolean ready(LoadedModel model, boolean preview) {
         boolean ready = VehicleScriptManager.ready(model);
-        ready &= model.livery().ready();
+        ready &= model.livery().ready(preview);
         for (var instance : model.instances()) {
-            ready &= instance.model().texturesReady();
-            ready &= instance.model().nativeReady();
+            ready &= instance.model().texturesReady(preview);
+            ready &= preview ? instance.model().previewReady() : instance.model().nativeReady();
         }
         return ready;
     }
@@ -316,17 +335,15 @@ public final class TrainModelRenderer {
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
             // Keep the event's active target, including the fabulous particles target.
             WORLD.drawTranslucent();
-            IrFlareRenderer.draw();
         }
     }
 
-    public static void clearWorld() { WORLD.clear(); IrFlareRenderer.clear(); }
+    public static void clearWorld() { WORLD.clear(); VehicleFlareRenderer.clear(); }
     public static void closeWorld() {
         com.unrealtrainmod.client.ClientModelManager.INSTANCE.releaseGpu();
         com.unrealtrainmod.client.texture.MaterialTexture.cancelPending();
         com.unrealtrainmod.client.compat.iris.IrisMaterials.clear();
         WORLD.close();
-        IrFlareRenderer.release();
         IrModelRenderer.clear();
         com.unrealtrainmod.client.compat.iris.IrisModelRenderer.clear();
         com.unrealtrainmod.client.texture.MaterialTexture.releasePbr();

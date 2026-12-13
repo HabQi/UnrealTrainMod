@@ -15,6 +15,7 @@ import com.mojang.blaze3d.vertex.Tesselator;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.vertex.VertexSorting;
 import com.mojang.math.Axis;
+import com.unrealtrainmod.client.VertexBufferBinding;
 import com.unrealtrainmod.model.ModelBounds;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
@@ -26,7 +27,6 @@ import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
-import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
 
@@ -252,8 +252,7 @@ public final class PreviewRenderer implements AutoCloseable {
         int activeTexture = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE);
         int boundTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D);
         int program = GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM);
-        int vao = GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING);
-        int arrayBuffer = GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING);
+        VertexBufferBinding vertexBinding = new VertexBufferBinding();
         int packAlignment = GL11.glGetInteger(GL11.GL_PACK_ALIGNMENT);
         int unpackAlignment = GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT);
         int[] boundTextures = new int[3];
@@ -325,9 +324,7 @@ public final class PreviewRenderer implements AutoCloseable {
             RenderSystem.clearDepth(clearDepth);
             GlStateManager._pixelStore(GL11.GL_PACK_ALIGNMENT, packAlignment);
             GlStateManager._pixelStore(GL11.GL_UNPACK_ALIGNMENT, unpackAlignment);
-            BufferUploader.invalidate();
-            GlStateManager._glBindVertexArray(vao);
-            GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, arrayBuffer);
+            vertexBinding.close();
             GlStateManager._glUseProgram(program);
             RenderSystem.restoreGlState(state);
         }
