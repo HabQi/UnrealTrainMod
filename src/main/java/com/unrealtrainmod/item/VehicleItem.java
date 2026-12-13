@@ -92,6 +92,7 @@ public final class VehicleItem extends Item {
         var entity = UnrealTrainMod.TRAIN.get().create(level);
         if (entity == null) return InteractionResult.FAIL;
         entity.setModelId(modelId);
+        entity.setLivery(stack.getOrDefault(ModDataComponents.VEHICLE_LIVERY.get(), ""));
         try {
             @SuppressWarnings("null") // The selected pose and segment are assigned together.
             var failure = TrainManager.get(serverLevel).place(entity,
@@ -116,12 +117,7 @@ public final class VehicleItem extends Item {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines, TooltipFlag flags) {
-        var modelId = stack.get(ModDataComponents.SELECTED_MODEL.get());
-        var model = VehicleCatalog.find(modelId);
-        lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.selected",
-                modelId == null ? Component.translatable("item.unrealtrainmod.vehicle_placer.none")
-                        : Component.literal(model == null ? modelId.toString() : model.name())).withStyle(ChatFormatting.AQUA));
-        lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.select").withStyle(ChatFormatting.GRAY));
+        ModelPlacerItem.appendSelection(stack, lines);
         lines.add(Component.translatable("item.unrealtrainmod.vehicle.place").withStyle(ChatFormatting.GRAY));
         lines.add(Component.translatable("item.unrealtrainmod.vehicle.remove").withStyle(ChatFormatting.GRAY));
     }

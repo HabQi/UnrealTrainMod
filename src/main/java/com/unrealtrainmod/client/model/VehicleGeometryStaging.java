@@ -158,7 +158,7 @@ final class VehicleGeometryStaging implements AutoCloseable {
             for (var batch : part.batches()) {
                 batches.add(new RenderBatch(meshes[batch.mesh()], batch.firstIndex(), batch.indexCount(),
                         batch.texture(), batch.category(), batch.mode(), batch.doubleSided(),
-                        (float[])arrays[batch.centers()], batch.lightLayer(), batch.opaqueLightCount(), batch.materialId()));
+                        (float[])arrays[batch.centers()], batch.lightLayer(), batch.opaqueLightCount(), batch.materialId(), false));
             }
             parts.add(new ModelPart(part.index(), part.name(), part.visible(), batches));
         }

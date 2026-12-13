@@ -7,7 +7,8 @@
   "emissive_ambient": false,
   "textures": {
     "texture": "unrealtrainmod:item/crowbar",
-    "particle": "unrealtrainmod:item/crowbar"
+    "particle": "unrealtrainmod:item/crowbar",
+    "gui_icon": "unrealtrainmod:item/crowbar_icon"
   },
   "gui_light": "front",
   "display": {

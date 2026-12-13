@@ -75,9 +75,10 @@ public final class TrainPassengerManager {
                     MAX_PASSENGERS), true);
             return false;
         }
+        var spec = boardingSpec(player, entity);
+        if (spec == null) return false;
         try {
-            var train = manager.info(entity);
-            if (!manager.drivingReady(train)) {
+            if (!manager.preparePassenger(entity)) {
                 player.displayClientMessage(Component.translatable("item.unrealtrainmod.ticket.not_ready"), true);
                 return false;
             }
@@ -86,20 +87,21 @@ public final class TrainPassengerManager {
                     + exception.reason().name().toLowerCase(Locale.ROOT)), true);
             return false;
         }
-        return board(player, entity, boardingPoint(player, entity), TrainWalkRole.PASSENGER);
+        return board(player, entity, spec, boardingPoint(player, entity), TrainWalkRole.PASSENGER);
+    }
+
+    static VehicleInteriorSpec boardingSpec(ServerPlayer player, TrainEntity entity) {
+        var spec = enabledSpec(entity);
+        if (spec == null) player.displayClientMessage(Component.translatable("item.unrealtrainmod.ticket.not_boardable"), true);
+        return spec;
     }
 
     /** Both roles use the ticket boarding sequence; controls and role limits belong to their callers. */
-    boolean board(ServerPlayer player, TrainEntity entity, TrackVector local, TrainWalkRole role) {
+    boolean board(ServerPlayer player, TrainEntity entity, VehicleInteriorSpec spec, TrackVector local, TrainWalkRole role) {
         var existing = sessions.get(player.getUUID());
         if (existing != null) {
             if (!existing.exiting) return false;
             remove(existing);
-        }
-        var spec = enabledSpec(entity);
-        if (spec == null) {
-            player.displayClientMessage(Component.translatable("item.unrealtrainmod.ticket.not_boardable"), true);
-            return false;
         }
         var session = new TrainPassengerSession(player, UUID.randomUUID(), entity.getUUID(),
                 spec.clampX(local.x()), spec.centerY(), spec.clampZ(local.z()), role);

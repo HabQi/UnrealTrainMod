@@ -23,7 +23,7 @@ record VehicleAtlasInputs(List<String> assets, List<VehicleAtlasInputs.Use> uses
     private static final int MISSING = -1;
     record Use(int texture, TextureAtlas.Usage usage) {}
 
-    static String options(ModelSource source, boolean eliminateContacts, int maxTextureSize) {
+    static String options(ModelSource source, boolean eliminateContacts, int maxTextureSize, ModelCache cache) {
         var key = new StringBuilder(RECIPE).append(':').append(maxTextureSize).append(':').append(source.cullFaces());
         append(key, ModelImporter.vehicleGeometryCacheOptions(source, eliminateContacts, maxTextureSize));
         key.append(':').append(source.materialRenderModes().size());
@@ -42,6 +42,13 @@ record VehicleAtlasInputs(List<String> assets, List<VehicleAtlasInputs.Use> uses
                 appendAsset(key, texture.lights().tail());
             }
         });
+        for (var archive : source.textureAssets().map(PackageAsset::archive).distinct().sorted().toList()) {
+            if (archive.equals(source.model().archive())) continue;
+            var digest = cache.digest(archive);
+            if (digest == null) return null;
+            append(key, archive.getFileName().toString());
+            append(key, digest);
+        }
         return key.toString();
     }
 
@@ -51,22 +58,39 @@ record VehicleAtlasInputs(List<String> assets, List<VehicleAtlasInputs.Use> uses
 
     private static void appendAsset(StringBuilder key, PackageAsset asset) {
         if (asset == null) key.append(":-1");
-        else append(key, asset.entry());
+        else append(key, textureKey(asset));
     }
 
-    void apply(PackageAsset model, TexturePool textures, TextureAtlas atlas) throws IOException {
+    private static String textureKey(PackageAsset asset) {
+        return asset.archive().getFileName() + "/" + asset.entry();
+    }
+
+    void apply(ModelSource source, TexturePool textures, TextureAtlas atlas) throws IOException {
+        // Resolve cached RTM references only against this reload's actual bindings. IR uses local MTL paths.
+        var bindings = new HashMap<String, PackageAsset>();
+        source.textureAssets().forEach(asset -> bindings.put(textureKey(asset), asset));
         var entries = new ArrayList<TexturePool.Entry>(assets.size());
-        for (var path : assets) entries.add(textures.load(new PackageAsset(model.archive(), path)));
+        for (var path : assets) {
+            var asset = source.format() == ModelSource.Format.IR_OBJ
+                    ? new PackageAsset(source.model().archive(), path) : bindings.get(path);
+            if (asset == null) throw new IOException("Unknown atlas texture: " + path);
+            entries.add(textures.load(asset));
+        }
         var missing = uses.stream().anyMatch(use -> use.texture == MISSING) ? textures.entry(textures.missingBase()) : null;
         for (var use : uses) atlas.include(use.texture == MISSING ? missing : entries.get(use.texture), use.usage);
     }
 
     static final class Recorder {
+        private final boolean ir;
         private final LinkedHashMap<String, Integer> assets = new LinkedHashMap<>();
         private final HashMap<ResourceLocation, Integer> representatives = new HashMap<>();
 
+        Recorder(ModelSource source) {
+            ir = source.format() == ModelSource.Format.IR_OBJ;
+        }
+
         void loaded(PackageAsset asset, TexturePool.Entry texture) {
-            int index = assets.computeIfAbsent(asset.entry(), ignored -> assets.size());
+            int index = assets.computeIfAbsent(ir ? asset.entry() : textureKey(asset), ignored -> assets.size());
             representatives.putIfAbsent(texture.id(), index);
         }
 

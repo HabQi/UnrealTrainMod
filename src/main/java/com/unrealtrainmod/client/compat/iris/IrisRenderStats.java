@@ -21,13 +21,14 @@ public final class IrisRenderStats {
             POSE_SNAPSHOTS = 27, POSE_VALUES = 28, POSE_RUNS = 29, POSE_GROUPS = 30, LIGHT_GROUPS = 31,
             RANGE_CPU = 32, RANGE_BEFORE = 33, RANGE_AFTER = 34, MERGE_CPU = 35,
             BIND_REQUESTS = 36, COMMAND_GROWTH = 37, PREPARED_GROWTH = 38, VIEW_POSE_GROWTH = 39,
-            OPAQUE_CALLS = 40, MULTI_CALLS = 41, MULTI_RANGES = 42, RIGID_VEHICLES = 43, REDUCED_VEHICLES = 44;
+            OPAQUE_CALLS = 40, MULTI_CALLS = 41, MULTI_RANGES = 42, RIGID_VEHICLES = 43, REDUCED_VEHICLES = 44,
+            DECAL_CALLS = 45, DECAL_TRIS = 46, BASE_PART_PENDING = 47, LIGHT_BATCH_SKIPS = 48;
     private static final Window[] WINDOWS = {new Window("Vehicle"), new Window("Track")};
     private static Sample current;
 
     private static final class Window {
         final String name;
-        final long[][] values = new long[2][REDUCED_VEHICLES + 1];
+        final long[][] values = new long[2][LIGHT_BATCH_SKIPS + 1];
         final long[] viewFrame = {-1, -1};
         final RangeSample[] ranges = new RangeSample[2];
         final IrisGpuTimer[] timers = new IrisGpuTimer[3];
@@ -60,9 +61,9 @@ public final class IrisRenderStats {
             LOGGER.info("Vehicle Iris state [{}] | perView rigidVehicles={} reducedVehicles={} scopes={} opaqueGroups={} stateSetups={} shaderApplies={} matrixChanges={} bufferBinds={} bufferBindRequests={} bufferBindsSaved={} "
                             + "| opaque poseSnapshots={} poseValues={} poseRunsBefore={} poseGroups={} lightGroups={} poseRunsSaved={} "
                             + "rangeCallsBefore={} rangeCallsAfter={} rangeCallsSaved={} "
-                            + "opaqueDrawCalls={} multiDrawCalls={} multiDrawRanges={} multiDrawSaved={} "
+                            + "opaqueDrawCalls={} decalCalls={} decalTris={} multiDrawCalls={} multiDrawRanges={} multiDrawSaved={} "
                             + "| cpu group={} merge={} ranges={} capture={} direct={} restore={} ms/view | gpuOpaqueRange={} gpuTranslucentRange={} "
-                            + "| window preparePoolGrowth commands={} prepared={} viewPoses={}",
+                            + "| window basePartPending={} lightBatchSkips={} preparePoolGrowth commands={} prepared={} viewPoses={}",
                     slot == 0 ? "main" : "shadow", average(v[RIGID_VEHICLES], v[0]), average(v[REDUCED_VEHICLES], v[0]),
                     average(v[SCOPES], v[0]), average(v[GROUPS], v[0]),
                     average(v[SETUPS], v[0]), average(v[APPLIES], v[0]), average(v[MATRICES], v[0]), average(v[BINDS], v[0]),
@@ -70,11 +71,13 @@ public final class IrisRenderStats {
                     average(v[POSE_SNAPSHOTS], v[0]), average(v[POSE_VALUES], v[0]), average(v[POSE_RUNS], v[0]),
                     average(v[POSE_GROUPS], v[0]), average(v[LIGHT_GROUPS], v[0]), average(v[POSE_RUNS] - v[POSE_GROUPS], v[0]),
                     average(v[RANGE_BEFORE], v[0]), average(v[RANGE_AFTER], v[0]), average(v[RANGE_BEFORE] - v[RANGE_AFTER], v[0]),
-                    average(v[OPAQUE_CALLS], v[0]), average(v[MULTI_CALLS], v[0]), average(v[MULTI_RANGES], v[0]),
+                    average(v[OPAQUE_CALLS], v[0]), average(v[DECAL_CALLS], v[0]), average(v[DECAL_TRIS], v[0]),
+                    average(v[MULTI_CALLS], v[0]), average(v[MULTI_RANGES], v[0]),
                     average(v[RANGE_AFTER] - v[OPAQUE_CALLS], v[0]),
                     milliseconds(v[GROUP_CPU], v[0]), milliseconds(v[MERGE_CPU], v[0]), milliseconds(v[RANGE_CPU], v[0]), milliseconds(v[CAPTURE_CPU], v[0]),
                     milliseconds(v[DIRECT_CPU], v[0]), milliseconds(v[RESTORE_CPU], v[0]),
                     gpu(slot), slot == 0 ? gpu(2) : "notApplicable",
+                    v[BASE_PART_PENDING], v[LIGHT_BATCH_SKIPS],
                     v[COMMAND_GROWTH], v[PREPARED_GROWTH], v[VIEW_POSE_GROWTH]);
             if (ranges[slot] != null) ranges[slot].log(slot);
         }
@@ -113,8 +116,8 @@ public final class IrisRenderStats {
         private long rangeNanos;
         private long rangeBefore, rangeAfter, mergeNanos;
         private long commandGrowth, preparedGrowth, viewPoseGrowth;
-        private long opaqueCalls, multiCalls, multiRanges;
-        private long rigidVehicles, reducedVehicles;
+        private long opaqueCalls, multiCalls, multiRanges, decalCalls, decalTris;
+        private long rigidVehicles, reducedVehicles, basePartPending, lightBatchSkips;
         private Sample(Window window, boolean shadow, boolean submission) {
             this.window = window;
             slot = shadow ? 1 : 0;
@@ -144,9 +147,12 @@ public final class IrisRenderStats {
             v[RANGE_CPU] += rangeNanos;
             v[RANGE_BEFORE] += rangeBefore; v[RANGE_AFTER] += rangeAfter; v[MERGE_CPU] += mergeNanos;
             v[COMMAND_GROWTH] += commandGrowth; v[PREPARED_GROWTH] += preparedGrowth; v[VIEW_POSE_GROWTH] += viewPoseGrowth;
+            v[DECAL_CALLS] += decalCalls; v[DECAL_TRIS] += decalTris;
             v[OPAQUE_CALLS] += opaqueCalls; v[MULTI_CALLS] += multiCalls; v[MULTI_RANGES] += multiRanges;
             v[RIGID_VEHICLES] += rigidVehicles;
             v[REDUCED_VEHICLES] += reducedVehicles;
+            v[BASE_PART_PENDING] += basePartPending;
+            v[LIGHT_BATCH_SKIPS] += lightBatchSkips;
             if (System.nanoTime() - window.start < 5_000_000_000L) return;
             var main = window.values[0]; var shadow = window.values[1];
             LOGGER.info(
@@ -250,6 +256,8 @@ public final class IrisRenderStats {
     private static String average(long count, long views) { return String.format(Locale.ROOT, "%.1f", (double) count / views); }
     private static String milliseconds(long nanos, long views) { return String.format(Locale.ROOT, "%.3f", nanos / (views * 1e6)); }
     static boolean collecting() { return current != null; }
+    static void basePartPending() { if (current != null) current.basePartPending++; }
+    static void lightBatchSkipped() { if (current != null) current.lightBatchSkips++; }
     static void commandPoolGrew() { if (current != null) current.commandGrowth++; }
     static void preparedPoolGrew() { if (current != null) current.preparedGrowth++; }
     static void viewPosePoolGrew() { if (current != null) current.viewPoseGrowth++; }
@@ -272,11 +280,12 @@ public final class IrisRenderStats {
     }
     public static void gpu(int triangles) { gpu(1, triangles); }
     public static void gpu(int calls, int triangles) { if (current != null) { current.gpuDraws += calls; current.triangles += triangles; } }
-    static void opaqueDraw(int ranges, long triangles) {
+    static void opaqueDraw(int ranges, long triangles, boolean decal) {
         if (current == null) return;
         current.gpuDraws++;
         current.triangles += triangles;
         current.opaqueCalls++;
+        if (decal) { current.decalCalls++; current.decalTris += triangles; }
         if (ranges > 1) { current.multiCalls++; current.multiRanges += ranges; }
     }
     public static void lightGpu(int triangles) {

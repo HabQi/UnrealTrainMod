@@ -113,14 +113,21 @@ final class IrisBatch {
         }
     }
 
-    RenderType solidType() { return solidType(0); }
+    private RenderType shadowType;
 
-    RenderType solidType(int temporal) {
+    RenderType solidType(int temporal, boolean shadow) {
+        if (shadow && batch.decal()) {
+            if (shadowType == null) {
+                var texture = forceOpaque ? IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.OPAQUE) : batch.texture();
+                shadowType = IrisRenderTypes.get(texture, batch.doubleSided(), false, forceOpaque, 0, emissive);
+            }
+            return shadowType;
+        }
         if (solidTypes[temporal] == null) {
             var texture = forceOpaque ? IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.OPAQUE)
                     : batch.category() == RenderCategory.MIXED
                     ? IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.SOLID) : batch.texture();
-            solidTypes[temporal] = IrisRenderTypes.get(texture, batch.doubleSided(), false, forceOpaque, temporal, emissive);
+            solidTypes[temporal] = IrisRenderTypes.get(texture, batch.doubleSided(), false, forceOpaque, temporal, emissive, batch.decal());
         }
         return solidTypes[temporal];
     }

@@ -46,7 +46,8 @@ public final class ModelPlacerItem extends Item {
             return InteractionResult.FAIL;
         }
         var level = context.getLevel();
-        var modelId = selectedModel(context.getItemInHand());
+        var stack = context.getItemInHand();
+        var modelId = selectedModel(stack);
         var model = VehicleCatalog.find(modelId);
         if (model == null) {
             if (!level.isClientSide) player.displayClientMessage(Component.translatable(
@@ -57,13 +58,14 @@ public final class ModelPlacerItem extends Item {
         double placementY = hit.y + model.motionSpec().trackDatum();
         var target = BlockPos.containing(context.getClickedPos().getX() + 0.5, placementY,
                 context.getClickedPos().getZ() + 0.5);
-        if (!player.mayUseItemAt(target, context.getClickedFace(), context.getItemInHand())
+        if (!player.mayUseItemAt(target, context.getClickedFace(), stack)
                 || level.isOutsideBuildHeight(target)
                 || !level.getWorldBorder().isWithinBounds(target)) return InteractionResult.FAIL;
         if (!level.isClientSide) {
             var entity = UnrealTrainMod.PLACED_MODEL.get().create(level);
             if (entity == null) return InteractionResult.FAIL;
             entity.setModelId(modelId);
+            entity.setLivery(stack.getOrDefault(ModDataComponents.VEHICLE_LIVERY.get(), ""));
             float yaw = Math.round(player.getYRot() / 90f) * 90f;
             entity.moveTo(context.getClickedPos().getX() + 0.5, placementY,
                     context.getClickedPos().getZ() + 0.5, yaw, 0);
@@ -77,13 +79,22 @@ public final class ModelPlacerItem extends Item {
 
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, List<Component> lines, TooltipFlag flags) {
+        appendSelection(stack, lines);
+        lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.place").withStyle(ChatFormatting.GRAY));
+        lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.remove").withStyle(ChatFormatting.GRAY));
+    }
+
+    static void appendSelection(ItemStack stack, List<Component> lines) {
         var modelId = selectedModel(stack);
         var model = VehicleCatalog.find(modelId);
         lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.selected",
                 modelId == null ? Component.translatable("item.unrealtrainmod.vehicle_placer.none")
                         : Component.literal(model == null ? modelId.toString() : model.name())).withStyle(ChatFormatting.AQUA));
+        String livery = stack.getOrDefault(ModDataComponents.VEHICLE_LIVERY.get(), "");
+        if (model != null && !livery.isEmpty()) {
+            model.variants().stream().filter(variant -> variant.key().equals(livery)).findFirst().ifPresent(variant ->
+                    lines.add(Component.translatable("gui.unrealtrainmod.models.livery", variant.name()).withStyle(ChatFormatting.GRAY)));
+        }
         lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.select").withStyle(ChatFormatting.GRAY));
-        lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.place").withStyle(ChatFormatting.GRAY));
-        lines.add(Component.translatable("item.unrealtrainmod.vehicle_placer.remove").withStyle(ChatFormatting.GRAY));
     }
 }

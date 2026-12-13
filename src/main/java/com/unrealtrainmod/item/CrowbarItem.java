@@ -5,8 +5,12 @@
 package com.unrealtrainmod.item;
 
 import com.unrealtrainmod.entity.TrainEntity;
+import com.unrealtrainmod.train.TrainCarEnd;
 import com.unrealtrainmod.train.TrainManager;
 import com.unrealtrainmod.train.TrainConsist.StopReason;
+import com.unrealtrainmod.vehicle.VehicleCatalog;
+import com.unrealtrainmod.vehicle.VehiclePicking;
+import com.unrealtrainmod.vehicle.VehiclePose;
 import java.util.List;
 import java.util.Locale;
 import net.minecraft.network.chat.Component;
@@ -16,16 +20,30 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.phys.Vec3;
 
 public final class CrowbarItem extends Item {
     public CrowbarItem(Properties properties) { super(properties); }
 
-    public InteractionResult useOnTrain(Player player, TrainEntity entity) {
+    public InteractionResult useOnTrain(Player player, TrainEntity entity, Vec3 relativeHit) {
         if (player.isSpectator() || !player.mayBuild()) return InteractionResult.FAIL;
-        if (player.isShiftKeyDown()) return InteractionResult.sidedSuccess(entity.level().isClientSide);
         if (entity.level() instanceof ServerLevel server) {
+            // The vanilla packet carries a world-axis displacement from the entity origin.
+            if (!Double.isFinite(relativeHit.lengthSqr()) || !entity.position().add(relativeHit)
+                    .closerThan(player.getEyePosition(), player.entityInteractionRange() + 1)) return InteractionResult.FAIL;
+            var id = entity.getModelId();
+            var model = VehicleCatalog.find(id);
+            if (model == null) {
+                player.displayClientMessage(Component.translatable("commands.unrealtrainmod.train.state.missing_model"), true);
+                return InteractionResult.FAIL;
+            }
+            var local = VehiclePicking.local(relativeHit, VehiclePose.Body.rotation(entity.getYRot(), entity.getXRot()));
+            if (!VehicleCatalog.picking(id).containsCrowbarHit(entity.getRailPose(), local)) return InteractionResult.FAIL;
+            // Both couplers share X and Y. The longitudinal midpoint separates their nearest halves.
+            var spec = model.motionSpec();
+            var end = local.z >= (spec.frontCouplerOffset() + spec.rearCouplerOffset()) * 0.5
+                    ? TrainCarEnd.FRONT : TrainCarEnd.REAR;
             try {
-                var end = TrainManager.nearestCoupler(entity, player.position());
                 var manager = TrainManager.get(server);
                 StopReason failure = null;
                 String action;

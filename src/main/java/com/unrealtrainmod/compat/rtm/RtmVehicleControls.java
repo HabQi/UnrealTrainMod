@@ -11,8 +11,6 @@ import java.util.List;
 
 /** Optional RTM equipment and indexed model-pack selector buttons. */
 public record RtmVehicleControls(boolean interiorLights, List<CustomButton> buttons) {
-    public static final int MAX_CHUNK_RADIUS = 8;
-
     public record CustomButton(int index, String tip, List<String> options) {}
 
     static RtmVehicleControls read(JsonObject json) {

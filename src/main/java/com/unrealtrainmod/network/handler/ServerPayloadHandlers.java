@@ -81,6 +81,7 @@ public final class ServerPayloadHandlers {
 
     public static void selectTrainModel(SelectTrainModelPayload payload, IPayloadContext context) {
         var player = context.player();
+        var model = VehicleCatalog.find(payload.modelId());
         var stack = player.getItemInHand(payload.hand());
         var result = ModelSelectionResultPayload.Result.SUCCESS;
         if (!player.isAlive() || !player.mayBuild()) {
@@ -90,10 +91,12 @@ public final class ServerPayloadHandlers {
                 || (!stack.is(UnrealTrainMod.VEHICLE_PLACER.get()) && !stack.is(UnrealTrainMod.VEHICLE.get()))
                 || !BuiltInRegistries.ITEM.getKey(stack.getItem()).equals(payload.itemId())) {
             result = ModelSelectionResultPayload.Result.INVALID_ITEM;
-        } else if (VehicleCatalog.find(payload.modelId()) == null) {
+        } else if (model == null || !model.supportsVariant(payload.livery())) {
             result = ModelSelectionResultPayload.Result.UNKNOWN_MODEL;
         } else {
             stack.set(ModDataComponents.SELECTED_MODEL.get(), payload.modelId());
+            if (payload.livery().isEmpty()) stack.remove(ModDataComponents.VEHICLE_LIVERY.get());
+            else stack.set(ModDataComponents.VEHICLE_LIVERY.get(), payload.livery());
             player.inventoryMenu.broadcastChanges();
         }
         context.reply(new ModelSelectionResultPayload(payload.requestId(), result));
@@ -101,6 +104,7 @@ public final class ServerPayloadHandlers {
 
     public static void changeTrainModel(ChangeTrainModelPayload payload, IPayloadContext context) {
         if (!(context.player() instanceof ServerPlayer player)) return;
+        var model = VehicleCatalog.find(payload.modelId());
         var level = player.serverLevel();
         var result = ModelSelectionResultPayload.Result.SUCCESS;
         StopReason failure = null;
@@ -112,11 +116,12 @@ public final class ServerPayloadHandlers {
                 || !payload.originalModel().equals(vehicle.getModelId()) || !player.canInteractWithEntity(vehicle, 1)
                 || !level.mayInteract(player, vehicle.blockPosition())) {
             result = ModelSelectionResultPayload.Result.INVALID_TARGET;
-        } else if (VehicleCatalog.find(payload.modelId()) == null) {
+        } else if (model == null || !model.supportsVariant(payload.livery())) {
             result = ModelSelectionResultPayload.Result.UNKNOWN_MODEL;
         } else {
             failure = TrainManager.get(level).changeModel(vehicle, payload.modelId());
             if (failure != null) result = ModelSelectionResultPayload.Result.TRAIN_STATE;
+            else vehicle.setLivery(payload.livery());
         }
         context.reply(new ModelSelectionResultPayload(payload.requestId(), result, failure));
     }

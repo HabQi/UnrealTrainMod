@@ -8,6 +8,7 @@ import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelData;
 import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.compat.ir.IrVehicleDefinition;
+import com.unrealtrainmod.compat.ir.IrTextureVariant;
 import com.unrealtrainmod.compat.rtm.RtmRollsign;
 import com.unrealtrainmod.compat.rtm.RtmVehicleControls;
 import com.unrealtrainmod.compat.rtm.RtmVehicleSounds;
@@ -39,6 +40,11 @@ public record VehicleDefinition(ResourceLocation id, String name, PackageAsset c
         public boolean reversedBogie() {
             return source.format() == ModelSource.Format.MQO && role == VehiclePartRole.REAR_BOGIE;
         }
+
+        /** Rail sampling supplies longitudinal placement instead of the static assembly's Z offset. */
+        TrackVector bogieOffset() {
+            return new TrackVector(offset.x() - pivot.x(), offset.y() - pivot.y(), -pivot.z());
+        }
     }
 
     public VehicleDefinition withMotionSpec(VehicleMotionSpec spec) {
@@ -61,6 +67,11 @@ public record VehicleDefinition(ResourceLocation id, String name, PackageAsset c
     public VehicleDefinition withInteriorSpec(VehicleInteriorSpec spec) {
         return new VehicleDefinition(id, name, config, buttonTexture, trainType, parts, bounds, motionSpec,
                 performanceSpec, spec, ir, rollsign, rtmSounds, rtmControls);
+    }
+
+    public List<IrTextureVariant> variants() { return parts.getFirst().source().variants(); }
+    public boolean supportsVariant(String key) {
+        return key.isEmpty() || variants().stream().anyMatch(variant -> variant.key().equals(key));
     }
 
     public String packName() { return config.archive().getFileName().toString(); }

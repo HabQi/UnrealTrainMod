@@ -7,6 +7,7 @@ package com.unrealtrainmod.client.renderer;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.VehicleLivery;
 import com.unrealtrainmod.client.model.PartSelection;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
 import com.unrealtrainmod.compat.ir.IrLightingDefinition;
@@ -17,6 +18,8 @@ public interface ModelDrawSink {
     boolean worldView();
     int lights();
     void lights(int value);
+    VehicleLivery livery();
+    void livery(VehicleLivery value);
 
     void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                         int light, boolean directionalLighting);

@@ -12,6 +12,8 @@ import com.unrealtrainmod.client.ClientThumbnailManager;
 import com.unrealtrainmod.client.gui.base.BaseTrainScreen;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.client.gui.widget.TrainIconButton;
+import com.unrealtrainmod.client.gui.widget.TrainButton;
+import com.unrealtrainmod.compat.ir.IrTextureVariant;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.client.gui.widget.TrainPreviewWidget;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
@@ -20,11 +22,14 @@ import com.unrealtrainmod.registry.ModDataComponents;
 import com.unrealtrainmod.network.payload.ChangeTrainModelPayload;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.SelectTrainModelPayload;
+import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.EditBox;
+import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.InteractionHand;
@@ -43,11 +48,15 @@ public final class TrainModelScreen extends BaseTrainScreen {
     private final boolean trackPlacement;
     private final TrainEntity target;
     private final ResourceLocation originalModel;
+    private final String originalLivery;
     private final PreviewCamera camera = new PreviewCamera();
     private VehicleDefinition selected;
     private EditBox search;
     private TrainListWidget<VehicleDefinition> list;
     private TrainPreviewWidget preview;
+    private Button previousLivery, liveryButton, nextLivery;
+    private List<IrTextureVariant> variants = List.of();
+    private int liveryIndex;
     private TrainIconButton apply;
     private TrainIconButton reset;
     private TrainIconButton close;
@@ -77,6 +86,7 @@ public final class TrainModelScreen extends BaseTrainScreen {
         this.target = target;
         trackPlacement = stack.is(UnrealTrainMod.VEHICLE.get());
         originalModel = target == null ? stack.get(ModDataComponents.SELECTED_MODEL.get()) : target.getModelId();
+        originalLivery = target == null ? stack.getOrDefault(ModDataComponents.VEHICLE_LIVERY.get(), "") : target.getLivery();
         selected = VehicleCatalog.find(originalModel);
         if (selected == null && !VehicleCatalog.all().isEmpty()) selected = VehicleCatalog.all().getFirst();
     }
@@ -93,14 +103,25 @@ public final class TrainModelScreen extends BaseTrainScreen {
         list.setRectangle(listWidth, Math.max(35, panelHeight - 112), left + gap, top + 56);
         preview.setRectangle(rightWidth, Math.max(30, panelHeight - (expanded ? 144 : 112)), rightX, top + 32);
         reset.setRectangle(24, 20, preview.getRight() - 28, preview.getY() + 4);
+        int barWidth = Math.min(230, rightWidth - 8);
+        int barX = rightX + (rightWidth - barWidth) / 2, barY = preview.getBottom() - 24;
+        previousLivery.setRectangle(24, 20, barX, barY);
+        liveryButton.setRectangle(barWidth - 54, 20, barX + 27, barY);
+        nextLivery.setRectangle(24, 20, barX + barWidth - 24, barY);
         apply.setRectangle(120, 20, left + panelWidth - gap - 120, top + panelHeight - 30);
         close.setRectangle(24, 20, left + panelWidth - gap - 24, top + 5);
         addRenderableWidget(search);
         addRenderableWidget(list);
         // Handle the overlay button before the preview, but draw it above the preview.
         addWidget(reset);
+        addWidget(previousLivery);
+        addWidget(liveryButton);
+        addWidget(nextLivery);
         addRenderableWidget(preview);
         addRenderableOnly(reset);
+        addRenderableOnly(previousLivery);
+        addRenderableOnly(liveryButton);
+        addRenderableOnly(nextLivery);
         addRenderableWidget(apply);
         addRenderableWidget(close);
         updateApplyButton();
@@ -117,7 +138,13 @@ public final class TrainModelScreen extends BaseTrainScreen {
         search.setMaxLength(256);
         search.setHint(Component.translatable("gui.unrealtrainmod.models.search"));
         search.setResponder(query -> { list.filter(query); updateApplyButton(); });
-        preview = new TrainPreviewWidget(camera, selected == null ? null : selected.id());
+        preview = new TrainPreviewWidget(camera);
+        previousLivery = Button.builder(Component.literal("<"), button -> cycleLivery(-1))
+                .tooltip(Tooltip.create(Component.translatable("gui.unrealtrainmod.models.livery_previous"))).build(TrainButton::new);
+        nextLivery = Button.builder(Component.literal(">"), button -> cycleLivery(1))
+                .tooltip(Tooltip.create(Component.translatable("gui.unrealtrainmod.models.livery_next"))).build(TrainButton::new);
+        liveryButton = Button.builder(Component.empty(), button -> cycleLivery(hasShiftDown() ? -1 : 1)).build(TrainButton::new);
+        selectLivery(originalLivery);
         reset = new TrainIconButton(0, 0, 24, Component.translatable("gui.unrealtrainmod.preview.reset"),
                 TrainIconButton.Icon.RESET, camera::reset);
         apply = new TrainIconButton(0, 0, 120, Component.translatable("gui.unrealtrainmod.models.apply"),
@@ -129,15 +156,48 @@ public final class TrainModelScreen extends BaseTrainScreen {
     public boolean previewPreparing() { return preview != null && preview.preparing(); }
 
     private void selectModel(VehicleDefinition model) {
+        if (model == selected) return;
         selected = model;
-        preview.setModel(model.id());
+        selectLivery(model.id().equals(originalModel) ? originalLivery : "");
         camera.reset();
         status = null;
         statusError = false;
         updateApplyButton();
     }
 
+    private void selectLivery(String key) {
+        var available = selected == null ? java.util.Set.<String>of() : ClientModelManager.INSTANCE.liveries(selected.id());
+        variants = selected == null ? List.of() : selected.variants().stream().filter(v -> available.contains(v.key())).toList();
+        liveryIndex = 0;
+        for (int i = 0; i < variants.size(); i++) {
+            if (variants.get(i).key().equals(key)) liveryIndex = i + 1;
+        }
+        previousLivery.visible = liveryButton.visible = nextLivery.visible = !variants.isEmpty();
+        refreshLivery();
+    }
+
+    private String liveryKey() {
+        return liveryIndex == 0 ? "" : variants.get(liveryIndex - 1).key();
+    }
+
+    private void cycleLivery(int step) {
+        liveryIndex = Math.floorMod(liveryIndex + step, variants.size() + 1);
+        status = null;
+        refreshLivery();
+    }
+
+    private void refreshLivery() {
+        var name = liveryIndex == 0 ? Component.translatable("gui.unrealtrainmod.models.livery_default")
+                : Component.literal(variants.get(liveryIndex - 1).name());
+        var label = Component.translatable("gui.unrealtrainmod.models.livery", name)
+                .append("   " + (liveryIndex + 1) + " / " + (variants.size() + 1));
+        liveryButton.setMessage(label);
+        liveryButton.setTooltip(Tooltip.create(label));
+        preview.setModel(selected == null ? null : selected.id(), liveryKey(), !variants.isEmpty());
+    }
+
     private void updateApplyButton() {
+        previousLivery.active = liveryButton.active = nextLivery.active = pendingRequest == null;
         apply.active = pendingRequest == null && selected != null && list.getSelected() != null
                 && ClientModelManager.INSTANCE.model(selected.id()) != null;
         preview.active = selected != null;
@@ -150,12 +210,13 @@ public final class TrainModelScreen extends BaseTrainScreen {
         statusError = false;
         search.setEditable(false);
         list.active = false;
-        apply.active = false;
+        updateApplyButton();
         if (target == null) {
             PacketDistributor.sendToServer(new SelectTrainModelPayload(pendingRequest, hand, hotbarSlot,
-                    BuiltInRegistries.ITEM.getKey(item), selected.id()));
+                    BuiltInRegistries.ITEM.getKey(item), selected.id(), liveryKey()));
         } else {
-            PacketDistributor.sendToServer(new ChangeTrainModelPayload(pendingRequest, target.getUUID(), originalModel, selected.id()));
+            PacketDistributor.sendToServer(new ChangeTrainModelPayload(pendingRequest, target.getUUID(), originalModel,
+                    selected.id(), liveryKey()));
         }
     }
 

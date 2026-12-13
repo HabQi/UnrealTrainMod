@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.TreeMap;
 
 import static com.unrealtrainmod.resource.cache.ModelCache.Reader.require;
@@ -49,7 +50,12 @@ public final class ModelCacheCodecs {
         }
     }
 
-    public static final Codec<ModelBounds> BOUNDS = codec((input, asset) -> bounds(input), ModelCacheCodecs::bounds);
+    public static final Codec<Optional<ModelBounds>> VEHICLE_BOUNDS = codec(
+            (input, asset) -> input.readBoolean() ? Optional.of(bounds(input)) : Optional.empty(),
+            (output, value) -> {
+                output.writeBoolean(value.isPresent());
+                if (value.isPresent()) bounds(output, value.get());
+            });
     public static final Codec<Map<String, ModelBounds>> PART_BOUNDS = codec((input, asset) -> {
         int count = input.count(28);
         var result = new HashMap<String, ModelBounds>();

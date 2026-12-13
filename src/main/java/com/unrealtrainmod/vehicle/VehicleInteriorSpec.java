@@ -29,10 +29,7 @@ public record VehicleInteriorSpec(boolean enabled, double centerX, double center
         }
     }
 
-    /**
-     * Provisional calibration: take the vehicle bounds and move each side inward by
-     * {@link #BOUNDS_INSET}. RTM model origins sit on the floor, so the floor defaults to local Y 0.
-     */
+    /** Inset the horizontal bounds by {@link #BOUNDS_INSET} at the supplied local floor height. */
     public static VehicleInteriorSpec fromBounds(ModelBounds bounds, double floorY) {
         double length = bounds.length() - 2 * BOUNDS_INSET;
         double width = bounds.width() - 2 * BOUNDS_INSET;

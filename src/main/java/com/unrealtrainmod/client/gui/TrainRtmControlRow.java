@@ -59,9 +59,6 @@ record TrainRtmControlRow(Component title, Function<TrainEntity, Component> valu
                 rows.add(new TrainRtmControlRow(text("horn"), entity -> text("play"), Action.HORN, 0, null));
             }
         }
-        rows.add(new TrainRtmControlRow(text("chunk_radius"),
-                entity -> entity.rtmChunkRadius() == 0 ? text("off") : Component.literal(Integer.toString(entity.rtmChunkRadius())),
-                null, 0, Action.RTM_CHUNK_RADIUS_STEP));
         for (var custom : controls.buttons()) {
             int index = custom.index();
             var title = custom.tip().isBlank() ? text("custom_button", index) : Component.literal(custom.tip());

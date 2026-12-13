@@ -6,7 +6,6 @@ package com.unrealtrainmod.compat.ir;
 
 import com.google.gson.JsonObject;
 import com.unrealtrainmod.UnrealTrainMod;
-import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelData;
 import com.unrealtrainmod.model.ModelSource;
@@ -106,8 +105,8 @@ final class IrVehicleAdapter {
         var bounds = combined.build();
         double floorY = readFloorY(rawParts, scale, bounds, name);
         var spec = readMotionSpec(json, bounds, scale);
-        var source = new ModelSource(model, Map.of(), Map.of("default", MaterialRenderMode.AUTO),
-                false, GsonHelper.getAsBoolean(json, "doCulling", true), ModelSource.Format.IR_OBJ, scale);
+        var source = ModelSource.ir(model, GsonHelper.getAsBoolean(json, "doCulling", true), scale,
+                IrTextureVariant.read(json, archive, model));
         var parts = new ArrayList<VehicleDefinition.Instance>();
         groups.forEach((role, builder) -> {
             double z = switch (role) {

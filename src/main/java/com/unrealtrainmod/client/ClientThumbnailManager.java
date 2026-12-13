@@ -17,6 +17,7 @@ import com.unrealtrainmod.client.renderer.preview.TrainPreviewRenderer;
 import com.unrealtrainmod.client.track.ClientRailModelManager;
 import com.unrealtrainmod.client.track.RailPreviewRenderer;
 import com.unrealtrainmod.model.ModelSource;
+import com.unrealtrainmod.model.ModelMesh;
 import com.unrealtrainmod.model.ContactFaceEliminator;
 import com.unrealtrainmod.model.MqoParser;
 import com.unrealtrainmod.resource.PackageAsset;
@@ -38,6 +39,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.zip.ZipEntry;
@@ -175,12 +177,16 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
         }
         var configs = new LinkedHashMap<Key, PackageAsset>();
         var irVehicles = new HashSet<Key>();
+        var decalVehicles = new HashSet<Key>();
+        boolean decalOffset = ClientConfig.VEHICLE_DECAL_OFFSET.get();
         var rollsignVehicles = new HashSet<Key>();
         boolean eliminateContactFaces = ClientConfig.ELIMINATE_CONTACT_FACES.get();
         for (var definition : VehicleCatalog.all()) {
             var key = new Key(Kind.VEHICLE, definition.id());
             configs.put(key, definition.config());
-            if (definition.parts().getFirst().source().format() == ModelSource.Format.IR_OBJ) irVehicles.add(key);
+            var body = definition.parts().getFirst().source();
+            if (body.format() == ModelSource.Format.IR_OBJ) irVehicles.add(key);
+            else if (decalOffset && body.rendererPath() == null) decalVehicles.add(key);
             if (definition.rollsign() != null) rollsignVehicles.add(key);
         }
         for (var definition : RailCatalog.all()) {
@@ -213,9 +219,7 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
                 LOGGER.warn("Cannot prepare native turnout thumbnail: {}", exception.getMessage());
             }
             for (var config : configs.entrySet()) {
-                var archive = config.getValue().archive();
-                if (!fingerprints.containsKey(archive)) fingerprints.put(archive, fingerprint(archive));
-                String fingerprint = fingerprints.get(archive);
+                String fingerprint = fingerprint(config.getKey(), config.getValue().archive(), fingerprints);
                 if (fingerprint == null) continue;
                 int sampleScale = sampleScale(config.getKey().kind());
                 String recipe = config.getKey().kind() == Kind.RAIL ? RECIPE + RAIL_CAPTURE_RECIPE : RECIPE;
@@ -224,7 +228,9 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
                     if (eliminateContactFaces) recipe += ":" + ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
                 } else if (config.getKey().kind() == Kind.VEHICLE) {
                     recipe += ":mqo-v" + MqoParser.VEHICLE_IMPORT_VERSION;
+                    if (decalVehicles.contains(config.getKey())) recipe += ":decals-1:" + ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get();
                 }
+                if (config.getKey().kind() == Kind.VEHICLE) recipe += ModelMesh.VEHICLE_SLICE_RECIPE;
                 if (rollsignVehicles.contains(config.getKey())) recipe += ":rollsign-v1";
                 String digest = ResourceIds.hash(recipe + ":sample-scale=" + sampleScale + "\n"
                         + config.getKey().kind() + "\n" + config.getKey().id() + "\n"
@@ -240,6 +246,27 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
             images.values().forEach(NativeImage::close);
             throw exception;
         }
+    }
+
+    private static String fingerprint(Key key, Path archive, Map<Path, String> fingerprints) {
+        var dependencies = new TreeSet<Path>();
+        dependencies.add(archive);
+        if (key.kind() == Kind.VEHICLE) {
+            for (var part : VehicleCatalog.find(key.id()).parts()) {
+                var source = part.source();
+                dependencies.add(source.model().archive());
+                source.textureAssets().map(PackageAsset::archive).forEach(dependencies::add);
+            }
+        }
+        var result = new StringBuilder();
+        for (var path : dependencies) {
+            if (!fingerprints.containsKey(path)) fingerprints.put(path, fingerprint(path));
+            String dependency = fingerprints.get(path);
+            if (dependency == null) return null;
+            if (dependencies.size() > 1) result.append('\n').append(path.getFileName()).append(':');
+            result.append(dependency);
+        }
+        return result.toString();
     }
 
     private static String fingerprint(Path archive) {

@@ -26,7 +26,7 @@ public final class PlacedModelRenderer extends EntityRenderer<PlacedModelEntity>
     @Override
     public void render(PlacedModelEntity entity, float yaw, float partialTick, PoseStack pose,
                        MultiBufferSource buffers, int light) {
-        var model = ClientModelManager.INSTANCE.model(entity.getModelId());
+        var model = ClientModelManager.INSTANCE.model(entity.getModelId(), entity.getLivery());
         pose.pushPose();
         try {
             pose.mulPose(Axis.YP.rotationDegrees(-yaw));

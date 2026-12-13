@@ -26,7 +26,6 @@ import org.joml.Matrix4f;
 
 /** Local geometry only. Light, identity, view matrices and shaders never belong to this cache. */
 public final class IrisGeometryCache {
-    private static final long LIGHT_SOFT_LIMIT = 64L * 1024 * 1024;
     /** Helian's emissive surface multiplies the tagged color by its PBR brightness term. */
     static final float LIGHT_COLOR_SCALE = 0.55f;
     private record Key(IndexedMesh mesh, int first, int count, boolean opaque, boolean light) {}
@@ -324,7 +323,6 @@ public final class IrisGeometryCache {
         if (entry == null) {
             entry = new Entry(key);
             ENTRIES.put(key, entry);
-            if (light) trimLights((long)count * IrisCompat.entityVertexSize());
             schedule(entry);
         }
         entry.requestedFrame = frame;
@@ -382,18 +380,26 @@ public final class IrisGeometryCache {
     public static void endFrame() {
         long baseBytes = bytes - lightBytes;
         long limit = limitBytes();
+        long lightLimit = (long) ClientConfig.IRIS_LIGHT_GEOMETRY_CACHE_MIB.get() * 1024 * 1024;
         double retentionSeconds = ClientConfig.IRIS_GEOMETRY_CACHE_RETENTION_SECONDS.get();
         long idleBefore = frameNanos - (long) (retentionSeconds * 1_000_000_000L);
-        if (baseBytes > limit) {
+        if (baseBytes > limit || lightBytes > lightLimit) {
             var iterator = ENTRIES.values().iterator();
-            while (baseBytes > limit && iterator.hasNext()) {
+            while ((baseBytes > limit || lightBytes > lightLimit) && iterator.hasNext()) {
                 var entry = iterator.next();
-                if (entry.gpu == null || entry.key.light || entry.requestedFrame >= frame - 1
+                if (entry.key.light ? lightBytes <= lightLimit : baseBytes <= limit) continue;
+                if (entry.gpu == null || entry.requestedFrame >= frame - 1
                         || entry.requestedNanos > idleBefore) continue;
-                bytes -= entry.gpu.storage.bytes;
-                baseBytes -= entry.gpu.storage.bytes;
-                windowBaseEvictions++;
-                windowEvictedBytes += entry.gpu.storage.bytes;
+                long size = entry.gpu.storage.bytes;
+                bytes -= size;
+                if (entry.key.light) {
+                    lightBytes -= size;
+                    windowLightEvictions++;
+                } else {
+                    baseBytes -= size;
+                    windowBaseEvictions++;
+                    windowEvictedBytes += size;
+                }
                 entry.gpu.storage.close();
                 iterator.remove();
             }
@@ -407,12 +413,11 @@ public final class IrisGeometryCache {
                 baseBytes -= entry.storage.bytes;
                 windowBaseEvictions++;
                 windowEvictedBytes += entry.storage.bytes;
-                    entry.dirty = false;
+                entry.dirty = false;
                 // Keep registered ranges/layout so the next use restores this source in one upload.
                 releaseSharedStorage(entry);
             }
         }
-        trimLights(0);
         if (System.nanoTime() - lastLog >= 5_000_000_000L) {
             if (ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean() || ClientConfig.LOG_TRACK_RENDER_STATS.getAsBoolean()) {
                 LoggerFactory.getLogger("UnrealTrainMod/Iris").info(
@@ -420,7 +425,7 @@ public final class IrisGeometryCache {
                                 + "| opaqueShared resident={}B buffers={} registeredRanges={} builds={} rebuilds={} upload={}B added={}B",
                         bytes, lightBytes, peakBytes, limit, Math.max(0L, bytes - lightBytes - limit),
                         retentionSeconds, windowBaseEvictions, windowEvictedBytes,
-                        LIGHT_SOFT_LIMIT, Math.max(0L, lightBytes - LIGHT_SOFT_LIMIT),
+                        lightLimit, Math.max(0L, lightBytes - lightLimit),
                         windowLightEvictions, pending(), windowBuilds, windowBytes, windowNanos / 1_000_000.0,
                         windowMaxBuildNanos / 1_000_000.0,
                         sharedBytes, sharedBuffers, sharedRanges, sharedBuilds, sharedRebuilds, sharedUploads, sharedAdded);
@@ -490,21 +495,6 @@ public final class IrisGeometryCache {
             }
         }
         @Override public void close() { if (buffer != null) { buffer.close(); buffer = null; } }
-    }
-
-    /** Evict idle lights in LRU order; current/previous-frame meshes may exceed the soft budget. */
-    private static void trimLights(long incomingBytes) {
-        if (lightBytes + incomingBytes <= LIGHT_SOFT_LIMIT) return;
-        var iterator = ENTRIES.values().iterator();
-        while (iterator.hasNext() && lightBytes + incomingBytes > LIGHT_SOFT_LIMIT) {
-            var candidate = iterator.next();
-            if (candidate.gpu == null || !candidate.key.light || candidate.requestedFrame >= frame - 1) continue;
-            bytes -= candidate.gpu.storage.bytes;
-            lightBytes -= candidate.gpu.storage.bytes;
-            candidate.gpu.storage.close();
-            iterator.remove();
-            windowLightEvictions++;
-        }
     }
 
     private static void releaseShared(SharedEntry entry) {

@@ -6,6 +6,7 @@ package com.unrealtrainmod.client.compat.iris;
 
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.unrealtrainmod.client.renderer.ModelRenderTypes;
 import java.util.HashMap;
 import java.util.Map;
 import net.minecraft.client.renderer.RenderStateShard;
@@ -15,7 +16,7 @@ import net.minecraft.resources.ResourceLocation;
 /** Vanilla entity shader suppliers let Iris choose the current view's program. */
 public final class IrisRenderTypes extends RenderStateShard {
     private record Key(ResourceLocation texture, boolean doubleSided, boolean translucent, boolean opaque,
-                       int temporal, boolean emissive) {}
+                       int temporal, boolean emissive, boolean decal) {}
     private static final Map<Key, RenderType> TYPES = new HashMap<>();
 
     private IrisRenderTypes() { super("utm_iris", () -> {}, () -> {}); }
@@ -30,7 +31,12 @@ public final class IrisRenderTypes extends RenderStateShard {
 
     static RenderType get(ResourceLocation texture, boolean doubleSided, boolean translucent, boolean opaque,
                           int temporal, boolean emissive) {
-        return TYPES.computeIfAbsent(new Key(texture, doubleSided, translucent, opaque, temporal, emissive), key -> RenderType.create(
+        return get(texture, doubleSided, translucent, opaque, temporal, emissive, false);
+    }
+
+    static RenderType get(ResourceLocation texture, boolean doubleSided, boolean translucent, boolean opaque,
+                          int temporal, boolean emissive, boolean decal) {
+        return TYPES.computeIfAbsent(new Key(texture, doubleSided, translucent, opaque, temporal, emissive, decal), key -> RenderType.create(
                 temporal != 0 ? "utm_iris_vehicle_history_" + temporal : "utm_iris_entity",
                 DefaultVertexFormat.NEW_ENTITY, VertexFormat.Mode.TRIANGLES, 1536, false, false,
                 RenderType.CompositeState.builder()
@@ -41,16 +47,21 @@ public final class IrisRenderTypes extends RenderStateShard {
                         .setTransparencyState(translucent ? TRANSLUCENT_TRANSPARENCY : NO_TRANSPARENCY)
                         .setCullState(doubleSided ? NO_CULL : CULL)
                         .setLightmapState(LIGHTMAP).setOverlayState(OVERLAY)
-                        .setLayeringState(temporal != 0 || emissive ? new LayeringStateShard("utm_vehicle_material",
-                                () -> {
-                                    IrisVehicleReprojection.setDrawing(temporal);
-                                    IrisEmissivePass.setDrawing(emissive);
-                                }, () -> {
-                                    IrisEmissivePass.setDrawing(false);
-                                    IrisVehicleReprojection.setDrawing(0);
-                                }) : NO_LAYERING)
+                        .setLayeringState(layer(temporal, emissive, decal))
                         .setDepthTestState(LEQUAL_DEPTH_TEST).setWriteMaskState(COLOR_DEPTH_WRITE)
                         .createCompositeState(false)));
+    }
+
+    private static LayeringStateShard layer(int temporal, boolean emissive, boolean decal) {
+        var base = temporal != 0 || emissive ? new LayeringStateShard("utm_vehicle_material",
+            () -> {
+                IrisVehicleReprojection.setDrawing(temporal);
+                IrisEmissivePass.setDrawing(emissive);
+            }, () -> {
+                IrisEmissivePass.setDrawing(false);
+                IrisVehicleReprojection.setDrawing(0);
+            }) : NO_LAYERING;
+        return decal ? ModelRenderTypes.decalLayer(base) : base;
     }
 
     public static void clear() { TYPES.clear(); IrisCompat.clearTypes(); }

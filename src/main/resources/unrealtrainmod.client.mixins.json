@@ -10,6 +10,8 @@
     "PackageSoundBufferMixin",
     "PassengerPoseRendererMixin",
     "TrainCameraMixin",
+    "TrainPickingMixin",
+    "TrainInteractionMixin",
     "IrisShadowRendererMixin",
     "IrisPipelineMixin",
     "IrisCommonUniformsMixin"

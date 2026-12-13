@@ -25,6 +25,8 @@ import net.minecraft.world.phys.AABB;
 public final class PlacedModelEntity extends Entity {
     private static final EntityDataAccessor<String> MODEL_ID =
             SynchedEntityData.defineId(PlacedModelEntity.class, EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<String> LIVERY =
+            SynchedEntityData.defineId(PlacedModelEntity.class, EntityDataSerializers.STRING);
 
     public PlacedModelEntity(EntityType<? extends PlacedModelEntity> type, Level level) {
         super(type, level);
@@ -35,7 +37,11 @@ public final class PlacedModelEntity extends Entity {
     @Override
     protected void defineSynchedData(SynchedEntityData.Builder builder) {
         builder.define(MODEL_ID, "");
+        builder.define(LIVERY, "");
     }
+
+    public String getLivery() { return entityData.get(LIVERY); }
+    public void setLivery(String key) { entityData.set(LIVERY, key); }
 
     public ResourceLocation getModelId() {
         String value = entityData.get(MODEL_ID);
@@ -58,12 +64,14 @@ public final class PlacedModelEntity extends Entity {
         var id = value.isEmpty() ? null : ResourceLocation.tryParse(value);
         // Keep valid IDs even when their package is temporarily absent.
         entityData.set(MODEL_ID, id == null ? "" : id.toString());
+        setLivery(tag.getString("Livery"));
         setNoGravity(true);
     }
 
     @Override
     protected void addAdditionalSaveData(CompoundTag tag) {
         tag.putString("ModelId", entityData.get(MODEL_ID));
+        if (!getLivery().isEmpty()) tag.putString("Livery", getLivery());
     }
 
     @Override

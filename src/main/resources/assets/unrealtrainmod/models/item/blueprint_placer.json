@@ -7,41 +7,42 @@
   "emissive_ambient": false,
   "textures": {
     "texture": "unrealtrainmod:item/blueprint_placer_model",
-    "particle": "unrealtrainmod:item/blueprint_placer"
+    "particle": "unrealtrainmod:item/blueprint_placer",
+    "gui_icon": "unrealtrainmod:item/blueprint_placer_icon"
   },
   "gui_light": "front",
   "display": {
     "gui": {
-      "rotation": [16, -22, -20],
-      "translation": [-0.11, -1.8, 0],
-      "scale": [1.10, 1.10, 1.10]
+      "rotation": [23, -8, -35],
+      "translation": [-0.27, -2.13, 0],
+      "scale": [1, 1, 1]
     },
     "firstperson_righthand": {
-      "rotation": [12, -28, -12],
-      "translation": [-3.04, -1.13, 0],
-      "scale": [0.75, 0.75, 0.75]
+      "rotation": [24, -73, -75.5],
+      "translation": [-0.63, 1.92, -2.31],
+      "scale": [0.76, 0.76, 0.76]
     },
     "firstperson_lefthand": {
-      "rotation": [12, 28, 12],
-      "translation": [3.04, -1.13, 0],
-      "scale": [0.75, 0.75, 0.75]
+      "rotation": [-33, 23, 98],
+      "translation": [-0.35, 1.85, -0.75],
+      "scale": [0.76, 0.76, 0.76]
     },
     "thirdperson_righthand": {
-      "rotation": [0, -75, 20],
-      "translation": [-0.35, -1.24, -0.86],
-      "scale": [0.65, 0.65, 0.65]
+      "rotation": [57, -64, -100],
+      "translation": [-0.82, 2.53, 1.25],
+      "scale": [0.68, 0.68, 0.68]
     },
     "thirdperson_lefthand": {
-      "rotation": [0, 75, -20],
-      "translation": [0.35, -1.24, -0.86],
-      "scale": [0.65, 0.65, 0.65]
+      "rotation": [45, 46, 111],
+      "translation": [1, 2.47, 1.1],
+      "scale": [0.68, 0.68, 0.68]
     },
     "ground": {
       "translation": [0, 2, 0],
       "scale": [0.56, 0.56, 0.56]
     },
     "fixed": {
-      "rotation": [0, 180, 0],
+      "rotation": [0, 180, -90],
       "scale": [1.04, 1.04, 1.04]
     }
   }

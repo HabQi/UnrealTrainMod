@@ -4,36 +4,43 @@ package com.unrealtrainmod.client.blueprint;
 import com.unrealtrainmod.blueprint.BlueprintDefinition;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
 import com.unrealtrainmod.wiring.WiringCatalog;
-import java.util.UUID;
-import java.util.function.Consumer;
+import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.ObjectSelectionList;
 import net.minecraft.client.gui.navigation.CommonInputs;
 import net.minecraft.network.chat.Component;
 
-/** Compact placed-part inventory, independent of the resource catalog on the left. */
+/** Selectable rows shared by the three object tabs and the overlapping endpoint picker. */
 final class BlueprintPartList extends ObjectSelectionList<BlueprintPartList.Row> {
-    private final Consumer<UUID> onSelect;
-    BlueprintPartList(BlueprintEditorScreen editor, int x, int y, int width, int height) {
-        this(x, y, width, height, editor::select);
-        int index = 1;
-        for (var node : editor.section().nodes()) {
-            var row = addPart(node, index++ + ": ");
-            if (node.id().equals(editor.selected)) { setSelected(row); ensureVisible(row); }
-        }
-    }
-    BlueprintPartList(int x, int y, int width, int height, Consumer<UUID> onSelect) {
+    BlueprintPartList(int x, int y, int width, int height) {
         super(Minecraft.getInstance(), width, height, y, 18);
-        this.onSelect = onSelect;
         setX(x);
     }
-    Row addPart(BlueprintDefinition.Node node, String prefix) {
+
+    void addPart(BlueprintDefinition.Node node, String prefix, boolean selected, Runnable choose) {
         var model = WiringCatalog.find(node.model());
-        var row = new Row(node.id(), prefix + (model == null ? "? " + node.model() : model.name()), model == null);
-        addEntry(row);
-        return row;
+        String label = prefix + (model == null ? "? " + node.model() : model.name());
+        addObject(() -> label, model == null, selected, choose);
     }
+
+    void addObject(Supplier<String> label, boolean missing, boolean selected, Runnable choose) {
+        var row = new Row(label, missing, choose);
+        addEntry(row);
+        if (selected) setSelected(row);
+    }
+
+    void revealSelection() {
+        var row = getSelected();
+        if (row != null) ensureVisible(row);
+    }
+
+    @Override protected void renderDecorations(GuiGraphics graphics, int mouseX, int mouseY) {
+        var hovered = getHovered();
+        var screen = Minecraft.getInstance().screen;
+        if (hovered != null && screen != null) screen.setTooltipForNextRenderPass(hovered.getNarration());
+    }
+
     @Override public int getRowWidth() { return width - 12; }
     @Override protected int getScrollbarPosition() { return getRight() - 7; }
     @Override protected void renderListBackground(GuiGraphics g) {
@@ -49,23 +56,23 @@ final class BlueprintPartList extends ObjectSelectionList<BlueprintPartList.Row>
     }
 
     final class Row extends ObjectSelectionList.Entry<Row> {
-        private final UUID id;
-        private final String label;
+        private final Runnable choose;
+        private final Supplier<String> label;
         private final boolean missing;
-        Row(UUID id, String label, boolean missing) { this.id = id; this.label = label; this.missing = missing; }
-        @Override public Component getNarration() { return Component.literal(label); }
+        Row(Supplier<String> label, boolean missing, Runnable choose) { this.choose = choose; this.label = label; this.missing = missing; }
+        @Override public Component getNarration() { return Component.literal(label.get()); }
         @Override public boolean mouseClicked(double x, double y, int button) {
-            if (button != 0) return false; onSelect.accept(id); return true;
+            if (button != 0) return false; choose.run(); return true;
         }
         @Override public boolean keyPressed(int key, int scanCode, int modifiers) {
             if (!CommonInputs.selected(key)) return false;
-            onSelect.accept(id);
+            choose.run();
             return true;
         }
         @Override public void render(GuiGraphics g, int index, int top, int left, int width, int height,
                                      int mx, int my, boolean hovered, float partial) {
             var font = Minecraft.getInstance().font;
-            g.drawString(font, font.plainSubstrByWidth(label, width - 4), left + 2, top + 4, missing ? 0xFFFF8888 : 0xFFD6E6F0);
+            g.drawString(font, font.plainSubstrByWidth(label.get(), width - 4), left + 2, top + 4, missing ? 0xFFFF8888 : 0xFFD6E6F0);
         }
     }
 }

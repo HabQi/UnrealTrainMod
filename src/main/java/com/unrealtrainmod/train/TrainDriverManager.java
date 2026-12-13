@@ -6,7 +6,6 @@ package com.unrealtrainmod.train;
 
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.compat.ir.IrReadout;
-import com.unrealtrainmod.compat.rtm.RtmVehicleControls;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.network.payload.TrainControlInputPayload;
 import com.unrealtrainmod.network.payload.TrainIrControlInputPayload;
@@ -65,17 +64,19 @@ public final class TrainDriverManager {
             player.displayClientMessage(Component.translatable("item.unrealtrainmod.key.required"), true);
             return false;
         }
+        var spec = TrainPassengerManager.boardingSpec(player, entity);
+        if (spec == null) return false;
         try {
-            var train = manager.prepareDriving(entity);
-            var aboard = sessionsFor(train);
+            var aboard = sessionsFor(manager.knownTrain(entity.getUUID()));
             if (aboard.size() >= MAX_DRIVERS) {
                 player.displayClientMessage(Component.translatable("item.unrealtrainmod.key.driver_limit", MAX_DRIVERS), true);
                 return false;
             }
+            var train = manager.prepareDriving(entity);
             var local = TrainPassengerManager.boardingPoint(player, entity);
             var bounds = VehicleCatalog.find(entity.getModelId()).bounds();
             var front = local.z() >= bounds.centerZ() ? TrainCarEnd.FRONT : TrainCarEnd.REAR;
-            if (!manager.passengers().board(player, entity, local, TrainWalkRole.DRIVER)) return false;
+            if (!manager.passengers().board(player, entity, spec, local, TrainWalkRole.DRIVER)) return false;
             if (aboard.isEmpty()) {
                 var old = train.control();
                 boolean emergency = old.emergencyBrake();
@@ -264,7 +265,7 @@ public final class TrainDriverManager {
                 entity.playRtmHorn();
             }
             case RTM_INTERIOR_LIGHT_NEXT, RTM_ROLLSIGN_STEP, RTM_ANNOUNCEMENT_STEP, RTM_ANNOUNCEMENT_PLAY,
-                 RTM_CHUNK_RADIUS_STEP, RTM_CUSTOM_BUTTON_NEXT -> {
+                 RTM_CUSTOM_BUTTON_NEXT -> {
                 controlChange = false;
                 rtmInput(entity, payload);
             }
@@ -319,10 +320,6 @@ public final class TrainDriverManager {
                 if (sounds == null) return;
                 int index = sounds.selectedAnnouncement(entity.announcementIndex());
                 if (index >= 0) entity.playAnnouncement(index);
-            }
-            case RTM_CHUNK_RADIUS_STEP -> {
-                if (step) entity.setRtmChunkRadius(Math.clamp(entity.rtmChunkRadius() + argument, 0,
-                        RtmVehicleControls.MAX_CHUNK_RADIUS));
             }
             case RTM_CUSTOM_BUTTON_NEXT -> {
                 for (var button : controls.buttons()) {

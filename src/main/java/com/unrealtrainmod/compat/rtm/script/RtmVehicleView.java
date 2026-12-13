@@ -27,7 +27,7 @@ public final class RtmVehicleView {
     private float speed, wheelRotation, doorLeft, doorRight;
     private int notch, reverser, doorState;
     private byte lightMode, pantograph, destination, announcement;
-    private byte chunkRadius, interiorLight;
+    private byte interiorLight;
 
     RtmVehicleView(VehicleOptions options) { this.options = options; }
 
@@ -59,8 +59,7 @@ public final class RtmVehicleView {
     void setPantographStep(int step) { pantograph_B = E353Pantograph.STEPS - step; }
     void setCaptureLightMode(int mode) { lightMode = (byte)mode; }
 
-    void setControls(int chunkRadius, int interiorLight, CompoundTag values) {
-        this.chunkRadius = (byte)chunkRadius;
+    void setControls(int interiorLight, CompoundTag values) {
         this.interiorLight = (byte)interiorLight;
         resourceState.data.vehicleControls = values;
     }
@@ -91,7 +90,7 @@ public final class RtmVehicleView {
             case State_Door -> (byte)doorState;
             case Light -> lightMode;
             case Pantograph -> pantograph;
-            case ChunkLoader -> chunkRadius;
+            case ChunkLoader -> 0;
             case Destination -> destination;
             case Announcement -> announcement;
             case Role -> formation.role();

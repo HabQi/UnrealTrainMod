@@ -27,10 +27,6 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.Mth;
 
 public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
-    private static final double RIGID_ENTER_SQUARED = 48 * 48;
-    private static final double RIGID_EXIT_SQUARED = 40 * 40;
-    private static final double REDUCED_ENTER_SQUARED = 96 * 96;
-    private static final double REDUCED_EXIT_SQUARED = 84 * 84;
     private record Requested(WeakReference<LoadedModel> model, Detail detail) {}
     private final Map<TrainEntity, Requested> distant = new WeakHashMap<>();
 
@@ -43,7 +39,7 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
         var stats = iris ? null : TrainModelRenderer.worldStatistics();
         if (stats != null) stats.vehicle(entity.getModelId());
         long entityStart = stats == null ? 0L : System.nanoTime();
-        var model = ClientModelManager.INSTANCE.model(entity.getModelId());
+        var model = ClientModelManager.INSTANCE.model(entity.getModelId(), entity.getLivery());
         long poseStart = stats == null ? 0L : System.nanoTime();
         var vehiclePose = iris ? IrisModelRenderer.vehiclePose(entity, partialTick) : entity.renderPose(partialTick);
         if (stats != null) stats.addPose(System.nanoTime() - poseStart);
@@ -97,11 +93,14 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
         var last = distant.get(entity);
         var previous = last != null && last.model().get() == model ? last.detail() : Detail.FULL;
         var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
-        double distance = entity.getBoundingBox().distanceToSqr(camera.getPosition());
-        var detail = distance >= (previous == Detail.REDUCED ? REDUCED_EXIT_SQUARED : REDUCED_ENTER_SQUARED)
-                ? Detail.REDUCED
-                : distance >= (previous == Detail.FULL ? RIGID_ENTER_SQUARED : RIGID_EXIT_SQUARED)
-                ? Detail.RIGID : Detail.FULL;
+        double distanceSquared = entity.getBoundingBox().distanceToSqr(camera.getPosition());
+        double scale = ClientConfig.VEHICLE_LOD_DISTANCE_SCALE.get();
+        double reduced = 64 * scale;
+        double rigid = 32 * scale;
+        if (previous == Detail.REDUCED) reduced -= ClientConfig.LOD_HYSTERESIS_BLOCKS;
+        if (previous != Detail.FULL) rigid -= ClientConfig.LOD_HYSTERESIS_BLOCKS;
+        var detail = distanceSquared >= reduced * reduced ? Detail.REDUCED
+                : distanceSquared >= rigid * rigid ? Detail.RIGID : Detail.FULL;
         if (detail == Detail.FULL) distant.remove(entity);
         else if (detail != previous) distant.put(entity, new Requested(new WeakReference<>(model), detail));
         return detail;

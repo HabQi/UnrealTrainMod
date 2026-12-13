@@ -10,6 +10,8 @@ import org.slf4j.LoggerFactory;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.model.ModelSource;
+import com.unrealtrainmod.model.ModelTexture;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.ResourceIds;
 import com.unrealtrainmod.client.texture.PbrDiscovery;
@@ -33,7 +35,7 @@ final class TexturePool implements AutoCloseable {
     private static final long WORKING_BYTES = 64L << 20;
     record Entry(ResourceLocation id, int width, int height, int alphaMask, int opaqueColor,
                  boolean uniform, PbrSource pbr) {}
-    private record PixelKey(int width, int height, long hash) {}
+    private record PixelKey(int width, int height, long hash, PackageAsset slot) {}
     private record PixelInfo(long hash, int alphaMask, int opaqueColor, boolean uniform) {}
     private record LightPair(ResourceLocation head, ResourceLocation tail) {}
     private record AlphaKey(Entry texture, Entry backing) {
@@ -53,9 +55,54 @@ final class TexturePool implements AutoCloseable {
     private long cachedRgbaBytes, liveRgbaBytes, peakRgbaBytes, alphaBytes, peakAlphaBytes, warmBytes;
     private int atlasPages;
     private final Set<ResourceLocation> flareTextures = new HashSet<>();
+    private final Set<PackageAsset> liverySlots = new HashSet<>();
+    private final Set<ResourceLocation> liveryTextures = new HashSet<>();
+    private final Map<ModelSource, Map<String, VehicleLivery>> liveries = new HashMap<>();
     private ResourceLocation defaultFlare;
 
     TexturePool(int maximumTextureSize) { this.maximumTextureSize = maximumTextureSize; }
+
+    // Two identical (often transparent) default images may have different replacements.
+    void reserveLiverySlots(Set<PackageAsset> slots) { liverySlots.addAll(slots); }
+
+    Map<ModelSource, Map<String, VehicleLivery>> liveries() { return Map.copyOf(liveries); }
+
+    void excludeLiverySlots(TextureAtlas atlas) {
+        for (var asset : liverySlots) {
+            var entry = assets.get(asset);
+            if (entry != null) atlas.include(entry, TextureAtlas.Usage.EXCLUDED);
+        }
+    }
+
+    Map<ResourceLocation, Set<Entry>> prepareLiveries(ModelSource source, Collection<ModelTexture> bindings)
+            throws IOException {
+        if (source.variants().isEmpty()) return Map.of();
+        var used = new HashSet<PackageAsset>();
+        for (var binding : bindings) used.add(binding.asset());
+        var choices = new LinkedHashMap<String, VehicleLivery>();
+        var alternatives = new HashMap<ResourceLocation, Set<Entry>>();
+        for (var variant : source.variants()) {
+            var replacements = new HashMap<ResourceLocation, ResourceLocation>();
+            for (var pair : variant.replacements().entrySet()) {
+                if (!used.contains(pair.getKey())) continue;
+                var base = load(pair.getKey());
+                Entry replacement;
+                try {
+                    replacement = load(pair.getValue());
+                } catch (IOException | RuntimeException exception) {
+                    LOGGER.warn("IR livery {}: cannot read {}; keeping base texture: {}", variant.key(),
+                            pair.getValue(), exception.getMessage());
+                    continue;
+                }
+                replacements.put(base.id(), replacement.id());
+                liveryTextures.add(replacement.id());
+                alternatives.computeIfAbsent(base.id(), ignored -> new HashSet<>()).add(replacement);
+            }
+            if (!replacements.isEmpty()) choices.put(variant.key(), new VehicleLivery(replacements));
+        }
+        liveries.put(source, Map.copyOf(choices));
+        return alternatives;
+    }
 
     ResourceLocation missingBase() throws IOException {
         if (!images.containsKey(TextureLoader.MISSING)) {
@@ -76,7 +123,8 @@ final class TexturePool implements AutoCloseable {
             int width = image.getWidth(), height = image.getHeight();
             var auxiliary = pbr.find(asset, width, height);
             var info = scan(image, auxiliary == null);
-            var key = new PixelKey(width, height, info.hash());
+            boolean slot = liverySlots.contains(asset);
+            var key = new PixelKey(width, height, info.hash(), slot ? asset : null);
             var candidates = fingerprints.computeIfAbsent(key, ignored -> new ArrayList<>());
             for (var candidate : candidates) {
                 if (auxiliary != candidate.pbr()) continue;
@@ -89,7 +137,7 @@ final class TexturePool implements AutoCloseable {
             }
             var id = TextureLoader.textureId(asset);
             var entry = register(id, image, auxiliary,
-                    TextureLoader.source(asset, maximumTextureSize, width, height), info, auxiliary == null);
+                    TextureLoader.source(asset, maximumTextureSize, width, height), info, auxiliary == null && !slot);
             owner = id;
             candidates.add(entry);
             assets.put(asset, entry);
@@ -339,6 +387,7 @@ final class TexturePool implements AutoCloseable {
     Map<ResourceLocation, PreparedTexture> takeImages(Collection<PreparedModel> models, Set<ResourceLocation> atlasSources) {
         int unique = fingerprints.values().stream().mapToInt(List::size).sum();
         var used = new HashSet<ResourceLocation>(flareTextures);
+        used.addAll(liveryTextures);
         used.addAll(atlasSources); // Periodic LOD2 faces may bind the atlas source directly.
         for (var model : models) for (var batch : model.batches()) used.add(batch.texture());
         var iterator = images.entrySet().iterator();

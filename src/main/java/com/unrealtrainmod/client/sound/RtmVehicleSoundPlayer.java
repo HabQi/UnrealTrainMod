@@ -34,7 +34,6 @@ final class RtmVehicleSoundPlayer {
         brakeRelease2 = new SoundSequencePlayer(definition.brakeRelease2());
         open = new SoundSequencePlayer(definition.doorOpen());
         close = new SoundSequencePlayer(definition.doorClose());
-        definition.loops().forEach((id, sequence) -> loops.put(id, new Loop(sequence)));
     }
 
     void tick(Vec3 listener, boolean enabled, RtmScriptCache scripts) {
@@ -70,28 +69,31 @@ final class RtmVehicleSoundPlayer {
     }
 
     private void updateScript(RtmScriptCache scripts) {
-        if (scriptFailed || loops.isEmpty()) return;
+        var movement = definition.movement();
+        if (scriptFailed || movement == null) return;
         try {
-            if (script == null) script = RtmSoundScriptRuntime.request(scripts, definition.movementScript(), this::setLoop);
+            if (script == null) script = RtmSoundScriptRuntime.request(scripts, movement.script(), this::setLoop);
             if (script == null) return;
             var state = entity.runtimeState();
             script.tick((float)(Math.abs(state.speed()) * 3.6), RtmTrainState.notch(state));
         } catch (IOException | RuntimeException | LinkageError exception) {
             scriptFailed = true;
-            if (script != null) script.close();
-            script = null;
-            for (var loop : loops.values()) {
-                loop.volume = 0;
-                loop.player.close();
-            }
+            closeMovement();
             LoggerFactory.getLogger(RtmVehicleSoundPlayer.class).warn("Cannot play RTM movement sounds for {}: {}",
-                    definition.movementScript(), exception.toString());
+                    movement.script(), exception.toString());
         }
     }
 
     private void setLoop(String id, double volume, double pitch) {
         var loop = loops.get(id);
-        if (loop == null) return;
+        if (loop == null) {
+            // stopSound and silent layers need no lookup or player until they become audible.
+            if (volume <= 0) return;
+            var track = definition.movement().track(id);
+            if (track == null) return;
+            loop = new Loop(track);
+            loops.put(id, loop);
+        }
         loop.volume = (float)Math.clamp(volume, 0, 1);
         loop.pitch = (float)Math.clamp(pitch, 0.5, 2);
     }
@@ -103,8 +105,14 @@ final class RtmVehicleSoundPlayer {
         open.close();
         close.close();
         if (announcement != null) announcement.close();
+        closeMovement();
+    }
+
+    private void closeMovement() {
         if (script != null) script.close();
+        script = null;
         for (var loop : loops.values()) loop.player.close();
+        loops.clear();
     }
 
     private static final class Loop {

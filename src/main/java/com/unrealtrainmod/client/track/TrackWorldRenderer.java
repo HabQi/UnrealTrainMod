@@ -35,8 +35,7 @@ public final class TrackWorldRenderer {
     private static final int UPLOADS_PER_FRAME = 4;
     private static final long BUILD_BUDGET_NANOS = 2_000_000L;
     private static final long SLOW_BUILD_NANOS = 8_000_000L;
-    private static final double LOD_ENTER_SQUARED = 64 * 64;
-    private static final double LOD_EXIT_SQUARED = 48 * 48;
+    private record LodView(Vec3 camera, double enterSquared, double exitSquared) {}
     private record SlowBuild(String resource, String type) {}
     private static final Set<SlowBuild> REPORTED_SLOW_BUILDS = new HashSet<>();
 
@@ -137,7 +136,10 @@ public final class TrackWorldRenderer {
         var dynamic = new ArrayList<ClientTrackCache.TurnoutEntry>();
         var nativeDynamic = new ArrayList<NativeDynamic>();
         var camera = event.getCamera().getPosition();
-        var lodCamera = Minecraft.getInstance().gameRenderer.getMainCamera().getPosition();
+        double enter = 48 * ClientConfig.TRACK_LOD_DISTANCE_SCALE.get();
+        double exit = enter - ClientConfig.LOD_HYSTERESIS_BLOCKS;
+        var lodView = new LodView(Minecraft.getInstance().gameRenderer.getMainCamera().getPosition(),
+                enter * enter, exit * exit);
         var modelView = new Matrix4f();
         try (var metrics = iris ? IrisRenderStats.begin(IrisRenderStats.TRACK, shadow) : null;
              var irisScope = iris ? new IrisDrawScope() : null;
@@ -148,7 +150,7 @@ public final class TrackWorldRenderer {
             }
             RenderSystem.setShaderColor(1, 1, 1, 1);
             for (var entry : cache.entries.values()) {
-                uploads = drawOrdinary(entry, event, level, camera, lodCamera, modelView, queue, budget, stats, shadow,
+                uploads = drawOrdinary(entry, event, level, camera, lodView, modelView, queue, budget, stats, shadow,
                         compareLods, lodDetails, uploads);
             }
             for (var entry : cache.assemblies.values()) {
@@ -229,7 +231,8 @@ public final class TrackWorldRenderer {
                         || entry.doubleSlipState != null;
                 boolean customLod = custom && !reducedMeshes.isEmpty();
                 boolean hasLod = nativeLayout || customLod;
-                boolean preferLod = hasLod && lod.requestDetail(entry.broadBounds().distanceToSqr(lodCamera));
+                boolean preferLod = hasLod && lod.requestDetail(entry.broadBounds().distanceToSqr(lodView.camera()),
+                        lodView.enterSquared(), lodView.exitSquared());
                 boolean customPartsReady = !custom || (activeScript == null ? stageTongues(entry, chunks, level, stats, time)
                         : activeScript.parts.ready(activeScript.currentSnapshot, iris, stats));
                 boolean lodReady = false;
@@ -448,7 +451,7 @@ public final class TrackWorldRenderer {
     }
 
     private static int drawOrdinary(ClientTrackCache.Entry entry, RenderLevelStageEvent event, ClientLevel level,
-                                    Vec3 camera, Vec3 lodCamera, Matrix4f modelView, TrackDrawQueue queue,
+                                    Vec3 camera, LodView lodView, Matrix4f modelView, TrackDrawQueue queue,
                                     BuildBudget budget, TrackRenderStats stats, boolean shadow, boolean compareLods,
                                     TrackLodDiagnostics lodDetails, int uploads) {
         var model = ClientRailModelManager.INSTANCE.model(entry.data.modelId());
@@ -477,11 +480,11 @@ public final class TrackWorldRenderer {
             var variants = entry.variants.computeIfAbsent(chunk, ignored -> new ClientTrackCache.OrdinaryChunk());
             boolean firstView = variants.frame != frame;
             if (firstView) {
-                double threshold = variants.preferReduced ? LOD_EXIT_SQUARED : LOD_ENTER_SQUARED;
+                double threshold = variants.preferReduced ? lodView.exitSquared() : lodView.enterSquared();
                 var full = variants.full;
                 var reference = full != null && !full.isEmpty() ? full : variants.reduced;
                 var lodBounds = reference == null || reference.isEmpty() ? bounds : reference.bounds();
-                variants.lodDistanceSquared = lodBounds.distanceToSqr(lodCamera);
+                variants.lodDistanceSquared = lodBounds.distanceToSqr(lodView.camera());
                 variants.preferReduced = model != null && variants.lodDistanceSquared >= threshold;
                 variants.frame = frame;
             }

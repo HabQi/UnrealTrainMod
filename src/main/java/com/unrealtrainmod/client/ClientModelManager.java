@@ -10,6 +10,7 @@ import com.unrealtrainmod.vehicle.VehiclePartRole;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.VehicleLivery;
 import com.unrealtrainmod.client.model.ModelPreparer;
 import com.unrealtrainmod.client.model.ModelPreparer.PreparedReload;
 import com.unrealtrainmod.client.model.TextureLoader;
@@ -34,11 +35,20 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
     public static final ClientModelManager INSTANCE = new ClientModelManager();
     public static final ResourceLocation WHITE = TextureLoader.WHITE;
     private Map<ResourceLocation, LoadedModel> models = Map.of();
+    private Map<ResourceLocation, Map<String, LoadedModel>> liveries = Map.of();
     private Map<ModelSource, LoadedModel.Source> sources = Map.of();
     private Set<ResourceLocation> textures = Set.of();
 
     private ClientModelManager() {}
     public LoadedModel model(ResourceLocation id) { return id == null ? null : models.get(id); }
+    public LoadedModel model(ResourceLocation id, String livery) {
+        if (id == null || livery.isEmpty()) return model(id);
+        return liveries.getOrDefault(id, Map.of()).getOrDefault(livery, models.get(id));
+    }
+
+    public Set<String> liveries(ResourceLocation id) {
+        return liveries.getOrDefault(id, Map.of()).keySet();
+    }
     public void releaseGpu() { sources.values().forEach(LoadedModel.Source::close); }
     public void releaseLodGpu() { sources.values().forEach(LoadedModel.Source::releaseLodGpu); }
 
@@ -78,6 +88,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             }
             var scriptCapture = new VehicleScriptSnapshot.Capture();
             var loaded = new HashMap<ResourceLocation, LoadedModel>();
+            var variants = new HashMap<ResourceLocation, Map<String, LoadedModel>>();
             for (var vehicle : prepared.vehicles()) {
                 var instances = vehicle.parts().stream()
                         .map(instance -> {
@@ -95,11 +106,19 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
                             var rollsigns = source.rollsigns(instance.role() == VehiclePartRole.BODY ? vehicle.rollsign() : null);
                             return new LoadedModel.Instance(source, instance, selection, irBinding, rollsigns, vehicle.name());
                         }).toList();
-                loaded.put(vehicle.id(), new LoadedModel(instances, vehicle.bounds(), vehicle.ir()));
+                loaded.put(vehicle.id(), new LoadedModel(instances, vehicle.bounds(), vehicle.ir(), VehicleLivery.DEFAULT));
+                if (!vehicle.variants().isEmpty()) {
+                    var choices = new HashMap<String, LoadedModel>();
+                    var source = vehicle.parts().getFirst().source();
+                    prepared.liveries().get(source).forEach((key, livery) ->
+                            choices.put(key, new LoadedModel(instances, vehicle.bounds(), vehicle.ir(), livery)));
+                    variants.put(vehicle.id(), Map.copyOf(choices));
+                }
             }
             sources = Map.copyOf(uploaded);
             textures = Set.copyOf(registered);
             models = Map.copyOf(loaded);
+            liveries = Map.copyOf(variants);
             com.unrealtrainmod.client.texture.TexturePixelCache.trim();
             VehicleScriptManager.schedulePrewarm(models.values());
         } catch (RuntimeException | Error e) {
@@ -127,6 +146,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
         com.unrealtrainmod.client.gui.TrainControlPanel.reset();
         ScriptDiagnostics.clear();
         models = Map.of();
+        liveries = Map.of();
         releaseSources(sources);
         sources = Map.of();
         var textureManager = Minecraft.getInstance().getTextureManager();

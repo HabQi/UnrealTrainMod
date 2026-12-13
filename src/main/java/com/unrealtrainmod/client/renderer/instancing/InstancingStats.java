@@ -28,7 +28,7 @@ public final class InstancingStats implements AutoCloseable {
         long vehicles, rigidVehicles, reducedVehicles, scripts, opaqueTris, translucentTris, bytes;
         long irStaticGroups, irAnimatedGroups, irStaticCutout, irAnimatedCutout;
         long stateSetups, textureRebinds, matrixUpdates;
-        long rangeCallsBefore, rangeCallsAfter;
+        long rangeCallsBefore, rangeCallsAfter, decalCalls, decalTris;
         long rangePoseIds, rangeSignature, rangeBucket, rangeSort, rangeJoin, rangeCleanup;
         long rangeSnapshots, rangePoses, rangeValues, rangeBuckets, commandGrowth, signatureGrowth, bucketGrowth;
         long snapshotCopies, snapshotReuses, poseKeyGrowth;
@@ -43,6 +43,7 @@ public final class InstancingStats implements AutoCloseable {
             irStaticGroups+=c.irStaticGroups; irAnimatedGroups+=c.irAnimatedGroups;
             irStaticCutout+=c.irStaticCutout; irAnimatedCutout+=c.irAnimatedCutout;
             stateSetups+=c.stateSetups; textureRebinds+=c.textureRebinds; matrixUpdates+=c.matrixUpdates;
+            decalCalls+=c.decalCalls; decalTris+=c.decalTris;
             rangeCallsBefore+=c.rangeCallsBefore; rangeCallsAfter+=c.rangeCallsAfter;
             rangePoseIds+=c.rangePoseIds; rangeSignature+=c.rangeSignature; rangeBucket+=c.rangeBucket;
             rangeSort+=c.rangeSort; rangeJoin+=c.rangeJoin; rangeCleanup+=c.rangeCleanup;
@@ -101,6 +102,10 @@ public final class InstancingStats implements AutoCloseable {
         frame.requests++;
         if (category == RenderCategory.CUTOUT) frame.cutout++;
         else if (category == RenderCategory.MIXED) frame.mixed++;
+    }
+    public void decal(int instances, int indices) {
+        frame.decalCalls++;
+        frame.decalTris += (long)(indices / 3) * instances;
     }
     public void gpuDraw(int indices) { frame.gpuCalls++; frame.opaqueTris += indices / 3; }
     public void fallbackDraw(int indices) { frame.fallback++; frame.opaqueTris += indices / 3; }
@@ -201,7 +206,7 @@ public final class InstancingStats implements AutoCloseable {
         if (now - windowStart < LOG_INTERVAL) return;
         LOGGER.info("Vehicle render [{}] frames={} window={}ms fpsEstimate={} frameAvg={}ms transparency={} "
                         + "| perFrame vehicles={} rigidVehicles={} reducedVehicles={} requests={} cutout={} mixed={} groups={} covered={} gpuCalls={} cpuFallback={} "
-                        + "opaqueCalls={} rangeCallsBefore={} rangeCallsAfter={} rangeCallsSaved={} translucentCalls={} "
+                        + "opaqueCalls={} decalCalls={} decalTris={} rangeCallsBefore={} rangeCallsAfter={} rangeCallsSaved={} translucentCalls={} "
                         + "opaqueTris={} translucentTris={} shaderBinds={} shaderSwitches={} upload={}B scriptCalls={} "
                         + "| cpu entity={} pose={} submit={} script={} enqueue={} opaque={} translucent={} group={} rangeMerge={} pack={} upload={} ms/frame "
                         + "maxEntity={}ms maxOpaque={}ms maxTranslucent={}ms "
@@ -215,7 +220,7 @@ public final class InstancingStats implements AutoCloseable {
                 avg(window.vehicles), avg(window.rigidVehicles), avg(window.reducedVehicles), avg(window.requests),
                 avg(window.cutout), avg(window.mixed), avg(window.groups), avg(window.covered),
                 avg(window.gpuCalls), avg(window.fallback), avg(window.groups+window.gpuCalls+window.fallback),
-                avg(window.rangeCallsBefore), avg(window.rangeCallsAfter), avg(window.rangeCallsBefore-window.rangeCallsAfter),
+                avg(window.decalCalls), avg(window.decalTris), avg(window.rangeCallsBefore), avg(window.rangeCallsAfter), avg(window.rangeCallsBefore-window.rangeCallsAfter),
                 avg(window.translucentCalls), avg(window.opaqueTris), avg(window.translucentTris), avg(window.binds),
                 avg(window.switches), avg(window.bytes), avg(window.scripts),
                 ms(window.entity/frames), ms(window.pose/frames), ms(window.submit/frames), ms(window.script/frames),

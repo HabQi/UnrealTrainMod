@@ -30,13 +30,14 @@ import com.unrealtrainmod.vehicle.VehiclePartRole;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.io.FileNotFoundException;
 import java.io.IOException;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.util.GsonHelper;
 import org.slf4j.Logger;
@@ -46,25 +47,27 @@ import org.slf4j.LoggerFactory;
 final class RtmVehicleAdapter {
     private static final Logger LOGGER = LoggerFactory.getLogger(RtmVehicleAdapter.class);
     private final Map<ResourceLocation, VehicleDefinition> definitions;
-    private final Map<PackageAsset, ModelBounds> boundsCache = new HashMap<>();
+    private final Map<PackageAsset, Optional<ModelBounds>> boundsCache = new HashMap<>();
     private final LoadReport report;
     private final ModelCache cache;
     private final RtmSoundResources sounds;
+    private final RtmVehicleResources resources;
 
     RtmVehicleAdapter(Map<ResourceLocation, VehicleDefinition> definitions, LoadReport report, ModelCache cache,
-                      RtmSoundResources sounds) {
+                      RtmSoundResources sounds, RtmVehicleResources resources) {
         this.definitions = definitions;
         this.report = report;
         this.cache = cache;
         this.sounds = sounds;
+        this.resources = resources;
     }
 
     void read(PackageArchive archive, String entry, String prefix) {
         var config = new PackageAsset(archive.path(), entry);
         try {
             JsonObject json;
-            try (var reader = new InputStreamReader(archive.open(entry), StandardCharsets.UTF_8)) {
-                json = GsonHelper.parse(reader);
+            try (var input = archive.open(entry)) {
+                json = GsonHelper.parse(normalizeSeparators(new String(input.readAllBytes(), StandardCharsets.UTF_8)));
             }
             String name = GsonHelper.getAsString(json, "trainName");
             if (name.isBlank()) throw new IOException("trainName must not be blank");
@@ -78,9 +81,8 @@ final class RtmVehicleAdapter {
             boolean cullFaces = GsonHelper.getAsBoolean(json, "doCulling", true);
             var actions = readActions(json, name);
             var parts = new ArrayList<VehicleDefinition.Instance>();
-            parts.add(readPart(readSource(json.getAsJsonObject("trainModel2"), archive,
-                    prefix, smoothing, cullFaces), new ModelData.Position(0, 0, 0), VehiclePartRole.BODY, archive,
-                    actions));
+            var body = readSource(json.getAsJsonObject("trainModel2"), archive, prefix, smoothing, cullFaces);
+            addPart(parts, body, new ModelData.Position(0, 0, 0), VehiclePartRole.BODY, archive, actions);
             List<ModelData.Position> bogiePositions;
             try {
                 bogiePositions = readBogiePositions(json);
@@ -106,7 +108,7 @@ final class RtmVehicleAdapter {
                     var position = bogiePositions.get(i);
                     try {
                         var bogie = readSource(bogies.get(i).getAsJsonObject(), archive, prefix, smoothing, cullFaces);
-                        parts.add(readPart(bogie, position, bogieRole(i, front, rear), archive, VehicleActions.NONE));
+                        addPart(parts, bogie, position, bogieRole(i, front, rear), archive, VehicleActions.NONE);
                     } catch (IOException | RuntimeException exception) {
                         throw new IOException(name + " " + field + ": " + exception.getMessage(), exception);
                     }
@@ -115,7 +117,7 @@ final class RtmVehicleAdapter {
                 var bogie = readSource(json.getAsJsonObject("bogieModel2"), archive, prefix, smoothing, cullFaces);
                 if (bogiePositions.isEmpty()) throw new IOException("bogieModel2 requires bogiePos");
                 for (int i = 0; i < bogiePositions.size(); i++) {
-                    parts.add(readPart(bogie, bogiePositions.get(i), bogieRole(i, front, rear), archive, VehicleActions.NONE));
+                    addPart(parts, bogie, bogiePositions.get(i), bogieRole(i, front, rear), archive, VehicleActions.NONE);
                 }
             }
             var combined = new ModelBounds.Builder();
@@ -128,7 +130,8 @@ final class RtmVehicleAdapter {
                 combined.include(partBounds.translated(part.offset()));
             }
             var bounds = combined.build();
-            var definition = new VehicleDefinition(id, name, config, RtmButtonTexture.read(json, archive, prefix, config),
+            var button = RtmButtonTexture.read(json, config, path -> resources.resolve(archive, prefix, path, null));
+            var definition = new VehicleDefinition(id, name, config, button,
                     GsonHelper.getAsString(json, "trainType", ""), parts, bounds,
                     readMotionSpec(json, bounds, bogiePositions, front, rear), VehiclePerformanceSpec.DEFAULT,
                     readInteriorSpec(json, bounds, name), com.unrealtrainmod.compat.ir.IrVehicleDefinition.NONE,
@@ -141,27 +144,56 @@ final class RtmVehicleAdapter {
         }
     }
 
+    // Keep Gson's strict syntax and source positions, allowing only '=' after a quoted object key.
+    private static String normalizeSeparators(String json) {
+        if (json.indexOf('=') < 0) return json;
+        var text = json.toCharArray();
+        var containers = new ArrayDeque<Character>();
+        boolean expectKey = false, afterKey = false;
+        for (int i = 0; i < text.length; i++) {
+            char c = text[i];
+            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') continue;
+            if (afterKey && c == '=') text[i] = ':';
+            afterKey = false;
+            if (c == '{' || c == '[') containers.push(c);
+            else if (c == '}' || c == ']') containers.poll();
+            else if (c == '"') {
+                afterKey = expectKey;
+                while (++i < text.length && text[i] != '"') {
+                    if (text[i] == '\\') i++;
+                }
+            }
+            expectKey = c == '{' || (c == ',' && !containers.isEmpty() && containers.peek() == '{');
+        }
+        return new String(text);
+    }
+
     private static VehiclePartRole bogieRole(int index, int front, int rear) {
         if (index == front) return VehiclePartRole.FRONT_BOGIE;
         if (index == rear) return VehiclePartRole.REAR_BOGIE;
         return VehiclePartRole.ADDITIONAL_BOGIE;
     }
 
-    private VehicleDefinition.Instance readPart(ModelSource source, ModelData.Position offset,
-                                                VehiclePartRole role, PackageArchive archive,
-                                                VehicleActions actions) throws IOException {
+    private void addPart(List<VehicleDefinition.Instance> parts, ModelSource source, ModelData.Position offset,
+                         VehiclePartRole role, PackageArchive archive, VehicleActions actions) throws IOException {
         var asset = source.model();
         var bounds = boundsCache.get(asset);
         if (bounds == null) {
             String options = "rtm-vehicle:" + MqoParser.VEHICLE_IMPORT_VERSION + ":" + source.scale();
-            bounds = cache.load(asset, "bounds", options, ModelCacheCodecs.BOUNDS, () -> {
-                try (var input = MqoModelInput.open(archive.open(asset.entry()), asset.entry())) {
+            bounds = cache.load(asset, "bounds", options, ModelCacheCodecs.VEHICLE_BOUNDS, () -> {
+                var stream = asset.archive().equals(archive.path()) ? archive.open(asset.entry()) : asset.open();
+                try (var input = MqoModelInput.open(stream, asset.entry())) {
                     return MqoParser.scanVehicleBounds(input, StandardCharsets.UTF_8, source.scale());
                 }
             });
             boundsCache.put(asset, bounds);
         }
-        return new VehicleDefinition.Instance(source, offset, role, new TrackVector(0, 0, 0), bounds, actions);
+        if (bounds.isEmpty()) {
+            if (role == VehiclePartRole.BODY) throw new IOException(asset.entry() + ": MQO contains no vertices");
+            // bogiePos still supplies the motion offsets even when the body includes the bogie geometry.
+            return;
+        }
+        parts.add(new VehicleDefinition.Instance(source, offset, role, new TrackVector(0, 0, 0), bounds.get(), actions));
     }
 
     /**
@@ -298,10 +330,7 @@ final class RtmVehicleAdapter {
         return result;
     }
 
-    /**
-     * Explicit {@code walkable} data wins. Without it the provisional calibration uses the authored
-     * bounds inset by {@link VehicleInteriorSpec#BOUNDS_INSET} and the RTM floor at local Y 0.
-     */
+    /** Explicit {@code walkable} data takes precedence over the inferred RTM floor and walking area. */
     private static VehicleInteriorSpec readInteriorSpec(JsonObject json, ModelBounds bounds, String trainName)
             throws IOException {
         if (!json.has("walkable") || json.get("walkable").isJsonNull()) {
@@ -333,8 +362,9 @@ final class RtmVehicleAdapter {
         if (Double.isFinite(floor)) return floor;
         floor = lowestY(json, "seatPos", trainName, true);
         if (Double.isFinite(floor)) return floor;
-        floor = lowestY(json, "playerPos", trainName, false);
-        return Double.isFinite(floor) ? floor : fallback;
+        // Apply the RTMU cab offset once when estimating the walking plane from a driver position.
+        double driverY = lowestY(json, "playerPos", trainName, false);
+        return Double.isFinite(driverY) ? driverY - 0.2 : fallback;
     }
 
     private static double lowestY(JsonObject json, String field, String trainName, boolean sixteenth) throws IOException {
@@ -366,21 +396,21 @@ final class RtmVehicleAdapter {
                 halfLength > 0 ? -halfLength : base.rearCouplerOffset(), frontBogie, rearBogie, 0);
     }
 
-    private static ModelSource readSource(JsonObject json, PackageArchive archive, String prefix,
-                                                  boolean smoothing, boolean cullFaces) throws IOException {
+    private ModelSource readSource(JsonObject json, PackageArchive archive, String prefix,
+                                   boolean smoothing, boolean cullFaces) throws IOException {
         if (json == null) throw new IOException("Missing model source");
         String model = GsonHelper.getAsString(json, "modelFile");
         if (!MqoModelInput.isSupported(model)) {
             throw new IOException("Only text MQO or MQOZ models are supported: " + model);
         }
-        var asset = archive.resolve(prefix, "minecraft:models/" + model);
+        var asset = resources.resolve(archive, prefix, "minecraft:models/" + model, null);
         PackageAsset renderer = null;
         if (json.has("rendererPath")) {
             String path = GsonHelper.getAsString(json, "rendererPath");
             if (path.isBlank()) throw new IOException("rendererPath must not be blank");
             renderer = archive.resolve(prefix, "minecraft:" + path);
         }
-        var scriptOptions = RtmScriptProfiles.vehicle(prefix, asset, renderer, json);
+        var scriptOptions = RtmScriptProfiles.vehicle(prefix, model, renderer, json);
         var textures = new HashMap<String, ModelTexture>();
         for (var element : GsonHelper.getAsJsonArray(json, "textures")) {
             var texture = element.getAsJsonArray();
@@ -413,13 +443,13 @@ final class RtmVehicleAdapter {
             textures.put(material, new ModelTexture(image, flags.contains("AlphaBlend"), lights));
         }
         return new ModelSource(asset, textures, readMaterialRenderModes(json, model), smoothing, cullFaces,
-                ModelSource.Format.MQO, ModelSource.MQO_SCALE, renderer, scriptOptions);
+                ModelSource.Format.MQO, ModelSource.MQO_SCALE, renderer, scriptOptions, List.of());
     }
 
-    private static PackageAsset resolveTexture(PackageArchive archive, String prefix, String path,
-                                               PackageAsset model, String material, String fallback) throws IOException {
+    private PackageAsset resolveTexture(PackageArchive archive, String prefix, String path,
+                                        PackageAsset model, String material, String fallback) throws IOException {
         try {
-            return archive.resolve(prefix, path);
+            return resources.resolve(archive, prefix, path, model);
         } catch (FileNotFoundException exception) {
             LOGGER.warn("RTM {} material '{}': {}; {}", model, material, exception.getMessage(), fallback);
             return null;

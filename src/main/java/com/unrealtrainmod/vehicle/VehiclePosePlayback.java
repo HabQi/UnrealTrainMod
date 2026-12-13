@@ -66,6 +66,8 @@ public final class VehiclePosePlayback {
 
     private record State(VehiclePose pose, Motion velocity) {}
     private final ArrayList<VehiclePoseSnapshot> samples = new ArrayList<>();
+    private VehiclePose sampledPose;
+    private double sampledTime;
     private double correctionTime;
     private Motion error = Motion.ZERO, velocityError = Motion.ZERO;
     private VehiclePose.Bogie frontError, rearError;
@@ -81,6 +83,7 @@ public final class VehiclePosePlayback {
     public boolean accept(VehiclePoseSnapshot incoming, double time) {
         boolean reset = samples.isEmpty() || incoming.revision() != samples.getLast().revision();
         var old = reset ? null : state(time);
+        sampledPose = null;
         if (reset) samples.clear();
         else if (samples.getLast().tick() == incoming.tick()) samples.removeLast();
         samples.add(incoming);
@@ -99,7 +102,16 @@ public final class VehiclePosePlayback {
         return reset;
     }
 
-    public VehiclePose sample(double time) { return state(time).pose(); }
+    public VehiclePose sample(double time) {
+        if (sampledPose != null && time == sampledTime) return sampledPose;
+        var latest = samples.getLast();
+        // An unpredicted snapshot can still be interpolating or correcting a previous trajectory.
+        boolean settled = !latest.predicting() && time >= latest.tick()
+                && (frontError == null || time - correctionTime >= CORRECTION_TICKS);
+        sampledPose = settled ? latest.pose() : state(time).pose();
+        sampledTime = time;
+        return sampledPose;
+    }
 
     private State state(double time) {
         var base = raw(time);
@@ -118,15 +130,18 @@ public final class VehiclePosePlayback {
     private State raw(double time) {
         var first = samples.getFirst();
         if (time < first.tick()) return new State(first.pose(), Motion.ZERO);
-        for (int i = 1; i < samples.size(); i++) {
+        // Playback normally samples the last interval or predicts from the newest snapshot.
+        for (int i = samples.size() - 1; i > 0; i--) {
             var a = samples.get(i - 1);
             var b = samples.get(i);
-            if (time < b.tick()) return interpolate(a, b, time);
+            if (time >= b.tick()) break;
+            if (time >= a.tick()) return interpolate(a, b, time);
         }
         var latest = samples.getLast();
+        if (!latest.predicting()) return new State(latest.pose(), Motion.ZERO);
         double ahead = time - latest.tick();
         double elapsed = Math.clamp(ahead, 0, PREDICTION_TICKS);
-        var motion = latest.predicting() ? latest.motion() : Motion.ZERO;
+        var motion = latest.motion();
         return new State(withBody(latest.pose(), motion.scale(elapsed).apply(latest.pose().body())),
                 ahead <= PREDICTION_TICKS ? motion : Motion.ZERO);
     }

@@ -86,16 +86,24 @@ final class TextureAlpha {
         return triangleMask(vertices, a, b, c) == 0;
     }
 
+    boolean fullyOpaque(float[] vertices, int a, int b, int c) {
+        return triangleMask(vertices, a, b, c, true) == OPAQUE;
+    }
+
     private int triangleMask(float[] vertices, int a, int b, int c) {
+        return triangleMask(vertices, a, b, c, false);
+    }
+
+    private int triangleMask(float[] vertices, int a, int b, int c, boolean requireFull) {
         if (constantMask >= 0) return constantMask;
         float minU = Math.min(vertices[a * 8 + 3], Math.min(vertices[b * 8 + 3], vertices[c * 8 + 3]));
         float maxU = Math.max(vertices[a * 8 + 3], Math.max(vertices[b * 8 + 3], vertices[c * 8 + 3]));
         float minV = Math.min(vertices[a * 8 + 4], Math.min(vertices[b * 8 + 4], vertices[c * 8 + 4]));
         float maxV = Math.max(vertices[a * 8 + 4], Math.max(vertices[b * 8 + 4], vertices[c * 8 + 4]));
-        return mask(minU, minV, maxU, maxV);
+        return mask(minU, minV, maxU, maxV, requireFull);
     }
 
-    private int mask(float minU, float minV, float maxU, float maxV) {
+    private int mask(float minU, float minV, float maxU, float maxV, boolean requireFull) {
         // Inclusive texel bounds, expanded by one texel on each side. Long/double arithmetic avoids UV overflow.
         double x0 = Math.floor((double)minU * width) - 1;
         double y0 = Math.floor((double)minV * height) - 1;
@@ -108,11 +116,11 @@ final class TextureAlpha {
         int x = nx == width ? 0 : wrapped(x0, width);
         int y = ny == height ? 0 : wrapped(y0, height);
         int xEnd = Math.min(width, x + nx), yEnd = Math.min(height, y + ny);
-        int result = rectangle(x, y, xEnd, yEnd);
+        int result = rectangle(x, y, xEnd, yEnd, requireFull);
         int wrapX = nx - (xEnd - x), wrapY = ny - (yEnd - y);
-        if (wrapX > 0) result |= rectangle(0, y, wrapX, yEnd);
-        if (wrapY > 0) result |= rectangle(x, 0, xEnd, wrapY);
-        if (wrapX > 0 && wrapY > 0) result |= rectangle(0, 0, wrapX, wrapY);
+        if (wrapX > 0) result |= rectangle(0, y, wrapX, yEnd, requireFull);
+        if (wrapY > 0) result |= rectangle(x, 0, xEnd, wrapY, requireFull);
+        if (wrapX > 0 && wrapY > 0) result |= rectangle(0, 0, wrapX, wrapY, requireFull);
         return result;
     }
 
@@ -121,9 +129,12 @@ final class TextureAlpha {
         return (int)(remainder < 0 ? remainder + size : remainder);
     }
 
-    private int rectangle(int x0, int y0, int x1, int y1) {
+    private int rectangle(int x0, int y0, int x1, int y1, boolean requireFull) {
         int a = y0 * stride + x0, b = y0 * stride + x1;
         int c = y1 * stride + x0, d = y1 * stride + x1;
+        if (requireFull) {
+            return opaque[d] - opaque[b] - opaque[c] + opaque[a] == (x1 - x0) * (y1 - y0) ? OPAQUE : PARTIAL;
+        }
         return (partial[d] - partial[b] - partial[c] + partial[a] > 0 ? PARTIAL : 0)
                 | (opaque != null && opaque[d] - opaque[b] - opaque[c] + opaque[a] > 0 ? OPAQUE : 0);
     }

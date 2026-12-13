@@ -8,6 +8,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.vertex.BufferUploader;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.GpuModel;
 import com.unrealtrainmod.client.StaticModelShader;
@@ -79,6 +80,17 @@ public final class CachedItemRenderer extends BlockEntityWithoutLevelRenderer {
         int draws = 0;
         long triangles = 0;
         try {
+            if (context == ItemDisplayContext.GUI && model.guiIcon() != null) {
+                var sprite = model.guiIcon();
+                var type = RenderType.entityCutoutNoCull(sprite.atlasLocation());
+                var target = sprite.wrap(ItemRenderer.getFoilBufferDirect(buffers, type, true, stack.hasFoil()));
+                iconVertex(target, pose.last(), 0, 1, light, overlay);
+                iconVertex(target, pose.last(), 0, 0, light, overlay);
+                iconVertex(target, pose.last(), 1, 0, light, overlay);
+                iconVertex(target, pose.last(), 1, 1, light, overlay);
+                path = ItemRenderStats.Path.ICON;
+                return;
+            }
             var geometry = model.geometry();
             if (geometry == null || stack.hasFoil() || overlay != OverlayTexture.NO_OVERLAY) {
                 reason = geometry == null ? ItemRenderStats.Reason.GEOMETRY
@@ -171,6 +183,11 @@ public final class CachedItemRenderer extends BlockEntityWithoutLevelRenderer {
                 }
             }
         } finally { pose.popPose(); }
+    }
+
+    private static void iconVertex(VertexConsumer target, PoseStack.Pose pose, int x, int y, int light, int overlay) {
+        target.addVertex(pose, x, y, 0.5f).setColor(0xFFFFFFFF).setUv(x, 1 - y)
+                .setOverlay(overlay).setLight(light).setNormal(pose, 0, 0, 1);
     }
 
     private static void icon(Entry entry, PoseStack pose, MultiBufferSource buffers) {

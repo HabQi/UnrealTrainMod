@@ -18,7 +18,11 @@ public record VehiclePose(Body body, Bogie frontBogie, Bogie rearBogie) {
         public Quaternionf rotation() { return rotation(yaw, pitch); }
 
         public static Quaternionf rotation(float yaw, float pitch) {
-            return new Quaternionf().rotationY((float)Math.toRadians(-yaw)).rotateX((float)Math.toRadians(pitch));
+            return rotation(yaw, pitch, new Quaternionf());
+        }
+
+        public static Quaternionf rotation(float yaw, float pitch, Quaternionf dest) {
+            return dest.rotationY((float)Math.toRadians(-yaw)).rotateX((float)Math.toRadians(pitch));
         }
     }
 
@@ -61,16 +65,13 @@ public record VehiclePose(Body body, Bogie frontBogie, Bogie rearBogie) {
             return new Bogie(new TrackVector(offset.x(), offset.y(), offset.z()), 0, 0, 0, 1);
         }
         var bogie = part.role() == VehiclePartRole.FRONT_BOGIE ? frontBogie : rearBogie;
-        var pivot = part.pivot();
-        // Longitudinal placement comes from motionSpec sampling, not the static assembly's Z offset.
-        var local = new TrackVector(offset.x() - pivot.x(), offset.y() - pivot.y(), -pivot.z());
         var rotation = bogie.rotation();
-        var position = add(bogie.position, rotate(rotation, local));
+        var position = add(bogie.position, rotate(rotation, part.bogieOffset()));
         if (part.reversedBogie()) rotation.rotateY((float)Math.PI);
         return Bogie.of(position, rotation);
     }
 
-    /** All visible components and the entity-owning origin participate in area checks and selection. */
+    /** Conservative world bounds for area checks and selection broad phase. */
     public AABB bounds(VehicleDefinition definition) {
         var p = body.position;
         AABB result = new AABB(p.x(), p.y(), p.z(), p.x(), p.y(), p.z());

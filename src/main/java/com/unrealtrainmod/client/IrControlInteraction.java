@@ -63,7 +63,7 @@ public final class IrControlInteraction {
     private static boolean permitted(Hit hit) {
         var player = Minecraft.getInstance().player;
         if (player == null || hit.entity().isRemoved()
-                || ClientModelManager.INSTANCE.model(hit.entity().getModelId()) != hit.model()
+                || ClientModelManager.INSTANCE.model(hit.entity().getModelId(), hit.entity().getLivery()) != hit.model()
                 || !IrInteractionRules.inReach(player.getEyePosition(), hit.entity().getBoundingBox())) return false;
         boolean driving = TrainDrivingClient.state() != null && TrainDrivingClient.riddenVehicle() == hit.entity();
         return hit.control().readOnly() ? driving : driving || IrInteractionRules.holdingKey(player);
@@ -95,7 +95,7 @@ public final class IrControlInteraction {
         var area = new AABB(worldStart, worldEnd).inflate(IrInteractionRules.REACH);
         for (var entity : level.getEntitiesOfClass(TrainEntity.class, area)) {
             if (!IrInteractionRules.inReach(camera, entity.getBoundingBox())) continue;
-            var loaded = ClientModelManager.INSTANCE.model(entity.getModelId());
+            var loaded = ClientModelManager.INSTANCE.model(entity.getModelId(), entity.getLivery());
             if (loaded == null || loaded.ir() == IrVehicleDefinition.NONE) continue;
             var vehiclePose = com.unrealtrainmod.client.compat.iris.IrisCompat.active()
                     ? com.unrealtrainmod.client.compat.iris.IrisModelRenderer.vehiclePose(entity, partial) : entity.renderPose(partial);

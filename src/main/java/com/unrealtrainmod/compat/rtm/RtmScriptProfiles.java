@@ -45,9 +45,11 @@ public final class RtmScriptProfiles {
 
     private RtmScriptProfiles() {}
 
-    static VehicleOptions vehicle(String prefix, PackageAsset model, PackageAsset script, JsonObject config) {
+    static VehicleOptions vehicle(String prefix, String modelFile, PackageAsset script, JsonObject config) {
         if (script == null) return VehicleOptions.DEFAULT;
-        var defaults = BUILTIN.vehicles().getOrDefault(source(prefix, model, script), VehicleOptions.DEFAULT);
+        var source = new Source("assets/minecraft/models/" + modelFile.replace('\\', '/'),
+                script.entry().substring(prefix.length()));
+        var defaults = BUILTIN.vehicles().getOrDefault(source, VehicleOptions.DEFAULT);
         return new VehicleOptions(
                 VehicleProfile.valueOf(GsonHelper.getAsString(config, "utmScriptProfile", defaults.profile().name())),
                 State9Mode.valueOf(GsonHelper.getAsString(config, "utmScriptState9", defaults.state9().name())),

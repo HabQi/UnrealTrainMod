@@ -26,7 +26,7 @@ public final class PartSelection implements IntPredicate {
     }
 
     record Packed(PartSelection selection, long indexBytes) {}
-    private record CutoutKey(IndexedMesh mesh, ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided) {}
+    private record CutoutKey(IndexedMesh mesh, ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided, boolean decal) {}
     private final List<ModelPart> parts;
     private final List<RenderBatch> batches;
     private final List<RenderBatch> irisBatches;
@@ -63,9 +63,9 @@ public final class PartSelection implements IntPredicate {
                         && batch.category() == RenderCategory.CUTOUT && pending.mesh() == batch.mesh()
                         && pending.firstIndex() + pending.indexCount() == batch.firstIndex()
                         && pending.texture().equals(batch.texture()) && pending.mode() == batch.mode()
-                        && pending.doubleSided() == batch.doubleSided()) {
-                    pending = new RenderBatch(pending.mesh(), pending.firstIndex(), pending.indexCount() + batch.indexCount(),
-                            pending.texture(), pending.category(), pending.mode(), pending.doubleSided());
+                        && pending.doubleSided() == batch.doubleSided() && pending.decal() == batch.decal()) {
+                    pending = pending.cutoutRange(pending.mesh(), pending.firstIndex(),
+                            pending.indexCount() + batch.indexCount(), pending.decal()).withMaterialId(-1);
                 } else {
                     if (pending != null) batches.add(pending);
                     pending = batch;
@@ -91,9 +91,9 @@ public final class PartSelection implements IntPredicate {
             ranges.sort(Comparator.comparingInt(RenderBatch::firstIndex));
             RenderBatch pending = null;
             for (var range : ranges) {
-                if (pending != null && pending.firstIndex() + pending.indexCount() == range.firstIndex()) {
-                    pending = new RenderBatch(pending.mesh(), pending.firstIndex(), pending.indexCount() + range.indexCount(),
-                            pending.texture(), pending.category(), pending.mode(), pending.doubleSided());
+                if (pending != null && pending.decal() == range.decal() && pending.firstIndex() + pending.indexCount() == range.firstIndex()) {
+                    pending = pending.cutoutRange(pending.mesh(), pending.firstIndex(),
+                            pending.indexCount() + range.indexCount(), pending.decal()).withMaterialId(-1);
                 } else {
                     if (pending != null) batches.add(pending);
                     pending = range;
@@ -112,7 +112,7 @@ public final class PartSelection implements IntPredicate {
         long bytes = 0;
         for (var batch : batches) {
             if (batch.category() == RenderCategory.CUTOUT) {
-                var key = new CutoutKey(batch.mesh(), batch.texture(), batch.mode(), batch.doubleSided());
+                var key = new CutoutKey(batch.mesh(), batch.texture(), batch.mode(), batch.doubleSided(), batch.decal());
                 run.computeIfAbsent(key, ignored -> new ArrayList<>()).add(batch);
             } else {
                 bytes += packRun(run, packed, iris);
@@ -155,8 +155,7 @@ public final class PartSelection implements IntPredicate {
                 start = 0;
                 bytes += (long) count * Integer.BYTES;
             }
-            var combined = new RenderBatch(mesh, start, count, first.texture(), RenderCategory.CUTOUT,
-                    first.mode(), first.doubleSided());
+            var combined = first.cutoutRange(mesh, start, count, first.decal()).withMaterialId(-1);
             output.add(combined);
             if (contiguous) iris.add(combined);
         }

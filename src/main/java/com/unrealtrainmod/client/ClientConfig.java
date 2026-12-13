@@ -25,6 +25,20 @@ public final class ClientConfig {
         }
     }
 
+    public static final double LOD_HYSTERESIS_BLOCKS = 4.0;
+
+    public static final ModConfigSpec.DoubleValue VEHICLE_LOD_DISTANCE_SCALE = BUILDER
+            .comment("Scales vehicle LOD entry distances. At 1.0, switch to rigid and reduced detail at 32 and 64 blocks.",
+                    "Each return threshold stays 4 blocks below its scaled entry distance (60 and 28 blocks by default).")
+            .translation("unrealtrainmod.configuration.vehicleLodDistanceScale")
+            .defineInRange("vehicleLodDistanceScale", 1.0, 0.25, 4.0);
+
+    public static final ModConfigSpec.DoubleValue TRACK_LOD_DISTANCE_SCALE = BUILDER
+            .comment("Scales the track and turnout LOD entry distance. At 1.0, switch to reduced detail at 48 blocks.",
+                    "The return threshold stays 4 blocks below the scaled entry distance (44 blocks by default).")
+            .translation("unrealtrainmod.configuration.trackLodDistanceScale")
+            .defineInRange("trackLodDistanceScale", 1.0, 0.25, 4.0);
+
     public static final ModConfigSpec.IntValue MAX_PACKAGE_TEXTURE_SIZE = BUILDER
             .comment("Maximum longest edge of package base textures for vehicles, rails and wiring. Zero keeps original sizes.",
                     "Default 2048. Preserves aspect ratio, never enlarges images and uses nearest sampling to preserve alpha classes.",
@@ -47,6 +61,12 @@ public final class ClientConfig {
                     "Requires F3+T or a restart.")
             .translation("unrealtrainmod.configuration.eliminateContactFaces")
             .define("eliminateContactFaces", true);
+
+    public static final ModConfigSpec.BooleanValue VEHICLE_DECAL_OFFSET = BUILDER
+            .comment("Detect opaque paint overlays on fixed RTM body sides and bias their depth in the main view.",
+                    "Disable and reload to compare unsplit geometry. Requires F3+T or a restart.")
+            .translation("unrealtrainmod.configuration.vehicleDecalOffset")
+            .define("vehicleDecalOffset", true);
 
     public static final ModConfigSpec.IntValue VEHICLE_TEXTURE_PIXELS_MIB = BUILDER
             .comment("Soft CPU memory budget in MiB for decoded vehicle textures and Iris alpha variants. Default 256.",
@@ -102,16 +122,23 @@ public final class ClientConfig {
             .translation("unrealtrainmod.configuration.irisGeometryCacheMiB")
             .defineInRange("irisGeometryCacheMiB", 1024, 64, 4096);
 
+    public static final ModConfigSpec.IntValue IRIS_LIGHT_GEOMETRY_CACHE_MIB = BUILDER
+            .comment("Independent soft GPU geometry budget in MiB for Iris RTM light overlays, allocated on demand.",
+                    "Uses the same idle retention as base geometry. Changes apply without reloading models.")
+            .translation("unrealtrainmod.configuration.irisLightGeometryCacheMiB")
+            .defineInRange("irisLightGeometryCacheMiB", 256, 16, 4096);
+
     public static final ModConfigSpec.DoubleValue IRIS_GEOMETRY_CACHE_RETENTION_SECONDS = BUILDER
-            .comment("Minimum idle time in seconds before Iris base geometry can be evicted when over budget.",
+            .comment("Minimum idle time in seconds before Iris base or light geometry can be evicted over its own budget.",
                     "Keeps recently viewed models resident while turning the camera. Does not expire entries while under budget.",
                     "Current and previous frame geometry is always protected, including when set to zero.",
-                    "Changes apply without reloading models; the separate light cache is unchanged.")
+                    "Changes apply without reloading models.")
             .translation("unrealtrainmod.configuration.irisGeometryCacheRetentionSeconds")
             .defineInRange("irisGeometryCacheRetentionSeconds", 10.0, 0.0, 60.0);
 
     public static final ModConfigSpec.BooleanValue LOG_VEHICLE_INSTANCING_STATS = BUILDER
             .comment("Log five-second vehicle render windows for world and preview queues separately.",
+                    "Vehicle picking reports picks, tracked and candidate cars, boxes checked, hits, and mean/max CPU microseconds per pick.",
                     "Reports per-frame draw and instance counts, triangles multiplied by instance count, model counts,",
                     "instance bytes, and CPU entity/pose/submission/script/enqueue/opaque/translucent timings.",
                     "CPU scopes overlap: entity includes submission; submission includes scripts and enqueueing.",

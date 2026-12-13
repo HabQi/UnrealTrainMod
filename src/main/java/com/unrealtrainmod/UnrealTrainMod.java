@@ -118,7 +118,7 @@ public class UnrealTrainMod {
     public static final DeferredHolder<CreativeModeTab, CreativeModeTab> MOD_TAB = CREATIVE_MODE_TABS.register("example_tab", () -> CreativeModeTab.builder()
             .title(Component.translatable("itemGroup.unrealtrainmod"))
             .withTabsBefore(CreativeModeTabs.COMBAT)
-            .icon(() -> VEHICLE_PLACER.get().getDefaultInstance())
+            .icon(() -> VEHICLE.get().getDefaultInstance())
             .displayItems((parameters, output) -> {
                 output.accept(VEHICLE_PLACER.get());
                 output.accept(TRACK_BUILDER.get());

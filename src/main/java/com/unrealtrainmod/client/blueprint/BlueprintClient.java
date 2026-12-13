@@ -13,6 +13,7 @@ import com.unrealtrainmod.client.wiring.WiringRenderCache;
 import com.unrealtrainmod.item.BlueprintItem;
 import com.unrealtrainmod.item.BlueprintPlacerItem;
 import com.unrealtrainmod.network.payload.QuickTrackDraftPayload;
+import com.unrealtrainmod.registry.ModDataComponents;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WireData;
 import java.util.ArrayList;
@@ -24,9 +25,11 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.MutableComponent;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemContainerContents;
+import net.minecraft.world.level.Level;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.ClientTickEvent;
@@ -101,13 +104,27 @@ public final class BlueprintClient {
         return state != null && !state.getBoolean("Building") && renderedToken != null && state.hasUUID("Token")
                 && renderedToken.equals(state.getUUID("Token"));
     }
+
+    static boolean canEdit(int slot, ResourceKey<Level> dimension) {
+        var client = Minecraft.getInstance();
+        var player = client.player;
+        var level = client.level;
+        return player != null && level != null && level.dimension().equals(dimension) && player.isAlive()
+                && player.mayBuild() && player.getInventory().selected == slot && player.getMainHandItem().is(UnrealTrainMod.BLUEPRINT.get());
+    }
+
     private static void air(PlayerInteractEvent.RightClickItem e) {
         var mc = Minecraft.getInstance();
         var player = e.getEntity();
         if (!e.getLevel().isClientSide || player != mc.player || mc.screen != null || e.getHand() != InteractionHand.MAIN_HAND
                 || player.isShiftKeyDown() || !player.mayBuild()) return;
         if (e.getItemStack().is(UnrealTrainMod.BLUEPRINT.get())) {
-            mc.setScreen(new BlueprintEditorScreen(e.getItemStack(), player.getInventory().selected, e.getLevel().dimension()));
+            int slot = player.getInventory().selected;
+            var dimension = e.getLevel().dimension();
+            // Even an intentionally empty saved template has a blueprint component.
+            var saved = e.getItemStack().get(ModDataComponents.BLUEPRINT.get());
+            mc.setScreen(saved == null ? new BlueprintSetupScreen(slot, dimension)
+                    : new BlueprintEditorScreen(slot, dimension, saved));
         } else if (e.getItemStack().is(UnrealTrainMod.BLUEPRINT_PLACER.get())) {
             var loaded = blueprint();
             if (loaded.isEmpty()) {

@@ -26,17 +26,20 @@ public final class TrainPreviewWidget extends AbstractWidget implements AutoClos
     private final TrainPreviewRenderer renderer = new TrainPreviewRenderer();
     private final PreviewLoad load = new PreviewLoad();
     private ResourceLocation modelId;
+    private String livery = "";
+    private boolean liveryBar;
 
-    public TrainPreviewWidget(PreviewCamera camera, ResourceLocation modelId) {
+    public TrainPreviewWidget(PreviewCamera camera) {
         super(0, 0, 100, 100, Component.translatable("gui.unrealtrainmod.preview.title"));
         this.camera = camera;
-        setModel(modelId);
         setTooltip(Tooltip.create(Component.translatable("gui.unrealtrainmod.preview.help")));
     }
 
-    public void setModel(ResourceLocation id) {
+    public void setModel(ResourceLocation id, String livery, boolean liveryBar) {
         modelId = id;
-        var model = ClientModelManager.INSTANCE.model(id);
+        this.livery = livery;
+        this.liveryBar = liveryBar;
+        var model = ClientModelManager.INSTANCE.model(id, livery);
         load.selected(model != null);
         if (model != null) TrainModelRenderer.ready(model);
     }
@@ -46,14 +49,15 @@ public final class TrainPreviewWidget extends AbstractWidget implements AutoClos
     @Override
     protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         GuiTheme.recessedPanel(graphics, getX(), getY(), width, height, GuiTheme.WELL, false);
-        var model = ClientModelManager.INSTANCE.model(modelId);
+        var model = ClientModelManager.INSTANCE.model(modelId, livery);
         if (model == null) {
             load.selected(false);
             graphics.drawWordWrap(Minecraft.getInstance().font,
                     Component.translatable(modelId == null ? "gui.unrealtrainmod.models.no_packages" : "gui.unrealtrainmod.preview.missing"),
                     getX() + 8, getY() + 8, width - 16, modelId == null ? GuiTheme.MUTED : GuiTheme.ERROR);
         } else {
-            boolean ready = renderer.render(graphics, getX() + 1, getY() + 1, width - 2, height - 2, model, camera);
+            int sceneHeight = height - 2 - (liveryBar ? 26 : 0);
+            boolean ready = renderer.render(graphics, getX() + 1, getY() + 1, width - 2, sceneHeight, model, camera);
             load.displayed(modelId, ready);
             if (!ready) graphics.drawWordWrap(Minecraft.getInstance().font, Component.translatable("gui.unrealtrainmod.preview.loading"),
                     getX() + 8, getY() + 8, width - 16, GuiTheme.MUTED);

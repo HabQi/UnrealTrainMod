@@ -39,10 +39,12 @@ import java.util.UUID;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.AABB;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
@@ -59,8 +61,10 @@ import org.slf4j.LoggerFactory;
 public final class TrainManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(TrainManager.class);
     private static final int RECOVERY_RETRY_TICKS = 20;
+    private static final int MISSING_MEMBER_GRACE = 40;
     private static final Map<ServerLevel, TrainManager> LEVELS = new IdentityHashMap<>();
     private final ServerLevel level;
+    private final TrainChunkTickets chunkTickets;
     private final TrainDriverManager drivers;
     private final IrControlManager irControls;
     private final TrainPassengerManager passengers;
@@ -70,7 +74,8 @@ public final class TrainManager {
     // Recovery belongs to the consist, independently of individual entity tick ages.
     private final Set<UUID> restored = new HashSet<>();
     private final Set<UUID> pending = new HashSet<>();
-    private final Map<UUID, Long> recoveryRetries = new LinkedHashMap<>();
+    private final LinkedHashMap<UUID, Recovery> recoveryRetries = new LinkedHashMap<>();
+    private final Map<UUID, MissingMember> missingMembers = new HashMap<>();
     // Includes vehicles whose deferred registration has not run or has failed.
     private final Set<UUID> loadedVehicles = new LinkedHashSet<>();
     private TrainSavedData savedData;
@@ -92,8 +97,22 @@ public final class TrainManager {
                                 List<TrackOccupancyManager.Interval> intervals, TrackReservationManager.Query reservations) {}
     private record CouplerPair(TrainCarEnd referenceEnd, TrainCarEnd otherEnd, double distanceSquared) {}
 
+    private record ExpectedCar(TrainCarState member, double progress, ChunkPos origin, AABB bounds) {}
+    private record MissingMember(UUID vehicle, boolean waitingForReturn) {}
+    private record Forecast(TrainRouteWindow window, List<ExpectedCar> cars) {}
+
+    /** Only immutable member data and geometry are retained between attempts, never live entities. */
+    private static final class Recovery {
+        long retryAt;
+        Forecast forecast;
+        List<AABB> areas;
+        List<ExpectedCar> missing = List.of();
+        long readySince = -1;
+    }
+
     private TrainManager(ServerLevel level) {
         this.level = level;
+        this.chunkTickets = new TrainChunkTickets(level);
         this.irControls = new IrControlManager(level, this);
         this.drivers = new TrainDriverManager(level, this);
         this.passengers = new TrainPassengerManager(level, this);
@@ -187,6 +206,7 @@ public final class TrainManager {
         passengers.closeAll();
         drivers.closeAll();
         irControls.close();
+        chunkTickets.close();
         if (graph != null) {
             graph.removeSegmentListener(listener);
             graph.removeAssemblyListener(assemblyListener);
@@ -194,6 +214,7 @@ public final class TrainManager {
         }
         pending.clear();
         recoveryRetries.clear();
+        missingMembers.clear();
         loadedVehicles.clear();
         attached.clear();
         restored.clear();
@@ -257,7 +278,9 @@ public final class TrainManager {
     }
 
     private void put(TrainConsist train) {
+        chunkTickets.finishOperation(train.id());
         recoveryRetries.remove(train.id());
+        missingMembers.remove(train.id());
         trains.put(train.id(), train);
         for (var car : train.cars()) entityTrains.put(car.entityId(), train.id());
         savedData.put(train);
@@ -284,17 +307,22 @@ public final class TrainManager {
 
     private static List<TrackOccupancyManager.Interval> savedFootprint(TrainConsist train, TrackGraph tracks) {
         if (train.anchor() == null) return List.of();
+        var snapshot = savedSnapshot(train, tracks);
+        return TrackOccupancyManager.footprint(snapshot, snapshot.progress());
+    }
+
+    private static TrainConsist savedSnapshot(TrainConsist train, TrackGraph tracks) {
         if (train.cars().stream().anyMatch(car -> VehicleCatalog.find(car.modelId()) == null)) {
             throw new IllegalArgumentException("Missing saved vehicle model");
         }
         var snapshot = new TrainConsist(train.id(), train.cars(), train.configuredSpeed(), train.couplings());
-        snapshot.setWindow(TrainRouteWindow.initial(tracks, train.anchor(), train));
+        snapshot.setWindow(TrainRouteWindow.initial(tracks, snapshot.anchor(), snapshot));
         for (var car : train.cars()) {
             if (!TrainMotion.matchesAt(snapshot.window(), car, snapshot.progress() + car.offset())) {
                 throw new IllegalArgumentException("Saved member anchors disagree");
             }
         }
-        return TrackOccupancyManager.footprint(snapshot, snapshot.progress());
+        return snapshot;
     }
 
     private static List<TrackOccupancyManager.Interval> anchorFootprint(TrainConsist train, TrackGraph tracks) {
@@ -433,7 +461,9 @@ public final class TrainManager {
     }
 
     private void remove(TrainConsist train) {
+        chunkTickets.release(train.id());
         recoveryRetries.remove(train.id());
+        missingMembers.remove(train.id());
         occupancy.remove(train.id());
         trains.remove(train.id());
         restored.remove(train.id());
@@ -497,7 +527,10 @@ public final class TrainManager {
 
     public TrainCoupling.End couplingPeer(TrainEntity entity, TrainCarEnd end) {
         var train = registered(entity);
-        if (!train.couplingsReady()) throw new StateException(StopReason.CONSIST_NOT_READY);
+        if (!train.couplingsReady()) {
+            requireOperationReady(train);
+            throw new StateException(StopReason.CONSIST_NOT_READY);
+        }
         return train.peer(entity.getUUID(), end);
     }
 
@@ -534,16 +567,66 @@ public final class TrainManager {
         return trains.get(entityTrains.get(entityId));
     }
 
-    private List<TrainEntity> requireReady(TrainConsist train) {
-        if (drivers.hasDriver(train)) throw new StateException(StopReason.DRIVER_PRESENT);
-        return stoppedMembers(train);
-    }
-
-    private List<TrainEntity> stoppedMembers(TrainConsist train) {
+    private static void requireStopped(TrainConsist train) {
         if (train.running() || train.commandControlled() && train.commandTarget() != 0) {
             throw new StateException(StopReason.CONSIST_NOT_STOPPED);
         }
+    }
+
+    private List<TrainEntity> requireReady(TrainConsist train) {
+        if (drivers.hasDriver(train)) throw new StateException(StopReason.DRIVER_PRESENT);
+        requireStopped(train);
+        requireOperationReady(train);
         return readyMembers(train);
+    }
+
+    /** A direct interaction may wake a remote consist, but only recovery may run without another input. */
+    private void requireOperationReady(TrainConsist... participants) {
+        if (participants.length == 1 && isRestored(participants[0])) return;
+        var requested = new LinkedHashMap<UUID, Recovery>();
+        for (var train : participants) {
+            if (isRestored(train)) continue;
+            if (missingMembers.containsKey(train.id())) throw new StateException(StopReason.INCOMPLETE_CONSIST);
+            var reason = train.stopReason();
+            if (reason != StopReason.INCOMPLETE_CONSIST && reason != StopReason.UNLOADED_AREA && reason != StopReason.STOPPED) {
+                throw new StateException(reason);
+            }
+            if (train.anchor() == null) throw new StateException(StopReason.UNBOUND);
+            var recovery = recoveryRetries.get(train.id());
+            if (recovery == null || recovery.areas == null || !recovery.missing.isEmpty() && recovery.forecast == null) {
+                recovery = new Recovery();
+                locateMembers(train, recovery, false);
+            }
+            requested.put(train.id(), recovery);
+        }
+        if (requested.isEmpty()) return;
+        var areas = new LinkedHashMap<UUID, List<AABB>>();
+        for (var train : participants) {
+            var recovery = requested.get(train.id());
+            areas.put(train.id(), recovery == null ? currentAreas(loadedMembers(train)) : recovery.areas);
+        }
+        var result = chunkTickets.requestOperation(areas);
+        if (result == StopReason.OPERATION_LOADING) {
+            for (var entry : requested.entrySet()) {
+                if (recoveryRetries.put(entry.getKey(), entry.getValue()) != entry.getValue()) {
+                    chunkTickets.moved(entry.getKey());
+                    reportMissing(trains.get(entry.getKey()), entry.getValue().missing);
+                }
+            }
+        }
+        throw new StateException(result);
+    }
+
+    private void requireOperationAreas(Map<UUID, List<AABB>> coverage) {
+        boolean waiting = false;
+        for (var areas : coverage.values()) {
+            for (var area : areas) {
+                var failure = chunkTickets.areaFailure(area);
+                if (failure == StopReason.UNLOADED_AREA) waiting = true;
+                else if (failure != null) throw new StateException(failure);
+            }
+        }
+        if (waiting) throw new StateException(chunkTickets.requestOperation(coverage));
     }
 
     private List<TrainEntity> readyMembers(TrainConsist train) {
@@ -595,6 +678,7 @@ public final class TrainManager {
         boolean destroyed = reason != null && (reason.shouldDestroy() || reason == Entity.RemovalReason.CHANGED_DIMENSION);
         var oldWindow = train != null && isRestored(train) && !train.routeDirty() ? train.window() : null;
         if (train != null) {
+            recoveryRetries.remove(train.id());
             stop(train, StopReason.INCOMPLETE_CONSIST);
             train.clearRoute();
         }
@@ -664,14 +748,26 @@ public final class TrainManager {
                 }
             }
             if (part.window() != null) occupancy.update(part.id(), TrackOccupancyManager.footprint(part, part.progress()));
-            if (ready) restored.add(part.id());
+            if (ready) {
+                restored.add(part.id());
+                chunkTickets.update(part, true);
+            }
             sync(part);
         }
     }
 
     public TrainConsist info(TrainEntity entity) {
         var train = state(entity);
-        if (attached.add(entity.getUUID())) restore(train);
+        if (attached.add(entity.getUUID())) {
+            var missing = missingMembers.get(train.id());
+            if (missing != null && missing.vehicle().equals(entity.getUUID())) missingMembers.remove(train.id());
+            var recovery = recoveryRetries.get(train.id());
+            if (recovery != null && train.stopReason() == StopReason.INCOMPLETE_CONSIST) {
+                // Coalesce a burst of chunk joins before resolving the final consist.
+                recovery.retryAt = level.getGameTime();
+                recovery.readySince = -1;
+            } else restore(train);
+        }
         if (isRestored(train) && !train.routeDirty()) {
             try {
                 maintainWindow(train, loadedMembers(train));
@@ -726,7 +822,9 @@ public final class TrainManager {
             candidate.setWindow(window);
             checkCheckpoint(candidate, calculate(candidate, entities, candidate.progress()));
             train.setWindow(window);
-            occupancy.update(train.id(), TrackOccupancyManager.footprint(train, train.progress()));
+            if (trains.get(train.id()) == train) {
+                occupancy.update(train.id(), TrackOccupancyManager.footprint(train, train.progress()));
+            }
         } catch (IllegalArgumentException exception) {
             throw new StateException(StopReason.TRACK_CHANGED, exception);
         }
@@ -734,12 +832,17 @@ public final class TrainManager {
 
     private CarCandidate solveCar(TrainConsist train, TrainCarState car, TrainEntity entity, double progress,
                                   VehicleDefinition model) {
+        var solved = solvePose(train, car, progress, model);
+        return new CarCandidate(car, entity, progress, solved.pose(), TrainMotion.anchor(train.route(), train.sampler(), progress, car.direction()),
+                protectedArea(model, solved));
+    }
+
+    private static VehiclePoseSolver.Result solvePose(TrainConsist train, TrainCarState car, double progress,
+                                                      VehicleDefinition model) {
         var spec = model.motionSpec();
         var solved = VehiclePoseSolver.solve(train.sampler(), progress, spec, car.direction());
         if (solved.failure() != null) throw new StateException(poseFailure(solved.failure()));
-        var pose = solved.pose();
-        return new CarCandidate(car, entity, progress, pose, TrainMotion.anchor(train.route(), train.sampler(), progress, car.direction()),
-                protectedArea(model, solved));
+        return solved;
     }
 
     private Candidate calculate(TrainConsist train, List<TrainEntity> entities, double progress) {
@@ -805,16 +908,21 @@ public final class TrainManager {
     private TrackReservationManager.Query check(TrainConsist train, List<AABB> areas, List<TrackOccupancyManager.Interval> intervals,
                                                 double at, TrackTraversalContext context) {
         for (var area : areas) {
-            var failure = areaFailure(area);
+            var failure = chunkTickets.areaFailure(area);
             if (failure != null) throw new StateException(failure);
         }
-        if (!train.window().pathsEnabledAt(graph, train, at, context)) {
-            throw new StateException(StopReason.TURNOUT_ROUTE_UNAVAILABLE);
-        }
+        checkPath(train, at, context);
         return reservations.query(areas, intervals);
     }
 
+    private void checkPath(TrainConsist train, double at, TrackTraversalContext context) {
+        if (!train.window().pathsEnabledAt(graph, train, at, context)) {
+            throw new StateException(StopReason.TURNOUT_ROUTE_UNAVAILABLE);
+        }
+    }
+
     private void saveCandidate(TrainConsist train, Candidate candidate, List<TrackOccupancyManager.Interval> intervals) {
+        chunkTickets.moved(train.id());
         var members = candidate.cars().stream().map(car -> car.member().withAnchor(car.anchor())).toList();
         if (!members.equals(train.cars())) {
             train.setCars(members);
@@ -844,10 +952,14 @@ public final class TrainManager {
     }
 
     private void stop(TrainConsist train, StopReason reason) {
-        if (reason != StopReason.UNLOADED_AREA) recoveryRetries.remove(train.id());
+        if (reason != StopReason.UNLOADED_AREA && reason != StopReason.INCOMPLETE_CONSIST) {
+            recoveryRetries.remove(train.id());
+            missingMembers.remove(train.id());
+        }
         if (reason == StopReason.INCOMPLETE_CONSIST || reason == StopReason.MEMBER_MISMATCH || reason == StopReason.MISSING_MODEL) {
             restored.remove(train.id());
         }
+        if (!isRestored(train) && !recoveryRetries.containsKey(train.id())) chunkTickets.release(train.id());
         boolean keepDriver = reason == StopReason.END_OF_ROUTE && drivers.hasDriver(train);
         train.stop(reason, keepDriver);
         if (keepDriver) drivers.stoppedAtEnd(train);
@@ -855,12 +967,16 @@ public final class TrainManager {
         sync(train);
     }
 
-    /** Recovery never moves a subset of the consist; only unavailable areas are retried automatically. */
+    private static boolean needsRelocation(TrainRouteWindow window, TrainCarState member, double progress, TrainEntity entity) {
+        return entity.hasInvalidAnchor() || !TrainMotion.matchesAt(window, member.withAnchor(entity.getRailAnchor()), progress);
+    }
+
+    /** Recovery never moves a subset of the consist. Only the final live candidate can commit. */
     private StopReason restore(TrainConsist train) {
-        boolean waiting = recoveryRetries.remove(train.id()) != null;
         restored.remove(train.id());
         train.stop(StopReason.STOPPED);
         train.clearRoute();
+        var coverage = new ArrayList<AABB>(train.cars().size());
         try {
             var entities = loadedMembers(train);
             prepare(train, entities);
@@ -869,10 +985,12 @@ public final class TrainManager {
             var areas = new ArrayList<AABB>(entities.size());
             var relocate = new ArrayList<Boolean>(entities.size());
             for (var car : candidate.cars()) {
-                boolean move = car.entity().hasInvalidAnchor()
-                        || !TrainMotion.matchesAt(train.window(), car.member().withAnchor(car.entity().getRailAnchor()), car.progress());
+                boolean move = needsRelocation(train.window(), car.member(), car.progress(), car.entity());
+                var current = TrackReservationManager.area(car.entity());
                 relocate.add(move);
-                areas.add(move ? car.bounds() : TrackReservationManager.area(car.entity()));
+                areas.add(move ? car.bounds() : current);
+                coverage.add(current);
+                if (move) coverage.add(car.bounds());
             }
             reservations.refreshLoaded();
             var intervals = TrackOccupancyManager.footprint(train, candidate.progress());
@@ -892,14 +1010,24 @@ public final class TrainManager {
             reservations.releaseOutside(memberIds(train), areas, intervals);
             train.dynamics().resetBrakes(train.cars());
             restored.add(train.id());
+            missingMembers.remove(train.id());
+            if (recoveryRetries.remove(train.id()) != null) {
+                LOGGER.info("Consist {} recovery completed ({} vehicles)", train.id(), train.cars().size());
+            }
             sync(train);
             return null;
         } catch (StateException exception) {
-            stop(train, exception.reason());
             if (exception.reason() == StopReason.UNLOADED_AREA) {
-                recoveryRetries.put(train.id(), level.getGameTime() + RECOVERY_RETRY_TICKS);
-                if (!waiting) LOGGER.debug("Consist {} recovery waiting for entity-ticking chunks", train.id());
+                var recovery = new Recovery();
+                recovery.retryAt = level.getGameTime() + RECOVERY_RETRY_TICKS;
+                recovery.areas = coverage;
+                var previous = recoveryRetries.put(train.id(), recovery);
+                if (previous == null || previous.forecast != null) {
+                    LOGGER.debug("Consist {} recovery waiting for entity-ticking chunks", train.id());
+                }
+                if (previous == null || !coverage.equals(previous.areas)) chunkTickets.moved(train.id());
             }
+            stop(train, exception.reason());
             return exception.reason();
         }
     }
@@ -966,33 +1094,60 @@ public final class TrainManager {
         return activate(train, entity, train.configuredSpeed());
     }
 
-    /** Validates/refreshes the route without replacing current speed or control inputs. */
+    /** Planning may depend on a new target. Publish that target only after the entire sweep is ready. */
     private StopReason activate(TrainConsist train, TrainEntity entity, Double commandTarget) {
-        attached.add(entity.getUUID());
-        if (!isRestored(train)) {
-            var failure = restore(train);
-            if (failure != null) return failure;
-        }
-        if (commandTarget != null) train.startCommand(commandTarget);
+        boolean braking = commandTarget != null && commandTarget == 0;
         try {
+            if (braking) {
+                attached.add(entity.getUUID());
+                if (!isRestored(train)) {
+                    var failure = restore(train);
+                    if (failure != null) return failure;
+                }
+            } else requireOperationReady(train);
             var entities = loadedMembers(train);
-            if (train.routeDirty()) prepare(train, entities);
-            maintainWindow(train, entities);
-            var candidate = calculate(train, entities, train.progress());
-            checkCheckpoint(train, candidate);
+            var plan = train.activationPreview(commandTarget);
+            if (plan.routeDirty()) prepare(plan, entities);
+            maintainWindow(plan, entities);
+            var candidate = calculate(plan, entities, plan.progress());
+            checkCheckpoint(plan, candidate);
             var actual = candidate.areas();
             var areas = swept(currentAreas(entities), actual);
+            if (!braking) {
+                checkPath(plan, candidate.progress(), TrainRouteWindow.context(plan, true));
+                requireOperationAreas(Map.of(train.id(), areas));
+            }
             reservations.refreshLoaded();
-            var intervals = TrackOccupancyManager.footprint(train, candidate.progress());
-            check(train, areas, intervals, candidate.progress(), true);
-            reservations.acquire(memberIds(train), areas, intervals);
+            var intervals = TrackOccupancyManager.footprint(plan, candidate.progress());
+            var protection = braking ? check(plan, areas, intervals, candidate.progress(), true)
+                    : reservations.query(areas, intervals);
+            protection.acquire(memberIds(train));
+            train.setWindow(plan.window());
+            if (commandTarget != null) {
+                if (!braking && train.configuredSpeed() != commandTarget) {
+                    train.setConfiguredSpeed(commandTarget);
+                    savedData.setDirty();
+                }
+                train.startCommand(commandTarget);
+            }
             commit(train, candidate, intervals, true);
             reservations.releaseOutside(memberIds(train), actual, intervals);
+            chunkTickets.finishOperation(train.id());
             return null;
         } catch (StateException exception) {
-            stop(train, exception.reason());
+            if (braking || isRestored(train) && exception.reason() != StopReason.OPERATION_LOADING
+                    && exception.reason() != StopReason.OPERATION_CHUNK_LIMIT) stop(train, exception.reason());
             return exception.reason();
         }
+    }
+
+    boolean preparePassenger(TrainEntity entity) {
+        var train = registered(entity);
+        requireOperationReady(train);
+        if (train.routeDirty()) return false;
+        requireOperationAreas(Map.of(train.id(), currentAreas(loadedMembers(train))));
+        chunkTickets.finishOperation(train.id());
+        return true;
     }
 
     TrainConsist prepareDriving(TrainEntity entity) {
@@ -1004,6 +1159,7 @@ public final class TrainManager {
 
     public void stop(TrainEntity entity) {
         var train = info(entity);
+        chunkTickets.finishOperation(train.id());
         stop(train, isRestored(train) ? StopReason.STOPPED : train.stopReason());
     }
 
@@ -1013,10 +1169,6 @@ public final class TrainManager {
         }
         var train = state(entity);
         if (drivers.hasDriver(train)) return StopReason.DRIVER_PRESENT;
-        if (speed != 0) {
-            train.setConfiguredSpeed(speed);
-            savedData.setDirty();
-        }
         return activate(train, entity, speed);
     }
 
@@ -1046,9 +1198,13 @@ public final class TrainManager {
         try {
             var train = registered(entity);
             var selected = train.member(entity.getUUID());
-            if (selected.modelId().equals(modelId)) return null;
             var entities = requireReady(train);
             if (entities.stream().anyMatch(Entity::isVehicle)) return StopReason.PASSENGER_PRESENT;
+            if (selected.modelId().equals(modelId)) {
+                requireOperationAreas(Map.of(train.id(), currentAreas(entities)));
+                chunkTickets.finishOperation(train.id());
+                return null;
+            }
 
             var newSpec = model.motionSpec();
             double[] shifts = new double[2];
@@ -1107,7 +1263,9 @@ public final class TrainManager {
             var intervals = TrackOccupancyManager.footprint(changed, reference);
             var sweptIntervals = new ArrayList<>(occupancy.intervals(train.id()));
             sweptIntervals.addAll(intervals);
-            var protection = check(changed, areas, sweptIntervals, reference, TrainRouteWindow.context(train, false));
+            checkPath(changed, reference, TrainRouteWindow.context(train, false));
+            requireOperationAreas(Map.of(train.id(), areas));
+            var protection = reservations.query(areas, sweptIntervals);
 
             var owners = memberIds(train);
             protection.acquire(owners);
@@ -1122,6 +1280,7 @@ public final class TrainManager {
                 car.entity().setOldPosAndRot();
             }
             reservations.releaseOutside(owners, candidate.areas(), intervals);
+            chunkTickets.finishOperation(train.id());
             return null;
         } catch (StateException exception) {
             return exception.reason();
@@ -1159,27 +1318,26 @@ public final class TrainManager {
             var motion = TrainMotion.prepare(train);
             double target = train.progress() + (forward ? 0.5 : -0.5) * train.member(entity.getUUID()).direction();
             if (!motion.range().contains(target)) return StopReason.END_OF_ROUTE;
-            var previous = currentAreas(entities);
-            var areas = new ArrayList<>(previous);
+            var areas = new ArrayList<>(currentAreas(entities));
             double progress = train.progress();
             var context = TrainRouteWindow.context(train, false);
-            MovementStep step;
+            Candidate candidate;
             do {
                 double next = TrainMotion.nextStep(train.route(), train.sampler(), motion.sampleOffsets(), progress, target);
                 if (train.window().turnoutMovement(graph).requiresThrow(motion, progress, next)) {
                     return StopReason.TURNOUT_ROUTE_UNAVAILABLE;
                 }
-                step = calculateStep(train, entities, previous, next, motion, context);
-                for (int i = 0; i < areas.size(); i++) areas.set(i, areas.get(i).minmax(step.actual().get(i)));
-                previous = step.actual();
+                candidate = calculate(train, entities, next, motion);
+                checkPath(train, next, context);
+                for (int i = 0; i < areas.size(); i++) areas.set(i, areas.get(i).minmax(candidate.cars().get(i).bounds()));
                 progress = next;
             } while (progress != target);
-            var candidate = step.candidate();
+            requireOperationAreas(Map.of(train.id(), areas));
             var intervals = motion.footprint(target);
-            var query = check(train, areas, intervals, target, false);
-            query.acquire(memberIds(train));
+            reservations.query(areas, intervals).acquire(memberIds(train));
             commit(train, candidate, intervals, true);
             reservations.releaseOutside(memberIds(train), candidate.areas(), intervals);
+            chunkTickets.finishOperation(train.id());
             tryAutoCouple(train, autoCouplingVehicles());
             return null;
         } catch (StateException exception) {
@@ -1197,20 +1355,26 @@ public final class TrainManager {
             var first = registered(reference);
             var second = registered(other);
             if (first == second) return StopReason.COUPLING_REJECTED;
-            List<TrainEntity> firstEntities, secondEntities;
-            if (automatic) {
-                firstEntities = readyMembers(first);
-                secondEntities = readyMembers(second);
-            } else {
-                firstEntities = requireReady(first);
-                secondEntities = requireReady(second);
+            if (!automatic) {
+                if (drivers.hasDriver(first) || drivers.hasDriver(second)) return StopReason.DRIVER_PRESENT;
+                requireStopped(first);
+                requireStopped(second);
             }
-            var firstSpec = VehicleCatalog.find(reference.getModelId()).motionSpec();
-            var secondSpec = VehicleCatalog.find(other.getModelId()).motionSpec();
+            var firstModel = VehicleCatalog.find(reference.getModelId());
+            var secondModel = VehicleCatalog.find(other.getModelId());
+            if (firstModel == null || secondModel == null) return StopReason.MISSING_MODEL;
+            var firstSpec = firstModel.motionSpec();
+            var secondSpec = secondModel.motionSpec();
             double gap = Math.max(firstSpec.defaultCouplerGap(), secondSpec.defaultCouplerGap());
-            var pairs = couplingPairs(reference, other, first, second, automatic);
+            var pairs = couplingPairs(reference, other, first, second, firstSpec, secondSpec, automatic);
             // Stable sorting retains rear/rear, rear/front, front/rear, front/front order for ties.
             pairs.sort(Comparator.comparingDouble(CouplerPair::distanceSquared));
+            if (pairs.isEmpty() || !(pairs.getFirst().distanceSquared() <= (gap + 1) * (gap + 1))) {
+                return StopReason.COUPLING_REJECTED;
+            }
+            if (!automatic) requireOperationReady(first, second);
+            var firstEntities = readyMembers(first);
+            var secondEntities = readyMembers(second);
             StopReason failure = StopReason.COUPLING_REJECTED;
             for (var pair : pairs) {
                 if (!(pair.distanceSquared() <= (gap + 1) * (gap + 1))) continue;
@@ -1220,7 +1384,7 @@ public final class TrainManager {
                 } catch (StateException exception) {
                     reason = exception.reason();
                 }
-                if (reason == null) return null;
+                if (reason == null || reason == StopReason.OPERATION_LOADING || reason == StopReason.OPERATION_CHUNK_LIMIT) return reason;
                 if (failure == StopReason.COUPLING_REJECTED) failure = reason;
             }
             return failure;
@@ -1275,7 +1439,13 @@ public final class TrainManager {
         var actual = currentAreas(entities);
         var alignment = swept(actual, candidate.areas());
         var intervals = TrackOccupancyManager.footprint(combined, candidate.progress());
-        var protection = check(combined, alignment, intervals);
+        var incomingAreas = automatic ? null : new ArrayList<>(alignment.subList(firstEntities.size(), alignment.size()));
+        TrackReservationManager.Query protection;
+        if (automatic) protection = check(combined, alignment, intervals);
+        else {
+            checkPath(combined, combined.progress(), TrainRouteWindow.context(combined, false));
+            protection = reservations.query(alignment, intervals);
+        }
 
         // All incoming members move by the same route translation, including reversed members.
         var moving = new TrainConsist(second.id(), incoming, second.configuredSpeed() * direction, second.couplings());
@@ -1285,12 +1455,12 @@ public final class TrainManager {
         if (accepted < motion.range().min() && TrainMotion.sameDistance(accepted, motion.range().min())) accepted = motion.range().min();
         else if (accepted > motion.range().max() && TrainMotion.sameDistance(accepted, motion.range().max())) accepted = motion.range().max();
         double destination = combined.progress();
-        var previous = currentAreas(secondEntities);
+        var previous = actual.subList(firstEntities.size(), actual.size());
         // Validate the start as well: a saved visual pose may differ from the route solution.
         var start = calculate(moving, secondEntities, accepted, motion);
         var startSweep = swept(previous, start.areas());
-        var startIntervals = couplingFootprint(combined, first.cars().size(), accepted - destination);
-        check(combined, startSweep, startIntervals);
+        if (automatic) check(combined, startSweep, couplingFootprint(combined, first.cars().size(), accepted - destination));
+        else incomingAreas.addAll(startSweep);
         previous = start.areas();
         var turnoutMovement = combined.window().turnoutMovement(graph);
         while (accepted != destination) {
@@ -1298,10 +1468,13 @@ public final class TrainManager {
             if (turnoutMovement.requiresThrow(motion, accepted, next)) return StopReason.TURNOUT_ROUTE_UNAVAILABLE;
             var step = calculate(moving, secondEntities, next, motion);
             var sweep = swept(previous, step.areas());
-            var footprint = couplingFootprint(combined, first.cars().size(), next - destination);
-            check(combined, sweep, footprint);
+            if (automatic) check(combined, sweep, couplingFootprint(combined, first.cars().size(), next - destination));
+            else incomingAreas.addAll(sweep);
             previous = step.areas();
             accepted = next;
+        }
+        if (!automatic) {
+            requireOperationAreas(Map.of(first.id(), alignment.subList(0, firstEntities.size()), second.id(), incomingAreas));
         }
         protection.acquire(memberIds(combined));
         remove(first);
@@ -1320,6 +1493,7 @@ public final class TrainManager {
             for (var end : TrainCarEnd.values()) car.entity().setCouplingEnabled(end, false);
         }
         restored.add(combined.id());
+        chunkTickets.update(combined, true);
         reservations.releaseOutside(memberIds(combined), candidate.areas(), intervals);
         if (automatic) drivers.coupled(first, second, combined);
         couplingSound(reference, pair.referenceEnd(), other, pair.otherEnd());
@@ -1353,22 +1527,26 @@ public final class TrainManager {
     public StopReason uncouple(TrainEntity member, TrainCarEnd end) {
         try {
             var train = registered(member);
-            if (!train.couplingsReady()) return StopReason.CONSIST_NOT_READY;
+            requireStopped(train);
             var selected = new TrainCoupling.End(member.getUUID(), end);
-            var peer = train.peer(member.getUUID(), end);
+            var peer = couplingPeer(member, end);
             if (peer == null) return StopReason.NOT_COUPLED;
-            var members = stoppedMembers(train);
+            requireOperationReady(train);
+            var members = readyMembers(train);
             var peerEntity = members.stream().filter(entity -> entity.getUUID().equals(peer.vehicle())).findFirst()
                     .orElseThrow(() -> new StateException(StopReason.CONSIST_NOT_READY));
             var links = train.couplings().stream().filter(link -> link.peer(selected) == null).toList();
             var parts = partition(train, train.cars(), links, train.window());
+            var areas = new ArrayList<>(currentAreas(members));
             // Validate both new coordinate frames before changing identity or driver ownership.
             for (var part : parts) {
                 var partEntities = part.cars().stream().map(car -> (TrainEntity) level.getEntity(car.entityId())).toList();
                 var candidate = calculate(part, partEntities, part.progress());
                 checkCheckpoint(part, candidate);
-                check(part, candidate.areas(), TrackOccupancyManager.footprint(part, part.progress()));
+                checkPath(part, part.progress(), TrainRouteWindow.context(part, false));
+                areas.addAll(candidate.areas());
             }
+            requireOperationAreas(Map.of(train.id(), areas));
             installParts(train, parts, true);
             reservations.refreshLoaded();
             member.setCouplingEnabled(end, false);
@@ -1380,21 +1558,12 @@ public final class TrainManager {
         }
     }
 
-    /** Rail-relative coupling reference shared by item interaction and manual/automatic coupling. */
+    /** Rail-relative reference for manual and automatic coupling. */
     private static TrackVector coupler(TrainEntity entity, VehicleMotionSpec spec, TrainCarEnd end) {
         // Undo the solver's model-origin lift in body space, including its rotation on slopes.
         var local = VehiclePose.Body.rotation(entity.getYRot(), entity.getXRot())
                 .transform(new Vector3f(0, (float) -spec.trackDatum(), (float) end.offset(spec)));
         return new TrackVector(entity.getX() + local.x, entity.getY() + local.y, entity.getZ() + local.z);
-    }
-
-    public static TrainCarEnd nearestCoupler(TrainEntity entity, net.minecraft.world.phys.Vec3 position) {
-        var model = VehicleCatalog.find(entity.getModelId());
-        if (model == null) throw new StateException(StopReason.MISSING_MODEL);
-        var front = coupler(entity, model.motionSpec(), TrainCarEnd.FRONT);
-        var rear = coupler(entity, model.motionSpec(), TrainCarEnd.REAR);
-        return distanceSquared(front, position.x, position.y, position.z) <= distanceSquared(rear, position.x, position.y, position.z)
-                ? TrainCarEnd.FRONT : TrainCarEnd.REAR;
     }
 
     private static double distanceSquared(TrackVector point, double x, double y, double z) {
@@ -1403,9 +1572,8 @@ public final class TrainManager {
     }
 
     private static ArrayList<CouplerPair> couplingPairs(TrainEntity reference, TrainEntity other,
-                                                       TrainConsist first, TrainConsist second, boolean automatic) {
-        var firstSpec = VehicleCatalog.find(reference.getModelId()).motionSpec();
-        var secondSpec = VehicleCatalog.find(other.getModelId()).motionSpec();
+                                                       TrainConsist first, TrainConsist second,
+                                                       VehicleMotionSpec firstSpec, VehicleMotionSpec secondSpec, boolean automatic) {
         var pairs = new ArrayList<CouplerPair>(4);
         for (var a : new TrainCarEnd[]{TrainCarEnd.REAR, TrainCarEnd.FRONT}) {
             if (first.peer(reference.getUUID(), a) != null) continue;
@@ -1448,7 +1616,8 @@ public final class TrainManager {
         var firstSpec = VehicleCatalog.find(firstEntity.getModelId()).motionSpec();
         var secondSpec = VehicleCatalog.find(secondEntity.getModelId()).motionSpec();
         double radius = Math.max(firstSpec.defaultCouplerGap(), secondSpec.defaultCouplerGap()) + 1 + extra;
-        return couplingPairs(firstEntity, secondEntity, first, second, true).stream().anyMatch(pair -> pair.distanceSquared() <= radius * radius);
+        return couplingPairs(firstEntity, secondEntity, first, second, firstSpec, secondSpec, true).stream()
+                .anyMatch(pair -> pair.distanceSquared() <= radius * radius);
     }
 
     private boolean tryAutoCouple(TrainConsist train, List<TrainEntity> vehicles) {
@@ -1464,6 +1633,7 @@ public final class TrainManager {
 
     private void trackChanged(TrackSegmentChange change) {
         var segment = change.segment();
+        invalidateForecasts(window -> window.usesNode(segment.startNodeId()) || window.usesNode(segment.endNodeId()));
         drivers.trackChanged(segment);
         for (var train : trains.values()) {
             if (change.type() == TrackSegmentChange.Type.REMOVED
@@ -1480,6 +1650,7 @@ public final class TrainManager {
         reservations.indexAssembly(assembly);
         Long previous = assemblyRevisions.put(assembly.id(), assembly.revision());
         if (previous == null || previous == assembly.revision()) return;
+        invalidateForecasts(window -> assembly.ports().values().stream().anyMatch(port -> window.usesNode(port.nodeId())));
         drivers.assemblyChanged(assembly);
         for (var train : trains.values()) {
             if (train.routeDirty() || assembly.ports().values().stream().noneMatch(port -> train.usesNode(port.nodeId()))) continue;
@@ -1492,6 +1663,7 @@ public final class TrainManager {
     }
 
     private void assemblyRemoved(TrackAssemblyInstance assembly) {
+        invalidateForecasts(window -> assembly.ports().values().stream().anyMatch(port -> window.usesNode(port.nodeId())));
         drivers.assemblyChanged(assembly);
         reservations.removeAssembly(assembly);
         assemblyRevisions.remove(assembly.id());
@@ -1503,34 +1675,197 @@ public final class TrainManager {
         reservations.refreshLoaded();
     }
 
-    /** Retry at most one complete consist per normal tick, in waiting order. */
-    private void retryRecovery() {
-        TrainConsist retry = null;
-        long now = level.getGameTime();
-        for (var iterator = recoveryRetries.entrySet().iterator(); iterator.hasNext();) {
+    private void invalidateForecasts(Predicate<TrainRouteWindow> affected) {
+        for (var recovery : recoveryRetries.values()) {
+            if (recovery.forecast != null && affected.test(recovery.forecast.window())) {
+                recovery.forecast = null;
+                recovery.readySince = -1;
+            }
+        }
+    }
+
+    /** Discover from registered vehicles, never from the entire saved rail network. */
+    private void discoverRecoveries() {
+        // A remote command must not reset a confirmed absence just because nobody is nearby.
+        for (var iterator = missingMembers.entrySet().iterator(); iterator.hasNext();) {
             var entry = iterator.next();
-            var train = trains.get(entry.getKey());
-            if (train == null || isRestored(train) || train.stopReason() != StopReason.UNLOADED_AREA) {
-                iterator.remove();
-            } else if (entry.getValue() <= now) {
-                retry = train;
+            var missing = entry.getValue();
+            boolean nearby = chunkTickets.nearby(trains.get(entry.getKey()));
+            if (missing.waitingForReturn() && nearby) iterator.remove();
+            else if (!missing.waitingForReturn() && !nearby) entry.setValue(new MissingMember(missing.vehicle(), true));
+        }
+        var seen = new HashSet<UUID>();
+        for (UUID vehicle : attached) {
+            UUID id = entityTrains.get(vehicle);
+            if (id == null || !seen.add(id) || recoveryRetries.containsKey(id) || missingMembers.containsKey(id)) continue;
+            var train = trains.get(id);
+            if (train.stopReason() == StopReason.INCOMPLETE_CONSIST && train.anchor() != null && chunkTickets.nearby(train)) {
+                recoveryRetries.put(id, new Recovery());
+            }
+        }
+    }
+
+    /** No live route, coupling migration, reservations or poses are changed while forecasting. */
+    private Forecast forecast(TrainConsist train) {
+        TrackGraph tracks;
+        try {
+            tracks = graph();
+        } catch (IllegalStateException exception) {
+            throw new StateException(StopReason.STORAGE_ERROR, exception);
+        }
+        try {
+            var snapshot = savedSnapshot(train, tracks);
+            var motion = TrainMotion.prepare(snapshot);
+            double progress = snapshot.progress();
+            if (!motion.range().contains(progress)) throw new StateException(StopReason.INSUFFICIENT_ROUTE);
+            if (!snapshot.window().pathsEnabledAt(tracks, snapshot, progress, TrainRouteWindow.context(snapshot, false))) {
+                throw new StateException(StopReason.TURNOUT_ROUTE_UNAVAILABLE);
+            }
+            var cars = new ArrayList<ExpectedCar>(train.cars().size());
+            for (int i = 0; i < train.cars().size(); i++) {
+                var car = train.cars().get(i);
+                var prepared = motion.cars().get(i);
+                double local = TrainMotion.carProgress(progress, car.offset(), prepared.range());
+                var solved = solvePose(snapshot, car, local, prepared.model());
+                var bounds = protectedArea(prepared.model(), solved);
+                if (!chunkTickets.insideWorld(bounds)) throw new StateException(StopReason.INVALID_POSITION);
+                var p = solved.pose().body().position();
+                cars.add(new ExpectedCar(car, local, new ChunkPos(BlockPos.containing(p.x(), p.y(), p.z())), bounds));
+            }
+            return new Forecast(snapshot.window(), cars);
+        } catch (IllegalArgumentException exception) {
+            if (train.cars().stream().anyMatch(car -> VehicleCatalog.find(car.modelId()) == null)) {
+                throw new StateException(StopReason.MISSING_MODEL, exception);
+            }
+            throw new StateException(StopReason.INVALID_ANCHOR, exception);
+        }
+    }
+
+    private void locateMembers(TrainConsist train, Recovery recovery, boolean publish) {
+        if (recovery.forecast == null) recovery.forecast = forecast(train);
+        var missing = new ArrayList<ExpectedCar>();
+        var areas = new ArrayList<AABB>(train.cars().size());
+        for (var expected : recovery.forecast.cars()) {
+            var member = expected.member();
+            var live = level.getEntity(member.entityId());
+            if (live == null || live.isRemoved()) {
+                missing.add(expected);
+                areas.add(expected.bounds());
+                continue;
+            }
+            if (!(live instanceof TrainEntity entity) || !matches(entity, train, member)) {
+                throw new StateException(StopReason.MEMBER_MISMATCH);
+            }
+            var actual = TrackReservationManager.area(entity);
+            if (!chunkTickets.insideWorld(actual)) throw new StateException(StopReason.INVALID_POSITION);
+            areas.add(actual);
+            if (!attached.contains(member.entityId())) missing.add(expected);
+            if (needsRelocation(recovery.forecast.window(), member, expected.progress(), entity)) areas.add(expected.bounds());
+        }
+        if (!missing.equals(recovery.missing)) {
+            recovery.readySince = -1;
+            if (publish) reportMissing(train, missing);
+        }
+        recovery.missing = missing;
+        if (publish && !areas.equals(recovery.areas)) chunkTickets.moved(train.id());
+        recovery.areas = areas;
+        recovery.retryAt = level.getGameTime() + RECOVERY_RETRY_TICKS;
+    }
+
+    private void reportMissing(TrainConsist train, List<ExpectedCar> missing) {
+        if (missing.isEmpty()) return;
+        int total = train.cars().size();
+        chunkTickets.notifyNearby(train, Component.translatable("commands.unrealtrainmod.train.recovery.progress",
+                total - missing.size(), total));
+        for (var expected : missing) {
+            var member = expected.member();
+            LOGGER.debug("Consist {} waiting for vehicle {} model={} expectedChunk={} reason={}", train.id(),
+                    member.entityId(), member.modelId(), expected.origin(),
+                    loadedVehicles.contains(member.entityId()) ? "registration" : "chunk or entity data");
+        }
+    }
+
+    /** Retry at most one consist per normal tick, moving each attempt to the back of the queue. */
+    private void retryRecovery() {
+        long now = level.getGameTime();
+        UUID id = null;
+        for (var entry : recoveryRetries.entrySet()) {
+            if (entry.getValue().retryAt <= now) {
+                id = entry.getKey();
                 break;
             }
         }
-        if (retry == null) return;
-        var failure = restore(retry);
-        if (failure == null) {
-            LOGGER.info("Consist {} recovery completed after waiting for entity-ticking chunks", retry.id());
-        } else if (failure != StopReason.UNLOADED_AREA) {
-            LOGGER.warn("Consist {} recovery stopped: {}", retry.id(), failure);
+        if (id == null) return;
+        var recovery = recoveryRetries.get(id);
+        recoveryRetries.putLast(id, recovery);
+        var train = trains.get(id);
+        try {
+            if (train.stopReason() == StopReason.INCOMPLETE_CONSIST || !recovery.missing.isEmpty()) {
+                locateMembers(train, recovery, true);
+            }
+            if (recovery.missing.isEmpty()) restore(train);
+        } catch (StateException exception) {
+            stop(train, exception.reason());
         }
+        if (!isRestored(train) && !recoveryRetries.containsKey(id)) {
+            LOGGER.warn("Consist {} recovery stopped: {}", id, train.stopReason());
+        }
+    }
+
+    private void updateRecoveryTickets(boolean scanNearby) {
+        for (var iterator = recoveryRetries.entrySet().iterator(); iterator.hasNext();) {
+            var entry = iterator.next();
+            var recovery = entry.getValue();
+            if (recovery.areas == null) continue;
+            var id = entry.getKey();
+            var train = trains.get(id);
+            boolean partial = !recovery.missing.isEmpty();
+            chunkTickets.update(train, scanNearby || partial && !chunkTickets.active(id), recovery.areas);
+            if (!partial) continue;
+            if (!chunkTickets.active(id)) {
+                iterator.remove();
+                continue;
+            }
+            if (recovery.forecast == null || chunkTickets.awaitingBudget(id) || !missingDataReady(recovery)) {
+                recovery.readySince = -1;
+                continue;
+            }
+            long now = level.getGameTime();
+            if (recovery.readySince < 0) {
+                recovery.readySince = now;
+                LOGGER.debug("Consist {} expected entity data loaded, waiting {} ticks for {} missing vehicles",
+                        id, MISSING_MEMBER_GRACE, recovery.missing.size());
+            }
+            if (now - recovery.readySince < MISSING_MEMBER_GRACE) continue;
+            var absent = recovery.missing.getFirst();
+            var member = absent.member();
+            iterator.remove();
+            chunkTickets.release(id);
+            missingMembers.put(id, new MissingMember(member.entityId(), !chunkTickets.nearby(train)));
+            int index = train.formationIndex(member.entityId());
+            if (index < 0) index = train.cars().indexOf(member);
+            chunkTickets.notifyNearby(train, Component.translatable("commands.unrealtrainmod.train.recovery.missing",
+                    index + 1, VehicleCatalog.find(member.modelId()).name(), absent.origin().x, absent.origin().z));
+            LOGGER.warn("Consist {} missing vehicle {} model={} expectedChunk={} after {} ticks with entity data loaded",
+                    id, member.entityId(), member.modelId(), absent.origin(), MISSING_MEMBER_GRACE);
+        }
+    }
+
+    private boolean missingDataReady(Recovery recovery) {
+        for (var expected : recovery.missing) {
+            UUID id = expected.member().entityId();
+            if (pending.contains(id) || loadedVehicles.contains(id) || level.getEntity(id) != null
+                    || !chunkTickets.entitiesReady(expected.origin())) return false;
+        }
+        return true;
     }
 
     private void tick() {
         if (graph != null) reservations.refreshLoaded();
         for (UUID id : Set.copyOf(pending)) {
-            pending.remove(id);
+            // A join event may precede visibility in ServerLevel's UUID index. Detach cancels the pending entry.
             if (level.getEntity(id) instanceof TrainEntity entity) {
+                pending.remove(id);
                 try {
                     var train = info(entity);
                     if (train.stopReason() != StopReason.STOPPED && train.stopReason() != StopReason.INCOMPLETE_CONSIST
@@ -1546,6 +1881,9 @@ public final class TrainManager {
             publishRuntimeStates();
             return;
         }
+        chunkTickets.expireOperations();
+        boolean scanNearby = level.getGameTime() % 10 == 0;
+        if (scanNearby) discoverRecoveries();
         retryRecovery();
         drivers.tick();
         irControls.tick();
@@ -1555,6 +1893,9 @@ public final class TrainManager {
             if (trains.get(train.id()) == train && train.simulationActive()) advance(train, couplingVehicles);
         }
         passengers.tick();
+        // Reconcile once after all accepted movement substeps and any automatic formation changes.
+        for (UUID id : restored) chunkTickets.update(trains.get(id), scanNearby);
+        updateRecoveryTickets(scanNearby);
         drivers.publish();
         passengers.publish();
         publishRuntimeStates();
@@ -1667,25 +2008,6 @@ public final class TrainManager {
             bounds = bounds.minmax(new AABB(p.x(), p.y(), p.z(), p.x(), p.y(), p.z()));
         }
         return bounds.inflate(0.01);
-    }
-
-    /** Only non-loading status queries; include the complete body, bogies and entity-owning origin. */
-    private StopReason areaFailure(AABB bounds) {
-        var border = level.getWorldBorder();
-        if (bounds.minY < level.getMinBuildHeight() || bounds.maxY > level.getMaxBuildHeight()
-                || bounds.minX < border.getMinX() || bounds.maxX > border.getMaxX()
-                || bounds.minZ < border.getMinZ() || bounds.maxZ > border.getMaxZ()) return StopReason.INVALID_POSITION;
-        int minX = (int) Math.floor(bounds.minX / 16), maxX = (int) Math.floor(Math.nextDown(bounds.maxX) / 16);
-        int minZ = (int) Math.floor(bounds.minZ / 16), maxZ = (int) Math.floor(Math.nextDown(bounds.maxZ) / 16);
-        for (int x = minX; x <= maxX; x++) {
-            for (int z = minZ; z <= maxZ; z++) {
-                if (!level.getChunkSource().hasChunk(x, z)
-                        || !level.isPositionEntityTicking(new BlockPos(x << 4, level.getMinBuildHeight(), z << 4))) {
-                    return StopReason.UNLOADED_AREA;
-                }
-            }
-        }
-        return null;
     }
 
     private static StopReason poseFailure(VehiclePoseSolver.Failure failure) {

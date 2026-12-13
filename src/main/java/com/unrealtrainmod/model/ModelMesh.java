@@ -13,6 +13,8 @@ import java.util.Map;
 
 /** Prepared once on resource reload. Source coordinates are scaled to blocks without changing the origin. */
 public record ModelMesh(List<Part> parts, int triangleCount, int fanFallbackCount) {
+    public static final String VEHICLE_SLICE_RECIPE = ":vehicle-z" + VehicleMeshSlicer.STEP + "-v1";
+
     public record Part(String name, boolean visible, List<Batch> batches) {}
     public record Batch(int materialIndex, ModelData.Material material, IndexedMesh mesh) {}
 
@@ -26,6 +28,15 @@ public record ModelMesh(List<Part> parts, int triangleCount, int fanFallbackCoun
 
     /** IR exports with crossed or collapsed polygons may use an original-corner fan if ear clipping fails. */
     public static ModelMesh prepare(ModelData model, float scale, boolean smoothing, boolean allowFanFallback) throws IOException {
+        return prepare(model, scale, smoothing, allowFanFallback, null);
+    }
+
+    public static ModelMesh prepareVehicle(ModelData model, float scale, boolean smoothing, boolean allowFanFallback) throws IOException {
+        return prepare(model, scale, smoothing, allowFanFallback, new VehicleMeshSlicer());
+    }
+
+    private static ModelMesh prepare(ModelData model, float scale, boolean smoothing, boolean allowFanFallback,
+                                     VehicleMeshSlicer slicer) throws IOException {
         if (!Float.isFinite(scale) || scale <= 0) throw new IOException("Model scale must be positive");
         List<Part> parts = new ArrayList<>();
         int triangles = 0, fanFallbacks = 0;
@@ -96,12 +107,14 @@ public record ModelMesh(List<Part> parts, int triangleCount, int fanFallbackCoun
                 }
                 for (int t = 0; t < corners.length; t += 3) {
                     // Importers supply clockwise faces; emit the opposite winding for Minecraft.
-                    batch.mesh.triangle(vertexIndices[corners[t + 2]], vertexIndices[corners[t + 1]], vertexIndices[corners[t]]);
+                    int a = vertexIndices[corners[t + 2]], b = vertexIndices[corners[t + 1]], c = vertexIndices[corners[t]];
+                    if (slicer == null) batch.mesh.triangle(a, b, c);
+                    else slicer.emit(batch.mesh, a, b, c);
                 }
-                triangles += corners.length / 3;
             }
-            parts.add(new Part(part.name(), part.visible(), batches.entrySet().stream()
-                    .map(entry -> entry.getValue().build(entry.getKey())).toList()));
+            var built = batches.entrySet().stream().map(entry -> entry.getValue().build(entry.getKey())).toList();
+            for (var batch : built) triangles += batch.mesh().indices().length / 3;
+            parts.add(new Part(part.name(), part.visible(), built));
         }
         if (triangles == 0) throw new IOException("Model contains no renderable faces");
         return new ModelMesh(List.copyOf(parts), triangles, fanFallbacks);

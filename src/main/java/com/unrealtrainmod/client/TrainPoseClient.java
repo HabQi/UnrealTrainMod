@@ -8,6 +8,9 @@ import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehiclePosePlayback;
 import com.unrealtrainmod.vehicle.VehiclePoseSnapshot;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
+import java.util.Set;
 import net.minecraft.client.Minecraft;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
@@ -19,6 +22,7 @@ import net.neoforged.neoforge.event.level.LevelEvent;
 public final class TrainPoseClient {
     private record Pending(TrainEntity entity, VehiclePoseSnapshot snapshot) {}
     private static final ArrayList<Pending> pending = new ArrayList<>();
+    private static final Set<TrainEntity> tracked = Collections.newSetFromMap(new IdentityHashMap<>());
     private static Level level;
     private static VehiclePosePlayback.Clock clock = new VehiclePosePlayback.Clock();
 
@@ -31,6 +35,18 @@ public final class TrainPoseClient {
         }
         return clock;
     }
+
+    public static void track(TrainEntity entity) {
+        clock(entity.level());
+        tracked.add(entity);
+    }
+
+    public static void untrack(TrainEntity entity) {
+        tracked.remove(entity);
+        discard(entity);
+    }
+
+    static Set<TrainEntity> trackedTrains() { return tracked; }
 
     public static void enqueue(TrainEntity entity, VehiclePoseSnapshot snapshot) {
         clock(entity.level());
@@ -87,6 +103,8 @@ public final class TrainPoseClient {
     public static void logout(ClientPlayerNetworkEvent.LoggingOut event) { clear(); }
 
     public static void clear() {
+        TrainPickingStats.clear();
+        tracked.clear();
         pending.clear();
         level = null;
         clock = new VehiclePosePlayback.Clock();

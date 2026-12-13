@@ -16,6 +16,7 @@ import com.unrealtrainmod.client.GpuModel;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.StaticModelShader;
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.VehicleLivery;
 import com.unrealtrainmod.client.model.PartSelection;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
 import com.unrealtrainmod.compat.ir.IrLightingDefinition;
@@ -43,7 +44,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private record Draw(RenderBatch batch, GpuModel.Part gpu, PoseStack.Pose pose, int light,
                         boolean directionalLighting, float emission, PartSelection.Surface surface) {}
     private record MaterialKey(ResourceLocation texture, boolean doubleSided, int alphaPass,
-                               boolean directionalLighting, float emission) {}
+                               boolean directionalLighting, float emission, boolean decal) {}
     private static final class PoseKey {
         private PoseStack.Pose pose;
         private int hash, id;
@@ -139,6 +140,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private float[] depth = new float[0];
     private int triangles;
     private int lights;
+    private VehicleLivery livery = VehicleLivery.DEFAULT;
     private boolean started, customShader, collectStats, statsFrameStarted;
     private ByteBufferBuilder fallbackBuffer;
 
@@ -168,6 +170,8 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     @Override public boolean worldView() { return scene.equals("world"); }
     @Override public int lights() { return lights; }
+    @Override public VehicleLivery livery() { return livery; }
+    @Override public void livery(VehicleLivery value) { livery = value; }
     @Override public void lights(int value) { lights = value; }
 
     public void submit(LoadedModel model, PoseStack pose, int light) {
@@ -224,7 +228,8 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             if (!batch.lightLayer().enabled(lights)) continue;
             if (snapshot == null) snapshot = captureSnapshot(pose);
             boolean emissive = batch.lightLayer().emissive();
-            draws.add(new Draw(batch, customShader && gpu != null ? gpu.part(batch) : null, snapshot,
+            // Resolve the original GPU range before applying the per-vehicle texture binding.
+            draws.add(new Draw(livery.bind(batch), customShader && gpu != null ? gpu.part(batch) : null, snapshot,
                     emissive ? LightTexture.FULL_BRIGHT : light,
                     !emissive && directionalLighting && emission < 1, emissive ? 1 : emission, surface));
         }
@@ -284,7 +289,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     private static MaterialKey materialKey(Draw draw, boolean blended) {
         var batch = draw.batch();
-        return new MaterialKey(batch.texture(), batch.doubleSided(), batch.alphaPass(blended), draw.directionalLighting(), draw.emission());
+        return new MaterialKey(batch.texture(), batch.doubleSided(), batch.alphaPass(blended), draw.directionalLighting(), draw.emission(), batch.decal());
     }
 
     private static void addMaterialDraw(Map<MaterialKey, List<Draw>> materials, Draw draw, boolean blended) {
@@ -334,7 +339,9 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                 System.nanoTime() - mergeStart);
         var instancedMaterials = new LinkedHashMap<MaterialKey, List<OpaqueCommand>>();
         var directMaterials = new LinkedHashMap<MaterialKey, List<OpaqueCommand>>();
+        boolean hasDecals = false;
         for (var command : opaqueCommands) {
+            hasDecals |= command.material.decal();
             var materials = command.instanced() ? instancedMaterials : directMaterials;
             materials.computeIfAbsent(command.material, ignored -> new ArrayList<>()).add(command);
         }
@@ -357,12 +364,14 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
         int[] attributes = instancedMaterials.isEmpty() ? null : InstancedModelShader.state().attributes();
         try {
-            // Keep each shader's material buckets together, rather than switching programs per material.
-            for (var material : instancedMaterials.values()) {
-                for (var command : material) drawOpaqueCommand(state, command, attributes);
-            }
-            for (var material : directMaterials.values()) {
-                for (var command : material) drawOpaqueCommand(state, command, attributes);
+            // Bases precede paint even when only one of the two groups can be instanced.
+            for (int pass = 0; pass < (hasDecals ? 2 : 1); pass++) {
+                for (var material : instancedMaterials.entrySet()) if (material.getKey().decal() == (pass == 1)) {
+                    for (var command : material.getValue()) drawOpaqueCommand(state, command, attributes);
+                }
+                for (var material : directMaterials.entrySet()) if (material.getKey().decal() == (pass == 1)) {
+                    for (var command : material.getValue()) drawOpaqueCommand(state, command, attributes);
+                }
             }
         } finally {
             try {
@@ -484,7 +493,8 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         var batch = first.batch();
         int alphaPass = batch.alphaPass(false);
         state.use(ModelRenderTypes.get(batch.texture(), batch.doubleSided(), false,
-                alphaPass == StaticModelShader.FORCE_OPAQUE), false, batch.doubleSided());
+                alphaPass == StaticModelShader.FORCE_OPAQUE, batch.decal()), false, batch.doubleSided());
+        if (collectStats && batch.decal()) stats.decal(command.instances.size(), command.indexCount);
         var part = first.gpu();
         if (command.instanced()) {
             state.prepareInstanced(alphaPass, first.directionalLighting(), first.emission(), modelView, projection);
@@ -507,7 +517,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         var part = draw.gpu();
         var batch = draw.batch();
         return new InstanceBatchKey(part.mesh(), part.firstIndex(), batch.indexCount(), batch.texture(),
-                batch.doubleSided(), batch.alphaPass(false), draw.directionalLighting(), draw.emission());
+                batch.doubleSided(), batch.alphaPass(false), draw.directionalLighting(), draw.emission(), batch.decal());
     }
 
     private boolean drawsOpaque(Draw draw) {

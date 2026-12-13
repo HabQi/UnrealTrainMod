@@ -44,6 +44,12 @@ public final class PackageArchive implements AutoCloseable {
     }
 
     public PackageAsset resolve(String prefix, String reference) throws IOException {
+        String entry = resourceEntry(prefix, reference);
+        if (!contains(entry)) throw new FileNotFoundException("Missing resource: " + entry);
+        return new PackageAsset(path, entry);
+    }
+
+    public static String resourceEntry(String prefix, String reference) throws IOException {
         String normalized = reference.replace('\\', '/');
         int colon = normalized.indexOf(':');
         String namespace = colon < 0 ? "minecraft" : normalized.substring(0, colon);
@@ -53,9 +59,7 @@ public final class PackageArchive implements AutoCloseable {
                         .anyMatch(segment -> segment.isEmpty() || segment.equals("..") || segment.equals("."))) {
             throw new IOException("Invalid package resource path: " + reference);
         }
-        String entry = prefix + "assets/" + namespace + "/" + resourcePath;
-        if (!contains(entry)) throw new FileNotFoundException("Missing resource: " + entry);
-        return new PackageAsset(path, entry);
+        return prefix + "assets/" + namespace + "/" + resourcePath;
     }
 
     @Override

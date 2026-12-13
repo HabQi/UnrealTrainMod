@@ -14,22 +14,27 @@ import net.minecraft.resources.ResourceLocation;
 /** Index counts are in mesh indices. The opaque-backed light range starts at firstIndex. */
 public record RenderBatch(IndexedMesh mesh, int firstIndex, int indexCount, ResourceLocation texture, RenderCategory category,
                           MaterialRenderMode mode, boolean doubleSided, float[] centers, ModelLightLayer lightLayer,
-                          int opaqueLightCount, int materialId) {
+                          int opaqueLightCount, int materialId, boolean decal) {
     public RenderBatch(IndexedMesh mesh, int firstIndex, int indexCount, ResourceLocation texture,
                        RenderCategory category, MaterialRenderMode mode, boolean doubleSided, float[] centers) {
-        this(mesh, firstIndex, indexCount, texture, category, mode, doubleSided, centers, ModelLightLayer.BASE, 0, -1);
+        this(mesh, firstIndex, indexCount, texture, category, mode, doubleSided, centers, ModelLightLayer.BASE, 0, -1, false);
     }
 
     public static RenderBatch light(IndexedMesh mesh, ResourceLocation texture, boolean doubleSided,
                                     ModelLightLayer layer, int opaqueLightCount) {
         return new RenderBatch(mesh, 0, mesh.indices().length, texture, RenderCategory.BLEND,
                 MaterialRenderMode.TRANSLUCENT, doubleSided,
-                triangleCenters(mesh, 0, mesh.indices().length, RenderCategory.BLEND), layer, opaqueLightCount, -1);
+                triangleCenters(mesh, 0, mesh.indices().length, RenderCategory.BLEND), layer, opaqueLightCount, -1, false);
     }
 
     public RenderBatch withMaterialId(int id) {
         return materialId == id ? this : new RenderBatch(mesh, firstIndex, indexCount, texture, category, mode,
-                doubleSided, centers, lightLayer, opaqueLightCount, id);
+                doubleSided, centers, lightLayer, opaqueLightCount, id, decal);
+    }
+
+    public RenderBatch cutoutRange(IndexedMesh target, int first, int count, boolean offset) {
+        return new RenderBatch(target, first, count, texture, RenderCategory.CUTOUT, mode, doubleSided,
+                centers, ModelLightLayer.BASE, 0, materialId, offset);
     }
 
     public boolean isLightLayer() { return lightLayer != ModelLightLayer.BASE; }

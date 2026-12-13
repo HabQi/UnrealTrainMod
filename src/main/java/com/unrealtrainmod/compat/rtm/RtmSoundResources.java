@@ -10,15 +10,19 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
+import java.util.Set;
 import java.util.regex.Pattern;
 import net.minecraft.util.GsonHelper;
 import org.slf4j.LoggerFactory;
 
 /** RTM sound assets shared by the archives in Packages_RTM. */
 final class RtmSoundResources {
-    private static final Pattern ENTRY = Pattern.compile("^(?:[^/]+/)?assets/([a-z0-9_.-]+)/(sounds\\.json|sounds/.+\\.ogg)$");
+    private static final Pattern ENTRY = Pattern.compile("^(?:[^/]+/)?assets/([a-z0-9_.-]+)/(sounds\\.json|.+\\.ogg)$");
+    private final Set<PackageAsset> localClips = new HashSet<>();
     private final Map<String, PackageAsset> clips = new HashMap<>();
     private final Map<String, JsonElement> events = new HashMap<>();
     private final Map<PackageAsset, JsonObject> manifests = new HashMap<>();
@@ -30,7 +34,8 @@ final class RtmSoundResources {
             var asset = new PackageAsset(archive.path(), entry);
             String namespace = match.group(1);
             if (!match.group(2).equals("sounds.json")) {
-                clips.putIfAbsent(namespace + ':' + match.group(2), asset);
+                localClips.add(asset);
+                if (match.group(2).startsWith("sounds/")) clips.putIfAbsent(namespace + ':' + match.group(2), asset);
                 continue;
             }
             try (var reader = new InputStreamReader(archive.open(entry), StandardCharsets.UTF_8)) {
@@ -44,14 +49,14 @@ final class RtmSoundResources {
         }
     }
 
-    PackageAsset resolve(PackageArchive archive, String prefix, String id) throws IOException {
+    PackageAsset resolve(Path archive, String prefix, String id) throws IOException {
         id = id.replace('\\', '/');
         int separator = id.indexOf(':');
         String namespace = separator < 0 ? "rtm" : id.substring(0, separator);
         String path = id.substring(separator + 1);
         if (path.endsWith(".ogg")) return find(archive, prefix, namespace + ':' + path);
 
-        var local = manifests.get(new PackageAsset(archive.path(), prefix + "assets/" + namespace + "/sounds.json"));
+        var local = manifests.get(new PackageAsset(archive, prefix + "assets/" + namespace + "/sounds.json"));
         var event = local == null ? null : local.get(path);
         if (event == null) event = events.get(namespace + ':' + path);
         if (event != null) {
@@ -67,13 +72,11 @@ final class RtmSoundResources {
         return find(archive, prefix, namespace + ":sounds/" + path.replace('.', '/') + ".ogg");
     }
 
-    private PackageAsset find(PackageArchive archive, String prefix, String reference) throws IOException {
-        try {
-            return archive.resolve(prefix, reference);
-        } catch (FileNotFoundException exception) {
-            var asset = clips.get(reference);
-            if (asset != null) return asset;
-            throw exception;
-        }
+    private PackageAsset find(Path archive, String prefix, String reference) throws IOException {
+        var local = new PackageAsset(archive, PackageArchive.resourceEntry(prefix, reference));
+        if (localClips.contains(local)) return local;
+        var shared = clips.get(reference);
+        if (shared != null) return shared;
+        throw new FileNotFoundException("Missing resource: " + local.entry());
     }
 }

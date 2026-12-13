@@ -28,6 +28,7 @@ public final class RtmPackageReader {
     private final RtmRailAdapter rails;
     private final LoadReport report;
     private final RtmSoundResources sounds = new RtmSoundResources();
+    private final RtmVehicleResources vehicleResources = new RtmVehicleResources();
     private static final Pattern WIRING = Pattern.compile(
             "^([^/]+/)?(?:mods/RTM/(?:stuff|wire)/|assets/minecraft/models/json/)(ModelConnector|ModelWire)[^/]*\\.json$");
     private final RtmWiringAdapter wiring;
@@ -37,7 +38,7 @@ public final class RtmPackageReader {
                             Map<ResourceLocation, com.unrealtrainmod.wiring.WiringDefinition> wiring,
                             LoadReport report, ModelCache cache) {
         this.report = report;
-        this.vehicles = new RtmVehicleAdapter(vehicles, report, cache, sounds);
+        this.vehicles = new RtmVehicleAdapter(vehicles, report, cache, sounds, vehicleResources);
         this.rails = new RtmRailAdapter(rails, report, cache);
         this.wiring = new RtmWiringAdapter(wiring, report, cache);
     }
@@ -47,7 +48,10 @@ public final class RtmPackageReader {
         for (var path : paths) {
             try (var archive = new PackageArchive(path)) {
                 sounds.index(archive);
-                if (path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")) modelPackages.add(path);
+                if (path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")) {
+                    vehicleResources.index(archive);
+                    modelPackages.add(path);
+                }
             } catch (IOException | RuntimeException exception) {
                 report.archiveFailed(true, path, exception);
             }

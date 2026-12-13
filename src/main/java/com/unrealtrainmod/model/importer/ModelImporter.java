@@ -52,9 +52,10 @@ public final class ModelImporter {
         boolean ir = source.format() == ModelSource.Format.IR_OBJ;
         boolean eliminate = ir && eliminateContactFaces;
         String options = "vehicle:" + source.format() + ":" + Float.floatToIntBits(source.scale())
-                + ":" + source.smoothing() + ":" + ir;
+                + ":" + source.smoothing() + ":" + ir + ModelMesh.VEHICLE_SLICE_RECIPE;
         if (ir) {
             options += ":contact-v" + ContactFaceEliminator.VERSION + ":" + eliminate;
+            for (var variant : source.variants()) options += ":livery:" + variant.key().length() + ":" + variant.key();
             if (eliminate) options += ":" + maxTextureSize + ":" + source.cullFaces()
                     + ":" + new TreeMap<>(source.materialRenderModes());
         } else {
@@ -126,7 +127,7 @@ public final class ModelImporter {
             contacts = ContactFaceEliminator.eliminate(model, opaque::contains);
             model = contacts.model();
         }
-        var mesh = ModelMesh.prepare(model, source.scale(), source.smoothing(), ir);
+        var mesh = ModelMesh.prepareVehicle(model, source.scale(), source.smoothing(), ir);
         if (contacts != null) {
             LOGGER.info("IR {} contact faces: sourceFaces={}, candidates={}, removed={}, trimmed={}, outputFaces={}, "
                             + "triangles={}, fragmentLimitFaces={}, retainedParts={}, culling={}, prepareMs={}",
@@ -155,6 +156,7 @@ public final class ModelImporter {
                 var binding = bindings.get(material.name());
                 // A missing authored texture is not proof that the intended contact is opaque.
                 if (binding == null || binding.alphaBlend() || !opaqueTextures.isFullyOpaque(binding.asset())) continue;
+                if (source.variants().stream().anyMatch(v -> v.replacements().containsKey(binding.asset()))) continue;
             }
             result.add(index);
         }

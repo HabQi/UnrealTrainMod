@@ -20,7 +20,9 @@ public final class TrainConsist {
         MEMBER_MISMATCH, INCOMPLETE_CONSIST, CONSIST_NOT_STOPPED, CONSIST_NOT_READY,
         // Keep TURNOUT_OPERATION_BLOCKED in place: stop reasons are sent as enum ordinals.
         COUPLING_REJECTED, UNCOUPLE_REQUIRED, TURNOUT_OPERATION_BLOCKED, NOT_COUPLED, DRIVER_PRESENT,
-        PASSENGER_PRESENT
+        PASSENGER_PRESENT,
+        // Operation results only. Never persist these as the train's actual stop reason.
+        OPERATION_LOADING, OPERATION_CHUNK_LIMIT
     }
 
     public static final double DEFAULT_SPEED = 4;
@@ -145,6 +147,18 @@ public final class TrainConsist {
     void setProgress(double progress) { window.setProgress(progress); }
     void setCars(List<TrainCarState> cars) { this.cars = List.copyOf(cars); }
     void setConfiguredSpeed(double speed) { configuredSpeed = speed; }
+
+    /** Preserve the current travel direction while planning a possible change of command target. */
+    TrainConsist activationPreview(Double target) {
+        var preview = new TrainConsist(id, cars, configuredSpeed, couplings);
+        if (!routeDirty) preview.setWindow(window);
+        preview.control = control;
+        preview.dynamics.update(actualSpeed(), dynamics.acceleration(), dynamics.grade());
+        preview.commandControlled = target != null || commandControlled;
+        preview.commandTarget = target != null ? target : commandTarget;
+        return preview;
+    }
+
     void startCommand(double target) {
         commandTarget = target;
         commandControlled = true;

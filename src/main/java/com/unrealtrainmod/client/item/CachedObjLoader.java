@@ -40,7 +40,8 @@ public final class CachedObjLoader implements IGeometryLoader<CachedObjLoader.Ge
             boolean cutout = hint == null || hint.equals(ResourceLocation.withDefaultNamespace("solid"))
                     || hint.equals(ResourceLocation.withDefaultNamespace("cutout"))
                     || hint.equals(ResourceLocation.withDefaultNamespace("cutout_mipped"));
-            return new CachedObjModel(original, cutout ? ItemGeometry.extract(original) : null);
+            var guiIcon = context.hasMaterial("gui_icon") ? sprites.apply(context.getMaterial("gui_icon")) : null;
+            return new CachedObjModel(original, cutout ? ItemGeometry.extract(original) : null, guiIcon);
         }
 
         @Override

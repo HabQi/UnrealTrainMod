@@ -32,16 +32,19 @@ public final class LoadedModel {
     private final List<Instance> instances;
     private final ModelBounds bounds;
     private final IrVehicleDefinition ir;
+    private final VehicleLivery livery;
 
-    public LoadedModel(List<Instance> instances, ModelBounds bounds, IrVehicleDefinition ir) {
+    public LoadedModel(List<Instance> instances, ModelBounds bounds, IrVehicleDefinition ir, VehicleLivery livery) {
         this.instances = List.copyOf(instances);
         this.bounds = bounds;
         this.ir = ir;
+        this.livery = livery;
     }
 
     public List<Instance> instances() { return instances; }
     public ModelBounds bounds() { return bounds; }
     public IrVehicleDefinition ir() { return ir; }
+    public VehicleLivery livery() { return livery; }
     public boolean isIr() { return ir != IrVehicleDefinition.NONE; }
 
     /** Owns the upload and residency state of one source or one independently renderable LOD. */

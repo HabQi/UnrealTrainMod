@@ -47,6 +47,8 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
             .rotationX((float)Math.toRadians(-8)).rotateY((float)Math.toRadians(12));
     private static final Matrix4f CROSS_MATRIX = new Matrix4f().rotation(CROSS_ROTATION);
     private record Pick(UUID local, boolean next, int number, ConnectorData node) {}
+    private record Preview(BlueprintDefinition draft, int variant, boolean cross, boolean threeD, int width, int height) {}
+    private Preview displayed;
     private final BlueprintEditorScreen editor;
     private final PreviewRenderer renderer = new PreviewRenderer();
     private final PreviewCamera camera = new PreviewCamera();
@@ -63,6 +65,7 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
     BlueprintCanvas(BlueprintEditorScreen editor) {
         super(0, 0, 200, 200, Component.translatable("blueprint.canvas")); this.editor = editor;
     }
+    void stopDrag() { dragging = false; }
     void reset() {
         centerX = editor.draft.tracks().stream().mapToDouble(BlueprintDefinition.Reference::x).average().orElse(0);
         centerY = 4; pixels = Math.max(8, Math.min(28, width / Math.max(16, editor.draft.tracks().size() * 6d))); camera.reset();
@@ -74,6 +77,9 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
         return ref.y() + TrackPlacementGeometry.DEFAULT_RAIL_SURFACE_OFFSET;
     }
     void rebuild() {
+        // Panel switches and selection changes leave the retained geometry and camera intact.
+        var preview = new Preview(editor.draft, editor.variant, editor.cross, editor.threeD, width, height);
+        if (preview.equals(displayed)) return;
         picks.clear(); diagnostic = Component.empty();
         var definition = editor.draft; var ns = new ArrayList<ConnectorData>(); var ws = new ArrayList<WireData>();
         boolean both = editor.cross || editor.threeD;
@@ -137,8 +143,9 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
             double projectedWidth = Math.abs(CROSS_MATRIX.m00()) * bounds.width() + Math.abs(CROSS_MATRIX.m20()) * bounds.length();
             double projectedHeight = Math.abs(CROSS_MATRIX.m01()) * bounds.width() + Math.abs(CROSS_MATRIX.m11()) * bounds.height()
                     + Math.abs(CROSS_MATRIX.m21()) * bounds.length();
-            crossFitScale = Math.min((width - 64) / projectedWidth, (height - 60) / projectedHeight);
+            crossFitScale = Math.min(Math.max(1, width - 64) / projectedWidth, Math.max(1, height - 60) / projectedHeight);
         }
+        displayed = preview;
     }
     private void addWire(List<WireData> output, HashMap<UUID, ConnectorData> from, HashMap<UUID, ConnectorData> to,
                          BlueprintDefinition.Edge edge, String suffix) {
@@ -161,22 +168,53 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
 
     private void drawRails(PoseStack pose, MultiBufferSource buffers, double fromZ, double toZ) {
         var lines = buffers.getBuffer(RenderType.lines());
-        for (var ref : editor.draft.tracks()) {
+        for (int i = 0; i < editor.draft.tracks().size(); i++) {
+            var ref = editor.draft.tracks().get(i);
+            boolean highlight = editor.highlightTrack() && i == editor.track;
             double halfWidth = TrackMeshBuilder.RAIL_WIDTH / 2, y = trackY(ref);
             for (int side = -1; side <= 1; side += 2) {
                 double x = ref.x() + side * ref.gauge() / 2;
                 LevelRenderer.renderLineBox(pose, lines, x - halfWidth, y - TrackMeshBuilder.RAIL_HEIGHT, fromZ,
-                        x + halfWidth, y, toZ, .5f, .65f, .8f, 1);
+                        x + halfWidth, y, toZ, highlight ? 1 : .5f, highlight ? .85f : .65f, highlight ? .3f : .8f, 1);
             }
         }
     }
 
+    private Pick findPick(UUID id, boolean next) {
+        for (var pick : picks) if (pick.next == next && pick.local.equals(id)) return pick;
+        return null;
+    }
+
+    private void drawSelection3D(PoseStack pose, MultiBufferSource buffers, Pick first, Pick second) {
+        if (editor.highlightPart() && editor.selected != null) {
+            var pick = findPick(editor.selected, false);
+            if (pick != null) LevelRenderer.renderLineBox(pose, buffers.getBuffer(RenderType.lines()),
+                    pick.node.bounds().inflate(.015), 1, .85f, .3f, 1);
+        }
+        if (first == null || second == null) return;
+        Vec3 a = first.node.wirePoint(), b = second.node.wirePoint();
+        var lines = buffers.getBuffer(RenderType.lines());
+        LevelRenderer.renderLineBox(pose, lines, new AABB(a, a).inflate(.14), 1, .85f, .3f, 1);
+        LevelRenderer.renderLineBox(pose, lines, new AABB(b, b).inflate(.14), 1, .85f, .3f, 1);
+        var direction = b.subtract(a).normalize();
+        float nx = (float)direction.x, ny = (float)direction.y, nz = (float)direction.z;
+        lines.addVertex(pose.last().pose(), (float)a.x, (float)a.y, (float)a.z)
+                .setColor(0xFFFFDD55).setNormal(pose.last(), nx, ny, nz);
+        lines.addVertex(pose.last().pose(), (float)b.x, (float)b.y, (float)b.z)
+                .setColor(0xFFFFDD55).setNormal(pose.last(), nx, ny, nz);
+    }
+
     @Override protected void renderWidget(GuiGraphics g, int mx, int my, float partial) {
+        var link = editor.highlightedLink();
+        var first = link == null ? null : findPick(link.first(), false);
+        var second = link == null ? null : findPick(link.second(), editor.cross);
         Consumer<PoseStack> draw = pose -> {
             try (var bytes = new ByteBufferBuilder(65536)) {
                 var buffers = MultiBufferSource.immediate(bytes); scene.render(pose, buffers, true, Vec3.ZERO, null, partial);
-                if (editor.threeD) drawRails(pose, buffers, -1, PREVIEW_SPACING + 1);
-                else if (editor.cross) {
+                if (editor.threeD) {
+                    drawRails(pose, buffers, -1, PREVIEW_SPACING + 1);
+                    drawSelection3D(pose, buffers, first, second);
+                } else if (editor.cross) {
                     drawRails(pose, buffers, -1, 1);
                     drawRails(pose, buffers, PREVIEW_SPACING - 1, PREVIEW_SPACING + 1);
                 }
@@ -197,24 +235,33 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
                 var ref = editor.draft.tracks().get(i); int x = (int)screenX(ref.x()), y = (int)screenY(trackY(ref));
                 int half = (int)(ref.gauge() * pixels / 2);
                 int railHeight = Math.max(2, (int)Math.ceil(TrackMeshBuilder.RAIL_HEIGHT * pixels));
-                g.fill(x - half - 3, y, x - half + 3, y + railHeight, 0xFFC5D0DA); g.fill(x + half - 3, y, x + half + 3, y + railHeight, 0xFFC5D0DA);
+                int color = editor.highlightTrack() && i == editor.track ? 0xFFFFDD55 : 0xFFC5D0DA;
+                g.fill(x - half - 3, y, x - half + 3, y + railHeight, color);
+                g.fill(x + half - 3, y, x + half + 3, y + railHeight, color);
                 g.hLine(x - half - 6, x + half + 6, y + railHeight + 1, 0xFF889DB0);
                 g.drawString(font, "#" + (i + 1) + " G=" + ref.gauge(), x - half, y + railHeight + 4, i == editor.track ? 0xFFFFDD88 : 0xFF99BBDD);
             }
         }
         if (!editor.threeD) {
+            if (first != null && second != null) {
+                var a = first.node.wirePoint();
+                var b = second.node.wirePoint();
+                drawConnection(g, (int)screenX(projectX(a)), (int)screenY(projectY(a)),
+                        (int)screenX(projectX(b)), (int)screenY(projectY(b)), 0xFFFFDD55);
+            }
             for (var pick : picks) {
                 var point = pick.node.wirePoint();
                 int x = (int)screenX(projectX(point)), y = (int)screenY(projectY(point));
                 boolean source = !pick.next && pick.local.equals(editor.firstEndpoint);
                 if (editor.cross && source && editor.resource != null && isMouseOver(mx, my) && !Screen.hasShiftDown()) {
-                    drawPendingConnection(g, x, y, mx, my);
+                    drawConnection(g, x, y, mx, my, 0xCCFFAA55);
                 }
                 int color = source ? 0xFF88FF66 : pick.next ? 0xFFFFAA55 : 0xFF55DDFF;
                 int radius = pick.next ? 5 : 3;
                 g.renderOutline(x - radius, y - radius, radius * 2 + 1, radius * 2 + 1, color);
                 g.drawString(font, (pick.next ? "+1:" : "0:") + pick.number, x + 7, y + (pick.next ? 3 : -10), color);
-                if (!pick.next && pick.local.equals(editor.selected)) {
+                if (pick == first || pick == second) g.renderOutline(x - 7, y - 7, 15, 15, 0xFFFFDD55);
+                if (editor.highlightPart() && !pick.next && pick.local.equals(editor.selected)) {
                     var p = pick.node.origin();
                     g.renderOutline((int)screenX(projectX(p)) - 5, (int)screenY(projectY(p)) - 5, 11, 11, 0xFFFFFF66);
                 }
@@ -231,13 +278,13 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
         GuiTheme.recessedEdge(g, getX(), getY(), width, height, false);
         g.flush();
     }
-    private static void drawPendingConnection(GuiGraphics g, int x, int y, int mouseX, int mouseY) {
+    private static void drawConnection(GuiGraphics g, int x, int y, int mouseX, int mouseY, int color) {
         double dx = mouseX - x, dy = mouseY - y;
         var pose = g.pose();
         pose.pushPose();
         pose.translate(x, y, 0);
         pose.mulPose(Axis.ZP.rotation((float)Math.atan2(dy, dx)));
-        GuiTheme.fill(g, 0, 0, (int)Math.hypot(dx, dy), 1, 0xCCFFAA55);
+        GuiTheme.fill(g, 0, 0, (int)Math.hypot(dx, dy), 1, color);
         pose.popPose();
     }
     @Override public void onClick(double x, double y) {
@@ -311,5 +358,5 @@ final class BlueprintCanvas extends AbstractWidget implements AutoCloseable {
         }
     }
     @Override protected void updateWidgetNarration(NarrationElementOutput output) { output.add(NarratedElementType.TITLE, getMessage()); }
-    public void close() { scene.close(); renderer.close(); }
+    public void close() { displayed = null; scene.close(); renderer.close(); }
 }

@@ -7,33 +7,35 @@
   "emissive_ambient": false,
   "textures": {
     "texture": "unrealtrainmod:item/quick_track_builder",
-    "particle": "unrealtrainmod:item/quick_track_builder"
+    "particle": "unrealtrainmod:item/quick_track_builder",
+    "gui_icon": "unrealtrainmod:item/quick_track_builder_icon"
   },
   "gui_light": "front",
   "display": {
     "gui": {
-      "rotation": [18, -25, 13],
-      "scale": [0.95, 0.95, 0.95]
+      "rotation": [16, -19, 38],
+      "translation": [0.7, 0.07, 0],
+      "scale": [0.75, 0.75, 0.75]
     },
     "thirdperson_righthand": {
-      "rotation": [0, 90, 90],
-      "translation": [0.5, 3.5, 1.5],
-      "scale": [0.67, 0.67, 0.67]
+      "rotation": [-19, 90, 90],
+      "translation": [0.12, 6.88, 0.25],
+      "scale": [0.66, 0.66, 0.66]
     },
     "thirdperson_lefthand": {
-      "rotation": [0, -90, -90],
-      "translation": [0.5, 3.5, 1.5],
-      "scale": [0.67, 0.67, 0.67]
+      "rotation": [-19, -90, -90],
+      "translation": [0.12, 6.88, 0.25],
+      "scale": [0.66, 0.66, 0.66]
     },
     "firstperson_righthand": {
-      "rotation": [14, 112, 0],
-      "translation": [-1.75, 5.3, -2.8],
-      "scale": [0.78, 0.78, 0.78]
+      "rotation": [9, 95, 0],
+      "translation": [-2.05, 2.05, -5.4],
+      "scale": [0.73, 0.73, 0.73]
     },
     "firstperson_lefthand": {
-      "rotation": [14, -68, 0],
-      "translation": [-1.75, 5.3, -2.8],
-      "scale": [0.78, 0.78, 0.78]
+      "rotation": [9, -85, 0],
+      "translation": [-2.05, 2.05, -5.4],
+      "scale": [0.73, 0.73, 0.73]
     },
     "ground": {
       "translation": [0, 3, 0],
@@ -41,7 +43,7 @@
     },
     "fixed": {
       "rotation": [10, -18, 0],
-      "scale": [0.95, 0.95, 0.95]
+      "scale": [0.66, 0.66, 0.66]
     }
   }
 }

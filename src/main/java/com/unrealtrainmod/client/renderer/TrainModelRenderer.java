@@ -40,6 +40,7 @@ public final class TrainModelRenderer {
     /** Running or placed world vehicle: each source owns its part transform, then a script or the static geometry. */
     public static void render(LoadedModel model, VehiclePose vehiclePose, TrainEntity entity, float partialTick,
                               PoseStack pose, int light, Detail detail) {
+        if (!model.livery().ready()) return;
         submitWorld(WORLD, model, vehiclePose, entity, partialTick, pose, light, detail,
                 TrainModelRenderer::submitNativePart, instance -> !instance.model().resident());
     }
@@ -66,6 +67,8 @@ public final class TrainModelRenderer {
         int bodyLight = controls != null && controls.interiorLights() && entity.rtmInteriorLight() != 0
                 ? RTM_INTERIOR_FILL.light(light) : light;
         boolean customButtons = controls != null && !controls.buttons().isEmpty();
+        var previousLivery = queue.livery();
+        queue.livery(model.livery());
         try {
             for (var instance : model.instances()) {
                 long poseStart = stats == null ? 0L : System.nanoTime();
@@ -84,6 +87,7 @@ public final class TrainModelRenderer {
                 }
             }
         } finally {
+            queue.livery(previousLivery);
             queue.lights(previousLights);
             if (stats != null) {
                 if (highest != null && highest != Detail.FULL) stats.rigidVehicle(highest == Detail.REDUCED);
@@ -177,6 +181,8 @@ public final class TrainModelRenderer {
         var stats = queue.statistics();
         long submitStart = stats == null ? 0L : System.nanoTime();
         int previousLights = queue.lights();
+        var previousLivery = queue.livery();
+        queue.livery(model.livery());
         queue.lights(entity == null ? 0 : entity.lights());
         try {
             for (var instance : model.instances()) {
@@ -191,6 +197,7 @@ public final class TrainModelRenderer {
                 }
             }
         } finally {
+            queue.livery(previousLivery);
             queue.lights(previousLights);
             if (stats != null) stats.addSubmission(System.nanoTime() - submitStart);
         }
@@ -253,6 +260,7 @@ public final class TrainModelRenderer {
 
     public static boolean ready(LoadedModel model) {
         boolean ready = VehicleScriptManager.ready(model);
+        ready &= model.livery().ready();
         for (var instance : model.instances()) {
             ready &= instance.model().texturesReady();
             ready &= instance.model().nativeReady();

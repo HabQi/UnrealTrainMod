@@ -177,9 +177,12 @@ public final class BlueprintManager {
             }
             if (action == BlueprintPayloads.Action.SAVE) {
                 if (!stack.is(UnrealTrainMod.BLUEPRINT.get())) return;
+                var saved = stack.get(ModDataComponents.BLUEPRINT.get());
+                var original = saved == null ? BlueprintDefinition.empty() : saved;
                 if (player.getInventory().selected != tag.getInt("Slot")
-                        || !BlueprintItem.definition(stack).save().equals(tag.getCompound("Original"))) throw new IllegalArgumentException("changed");
+                        || !original.save().equals(tag.getCompound("Original"))) throw new IllegalArgumentException("changed");
                 var definition = BlueprintDefinition.load(tag.getCompound("Definition"));
+                if (saved != null && definition.alternating() != saved.alternating()) throw new IllegalArgumentException("mode_locked");
                 stack.set(ModDataComponents.BLUEPRINT.get(), definition);
                 player.containerMenu.broadcastChanges();
                 result(player, request, "saved");

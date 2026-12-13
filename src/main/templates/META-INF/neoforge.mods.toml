@@ -3,6 +3,9 @@ loaderVersion="${loader_version_range}"
 license="${mod_license}"
 
 [[mixins]]
+config="unrealtrainmod.mixins.json"
+
+[[mixins]]
 config="unrealtrainmod.client.mixins.json"
 
 [[mods]]

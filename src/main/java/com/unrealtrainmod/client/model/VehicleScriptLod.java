@@ -277,7 +277,7 @@ public final class VehicleScriptLod {
             int base = indices.size() - batch.firstIndex();
             for (var range : ranges) {
                 int first = Math.max(batch.firstIndex(), range.first()), last = Math.min(end, range.end());
-                if (first < last) tiles.add(new OpaqueBatchMerger.TileRange(range.tile(), first + base, last + base));
+                if (first < last) tiles.add(new OpaqueBatchMerger.TileRange(range.tile(), first + base, last + base, range.protectedSurface()));
             }
             for (int i = batch.firstIndex(); i < end; i++) {
                 int index = mesh.indices()[i];

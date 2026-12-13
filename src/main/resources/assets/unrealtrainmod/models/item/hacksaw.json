@@ -7,113 +7,43 @@
   "emissive_ambient": false,
   "textures": {
     "texture": "unrealtrainmod:item/hacksaw",
-    "particle": "unrealtrainmod:item/hacksaw"
+    "particle": "unrealtrainmod:item/hacksaw",
+    "gui_icon": "unrealtrainmod:item/hacksaw_icon"
   },
   "gui_light": "front",
   "display": {
     "gui": {
-      "rotation": [
-        8,
-        -15,
-        -25
-      ],
-      "scale": [
-        1.2,
-        1.2,
-        1.2
-      ]
+      "rotation": [15, -19, 45],
+      "translation": [-0.62, 1.21, 0],
+      "scale": [1.11, 1.11, 1.11]
     },
     "thirdperson_righthand": {
-      "rotation": [
-        0,
-        -90,
-        45
-      ],
-      "translation": [
-        0,
-        2,
-        0.5
-      ],
-      "scale": [
-        0.8,
-        0.8,
-        0.8
-      ]
+      "rotation": [-15, 90, 90],
+      "translation": [0, 5.98, -0.92],
+      "scale": [0.72, 0.72, 0.72]
     },
     "thirdperson_lefthand": {
-      "rotation": [
-        0,
-        90,
-        -45
-      ],
-      "translation": [
-        0,
-        2,
-        0.5
-      ],
-      "scale": [
-        0.8,
-        0.8,
-        0.8
-      ]
+      "rotation": [-15, -90, -90],
+      "translation": [0, 5.98, -0.92],
+      "scale": [0.72, 0.72, 0.72]
     },
     "firstperson_righthand": {
-      "rotation": [
-        0,
-        -90,
-        25
-      ],
-      "translation": [
-        1.13,
-        3.2,
-        1.13
-      ],
-      "scale": [
-        0.8,
-        0.8,
-        0.8
-      ]
+      "rotation": [15, 108, 0],
+      "translation": [-2.48, 2.12, -6.48],
+      "scale": [0.83, 0.83, 0.83]
     },
     "firstperson_lefthand": {
-      "rotation": [
-        0,
-        90,
-        -25
-      ],
-      "translation": [
-        1.13,
-        3.2,
-        1.13
-      ],
-      "scale": [
-        0.8,
-        0.8,
-        0.8
-      ]
+      "rotation": [15, -72, 0],
+      "translation": [-2.48, 2.12, -6.48],
+      "scale": [0.83, 0.83, 0.83]
     },
     "ground": {
-      "translation": [
-        0,
-        2,
-        0
-      ],
-      "scale": [
-        0.55,
-        0.55,
-        0.55
-      ]
+      "translation": [0, 2, 0],
+      "scale": [0.55, 0.55, 0.55]
     },
     "fixed": {
-      "rotation": [
-        0,
-        180,
-        0
-      ],
-      "scale": [
-        1,
-        1,
-        1
-      ]
+      "rotation": [0, 180, 0],
+      "scale": [0.8, 0.8, 0.8]
     }
   }
 }

@@ -18,9 +18,13 @@ public abstract class BaseTrainScreen extends Screen {
 
     protected BaseTrainScreen(Component title) { super(title); }
 
+    public static int panelWidthFor(int screenWidth) {
+        return Math.min(540, screenWidth - 12);
+    }
+
     @Override
     protected final void init() {
-        panelWidth = Math.min(540, width - 12);
+        panelWidth = panelWidthFor(width);
         panelHeight = Math.min(330, height - 12);
         left = (width - panelWidth) / 2;
         top = (height - panelHeight) / 2;

@@ -25,7 +25,7 @@ public record TrainControlInputPayload(UUID session, long sequence, Action actio
         POWER_HANDLE_BEGIN, BRAKE_HANDLE_BEGIN, HANDLE_RELEASE, REVERSER_SET,
         PANTOGRAPH_TOGGLE, HORN,
         RTM_INTERIOR_LIGHT_NEXT, RTM_ROLLSIGN_STEP, RTM_ANNOUNCEMENT_STEP, RTM_ANNOUNCEMENT_PLAY,
-        RTM_CHUNK_RADIUS_STEP, RTM_CUSTOM_BUTTON_NEXT
+        RTM_CUSTOM_BUTTON_NEXT
     }
     public static final Type<TrainControlInputPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "train_control_input"));

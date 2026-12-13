@@ -5,7 +5,7 @@ import com.unrealtrainmod.resource.PackageAsset;
 import java.io.IOException;
 import javax.script.ScriptException;
 
-/** One client-side instance of the original NJ01 sound updater. */
+/** One client-side RTM sound updater per vehicle. */
 public final class RtmSoundScriptRuntime implements AutoCloseable {
     private final RtmScriptInstance instance;
     private final RtmScriptProgram program;
@@ -29,7 +29,7 @@ public final class RtmSoundScriptRuntime implements AutoCloseable {
         boolean ready = false;
         try {
             instance.eval();
-            if (!instance.hasFunction("onUpdate")) throw new IOException("Missing NJ01 sound onUpdate(su)");
+            if (!instance.hasFunction("onUpdate")) throw new IOException("Missing RTM sound onUpdate(su)");
             ready = true;
         } finally {
             if (!ready) close();

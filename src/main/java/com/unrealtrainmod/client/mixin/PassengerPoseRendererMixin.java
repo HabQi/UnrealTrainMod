@@ -68,13 +68,9 @@ public abstract class PassengerPoseRendererMixin {
         if (body == null) {
             return;
         }
-        // Head toward the car's local right and face up. The flip about the horizontal axes done by
-        // the caller's scale(-1,-1,1) is applied before this rotation, so the matrix below maps the
-        // model axes onto the car frame as head -> -X, face -> +Y, feet -> +X.
-        var lying = lyingRotation();
         poseStack.mulPose(body.rotation());
         poseStack.translate(HEAD_RADIUS * 0.5F, state.heightStep * PassengerPose.STEP_HEIGHT, 0.0F);
-        poseStack.mulPose(lying);
+        poseStack.mulPose(lyingRotation());
         callback.cancel();
     }
 
@@ -108,7 +104,8 @@ public abstract class PassengerPoseRendererMixin {
     }
 
     private static Quaternionf lyingRotation() {
-        return new Quaternionf().rotationY((float) (Math.PI / 2.0)).rotateX((float) (-Math.PI / 2.0));
+        // After vanilla scale(-1, -1, 1), rotate the face (-Z) up to +Y and the head (+Y) toward car -X.
+        return new Quaternionf().rotationY((float) (-Math.PI / 2.0)).rotateX((float) (Math.PI / 2.0));
     }
 
     private static void flat(ModelPart part) {

@@ -16,11 +16,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.regex.Pattern;
 
 /** Minimal text MQO importer. Editor visibility is ignored; unsupported geometry modifiers fail explicitly. */
 public final class MqoParser {
-    public static final int VEHICLE_IMPORT_VERSION = 1;
+    public static final int VEHICLE_IMPORT_VERSION = 3;
     private static final Pattern CODE_PAGE = Pattern.compile("(?im)^[ \\t]*CodePage[ \\t]+([\\w-]+)");
     private static final int MAX_COUNT = 2_000_000;
     private enum ImportMode { STRICT, INSTALLED_OBJECT, VEHICLE }
@@ -50,17 +51,15 @@ public final class MqoParser {
         return parse(openReader(input, fallback), ImportMode.VEHICLE);
     }
 
-    /** Scans vehicle bounds using the same mirror rules as mesh import, without retaining vertices or faces. */
-    public static ModelBounds scanVehicleBounds(InputStream input, Charset fallback, float scale) throws IOException {
+    /** Empty objects can form a placeholder bogie. The caller decides whether the model may be empty. */
+    public static Optional<ModelBounds> scanVehicleBounds(InputStream input, Charset fallback, float scale) throws IOException {
         if (!Float.isFinite(scale) || scale <= 0) throw new IOException("Model scale must be positive");
         var parser = new MqoParser(openReader(input, fallback), ImportMode.VEHICLE);
         parser.scannedScale = scale;
         parser.scannedBounds = new ModelBounds.Builder();
         try {
             parser.readModel();
-            var bounds = parser.scannedBounds.build();
-            if (bounds == null) throw parser.error("MQO contains no vertices");
-            return bounds;
+            return Optional.ofNullable(parser.scannedBounds.build());
         } catch (IllegalArgumentException | IndexOutOfBoundsException e) {
             throw parser.error("Invalid number or incomplete record: " + e.getMessage());
         }
@@ -155,6 +154,8 @@ public final class MqoParser {
             throw error("Bake projected material UVs before importing");
         }
         for (String a : List.of("alpha", "aplane", "bump")) {
+            // RTM vehicle normals come from the bound base texture's _n.png, never an editor path.
+            if (mode == ImportMode.VEHICLE && a.equals("bump")) continue;
             if (!attribute(line, a).isEmpty()) throw error("Unsupported material mapping: " + a);
         }
         // Ignore authored RGB tint while retaining material opacity and texture bindings.
@@ -170,6 +171,8 @@ public final class MqoParser {
         float facet = 59.5f;
         boolean mirror = false;
         int mirrorAxis = 0;
+        boolean patch = false;
+        boolean hasVertices = false, hasFaces = false;
         List<ModelData.Position> vertices = new ArrayList<>();
         List<ModelData.Face> faces = new ArrayList<>();
         var partBounds = scannedBounds == null ? null : new ModelBounds.Builder();
@@ -177,6 +180,8 @@ public final class MqoParser {
             List<String> line = required();
             switch (key(line)) {
                 case "}" -> {
+                    if (patch && (hasVertices || hasFaces)) throw error("Freeze patch in object " + name);
+                    if (hasFaces && !hasVertices) throw error("Faces without vertices in object " + name);
                     if (mirror && mirrorAxis != 1) throw error("Only X-axis mirroring is supported in object " + name);
                     for (var face : faces) for (int index : face.indices()) {
                         if (index < 0 || index >= vertices.size()) throw error("Vertex index out of range in " + name);
@@ -213,12 +218,18 @@ public final class MqoParser {
                 case "mirror_axis" -> {
                     if (mode == ImportMode.VEHICLE) mirrorAxis = Integer.parseInt(line.get(1));
                 }
-                case "patch", "lathe" -> {
-                    if (!line.get(1).equals("0")) throw error("Freeze " + line.getFirst() + " in object " + name);
+                case "patch" -> {
+                    // Vehicle placeholders can retain a patch setting before their empty geometry blocks.
+                    patch |= Integer.parseInt(line.get(1)) != 0;
+                    if (patch && mode != ImportMode.VEHICLE) throw error("Freeze patch in object " + name);
+                }
+                case "lathe" -> {
+                    if (!line.get(1).equals("0")) throw error("Freeze lathe in object " + name);
                 }
                 case "bvertex" -> throw error("Binary BVertex is not supported; save text vertices in Metasequoia");
                 case "vertex" -> {
                     int count = count(line.get(1));
+                    hasVertices |= count > 0;
                     requireBlock(line);
                     for (int i = 0; i < count; i++) {
                         List<String> v = required();
@@ -230,9 +241,10 @@ public final class MqoParser {
                     requireEnd();
                 }
                 case "face" -> {
-                    if (scannedBounds != null) { skipBlock(line); break; }
                     int count = count(line.get(1));
+                    hasFaces |= count > 0;
                     requireBlock(line);
+                    if (scannedBounds != null && count > 0) { skipBlock(line); break; }
                     for (int i = 0; i < count; i++) faces.add(readFace(required()));
                     requireEnd();
                 }
