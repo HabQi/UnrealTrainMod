@@ -77,6 +77,26 @@ public final class ModelCacheCodecs {
         textures(output, value.textures());
     });
     public static final Codec<ModelMesh> MESH = codec((input, asset) -> mesh(input), ModelCacheCodecs::mesh);
+    public record TextureSize(int width, int height) {}
+    public static final Codec<Map<String, TextureSize>> RAIL_TEXTURE_SIZES = codec((input, asset) -> {
+        var sizes = new HashMap<String, TextureSize>();
+        int count = input.count(12);
+        for (int i = 0; i < count; i++) {
+            var entry = input.text();
+            int width = input.readInt(), height = input.readInt();
+            require(width > 0 && height > 0 && (long)width * height <= Integer.MAX_VALUE / 4,
+                    "Invalid rail texture size");
+            require(sizes.put(entry, new TextureSize(width, height)) == null, "Duplicate rail texture");
+        }
+        return sizes;
+    }, (output, sizes) -> {
+        output.writeInt(sizes.size());
+        for (var item : new TreeMap<>(sizes).entrySet()) {
+            text(output, item.getKey());
+            output.writeInt(item.getValue().width());
+            output.writeInt(item.getValue().height());
+        }
+    });
     public static final Codec<IrAnimatrix> IR_ANIMATION = codec((input, asset) -> {
         int count = input.count(4);
         var tracks = new ArrayList<IrAnimatrix.Track>(count);
@@ -199,7 +219,7 @@ public final class ModelCacheCodecs {
         };
     }
 
-    private static void text(DataOutputStream output, String value) throws IOException {
+    static void text(DataOutputStream output, String value) throws IOException {
         byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
         output.writeInt(bytes.length);
         output.write(bytes);

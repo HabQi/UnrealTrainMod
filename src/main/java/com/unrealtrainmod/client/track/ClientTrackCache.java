@@ -66,6 +66,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
     private final Set<ClientRailModelManager.Model> scriptFailures =
             Collections.newSetFromMap(new IdentityHashMap<>());
     private ClientLevel world;
+    private long railRevision;
     private long ticks;
     private double displayTime;
 
@@ -96,22 +97,47 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
 
     private ClientTrackCache() {}
 
-    private record RailPick(UUID segmentId, String modelId, double distanceSquared) {
+    private record RailPick(UUID segmentId, String modelId, TrackGeometry geometry, double distanceSquared) {
         private static RailPick nearer(RailPick current, UUID id, String model, TrackGeometry geometry,
                                        BlockPos pos, TrackVector point) {
             double at = TrackProjection.closestDistance(geometry, point);
             double distance = TrackProjection.squaredDistance(geometry.sample(at).position(), point);
             if (current != null && (distance > current.distanceSquared
                     || distance == current.distanceSquared && id.compareTo(current.segmentId) >= 0)) return current;
-            return TrackBlockVolume.create(geometry).containsKey(pos) ? new RailPick(id, model, distance) : current;
+            return TrackBlockVolume.create(geometry).containsKey(pos) ? new RailPick(id, model, geometry, distance) : current;
         }
     }
 
     public ItemStack pickRail(LevelReader level, BlockHitResult hit) {
         if (level != world) return ItemStack.EMPTY;
-        var pos = hit.getBlockPos();
         var location = hit.getLocation();
-        var point = new TrackVector(location.x, location.y, location.z);
+        var best = railAt(hit.getBlockPos(), new TrackVector(location.x, location.y, location.z));
+        if (best == null) return ItemStack.EMPTY;
+        var stack = new ItemStack(UnrealTrainMod.RAIL_PLACER.get());
+        var modelId = best.modelId() == null ? null : ResourceLocation.tryParse(best.modelId());
+        if (modelId != null) stack.set(ModDataComponents.SELECTED_RAIL_MODEL.get(), modelId);
+        return stack;
+    }
+
+    public long railRevision() { return railRevision; }
+
+    /** RTM searches the specified column down to the lower limit, including the starting cell. */
+    public TrackGeometry railBelow(BlockPos start, int minimumY) {
+        if (world == null) return null;
+        var chunk = world.getChunkSource().getChunkNow(start.getX() >> 4, start.getZ() >> 4);
+        if (chunk == null) return null;
+        int bottom = Math.max(world.getMinBuildHeight(), Math.min(start.getY(), minimumY));
+        var pos = new BlockPos.MutableBlockPos();
+        for (int y = Math.min(start.getY(), world.getMaxBuildHeight() - 1); y >= bottom; y--) {
+            pos.set(start.getX(), y, start.getZ());
+            if (!chunk.getBlockState(pos).is(UnrealTrainMod.TRACK_BLOCK.get())) continue;
+            var best = railAt(pos, new TrackVector(pos.getX() + .5, y + .5, pos.getZ() + .5));
+            if (best != null) return best.geometry();
+        }
+        return null;
+    }
+
+    private RailPick railAt(BlockPos pos, TrackVector point) {
         long chunk = ChunkPos.asLong(pos.getX() >> 4, pos.getZ() >> 4);
         RailPick best = null;
         // A track cell on the chunk border can belong to a centerline in the next chunk.
@@ -136,14 +162,11 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
                 }
             }
         }
-        if (best == null) return ItemStack.EMPTY;
-        var stack = new ItemStack(UnrealTrainMod.RAIL_PLACER.get());
-        var modelId = best.modelId() == null ? null : ResourceLocation.tryParse(best.modelId());
-        if (modelId != null) stack.set(ModDataComponents.SELECTED_RAIL_MODEL.get(), modelId);
-        return stack;
+        return best;
     }
 
     public void onSync(TrackSyncEvent event) {
+        railRevision++;
         if (event.payload() instanceof TrackAssemblyPayload payload && accepts(payload.dimension())) {
             var data = payload.assembly();
             if (deletedAssemblies.contains(data.id())) return;
@@ -324,6 +347,7 @@ public final class ClientTrackCache implements ResourceManagerReloadListener, Au
 
     @Override
     public void close() {
+        railRevision++;
         for (Entry entry : entries.values()) entry.close();
         for (var entry : assemblies.values()) entry.close();
         NativeTurnoutModels.clearDerivedSources();

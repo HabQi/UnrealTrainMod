@@ -1,14 +1,12 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.client.track;
 
-import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.track.mesh.NativeCrossoverLayout;
 import com.unrealtrainmod.track.mesh.RailMeshAccumulator;
 
-/** Icons assemble whole-model geometry without preparing world chunk partitions. */
+/** The 3D preview assembles the whole model without preparing world chunk partitions. */
 public final class NativeCrossoverModels {
     public static final String RECIPE = "native-scissors-20-ranked-switch-links";
-    public static final String SINGLE_RECIPE = "native-single-crossover-3-ranked-switch-links";
     private NativeCrossoverModels() {}
     static ClientRailModelManager.Model prepare(ClientRailModelManager.Model original) {
         return prepare(original, NativeCrossoverLayout.Kind.SCISSORS);
@@ -25,11 +23,6 @@ public final class NativeCrossoverModels {
                 finally { NativeTurnoutMeshes.release(prepared); }
             }
         }
-        var data = output.finish(); var bounds = data.bounds();
-        var batches = data.batches().stream().map(batch -> new ClientRailModelManager.Batch(batch.mesh(), batch.texture(), batch.doubleSided())).toList();
-        return new ClientRailModelManager.Model(batches, parts, original.padding(),
-                new ModelBounds((float)bounds.minX(), (float)bounds.minY(), (float)bounds.minZ(),
-                        (float)bounds.maxX(), (float)bounds.maxY(), (float)bounds.maxZ()),
-                original.format(), original.period(), false, null);
+        return NativeTurnoutModels.preview(output.finish(), parts, original.padding());
     }
 }

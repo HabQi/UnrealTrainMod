@@ -38,10 +38,8 @@ public final class IrModelLoader {
 
     private IrModelLoader() {}
 
-    public static Imported load(PackageAsset asset) throws IOException {
-        try (var archive = new PackageArchive(asset.archive())) {
-            return load(archive, asset, true);
-        }
+    public static Imported load(PackageArchive archive, PackageAsset asset) throws IOException {
+        return load(archive, asset, true);
     }
 
     /** Retains the track orientation and uses the startup scan's archive without vehicle visibility rules. */

@@ -18,10 +18,10 @@ public record RailDefinition(ResourceLocation id, String railName, PackageAsset 
     public RailDefinition { defaultBallast = List.copyOf(defaultBallast); }
 
     public enum Format {
-        MQO, IR_OBJ;
+        MQO, IR_OBJ, NATIVE_OBJ;
 
         public double scaleForGauge(double gauge) {
-            return this == IR_OBJ ? gauge / STANDARD_GAUGE : 1;
+            return this == MQO ? 1 : gauge / STANDARD_GAUGE;
         }
     }
 

@@ -19,8 +19,8 @@ public final class ClientConfig {
     }
 
     public static final ModConfigSpec.EnumValue<MemoryProfile> GPU_MEMORY_PROFILE = BUILDER
-            .comment("AUTO selects a dedicated VRAM tier. CUSTOM uses individual cache and quality settings.",
-                    "Reload resources after changing texture size, PBR quality or profile.")
+            .comment("AUTO detects dedicated VRAM. CUSTOM uses individual budgets and retention times. Manual graphics settings always take priority.",
+                    "Base texture and PBR limits are independent of VRAM. Reload resources after changing either limit.")
             .translation("unrealtrainmod.configuration.gpuMemoryProfile")
             .defineEnum("gpuMemoryProfile", MemoryProfile.AUTO);
 
@@ -30,19 +30,36 @@ public final class ClientConfig {
             .defineInRange("trackGeometryCacheMiB", 128, 16, 4096);
 
     public static final ModConfigSpec.BooleanValue LOG_GPU_MEMORY_STATS = BUILDER
-            .comment("Report managed GPU allocations, pressure and cache turnover approximately every five seconds.")
+            .comment("Report managed GPU allocations, budget pressure, low VRAM and cache turnover every five seconds.",
+                    "Includes separate original and Iris-derived texture statistics.")
             .translation("unrealtrainmod.configuration.logGpuMemoryStats")
             .define("logGpuMemoryStats", false);
 
+    public static final ModConfigSpec.BooleanValue LOG_RENDER_DIAGNOSTICS = BUILDER
+            .comment("In-world render diagnostics: long frame stacks, GPU residency, sampled GL state and Iris draw bounds.",
+                    "Only for troubleshooting. Invalid Iris ranges are logged and skipped while enabled.")
+            .translation("unrealtrainmod.configuration.logRenderDiagnostics")
+            .define("logRenderDiagnostics", false);
+
     public enum PbrQuality implements TranslatableEnum {
-        OFF, LOW, FULL;
+        OFF, LITE, LOW, HIGH, FULL;
+
+        public int maximum() {
+            return switch (this) {
+                case LITE -> 512;
+                case LOW -> 1024;
+                case HIGH -> 2048;
+                case FULL -> 0;
+                case OFF -> throw new IllegalStateException("PBR is disabled");
+            };
+        }
         @Override public Component getTranslatedName() {
             return Component.translatable("unrealtrainmod.configuration.pbrQuality." + name());
         }
     }
 
     public enum TranslucentRenderMode implements TranslatableEnum {
-        PERFORMANCE, SORTED;
+        AUTO, PERFORMANCE, SORTED;
         @Override public Component getTranslatedName() {
             return Component.translatable("unrealtrainmod.configuration.translucentRenderMode." + name());
         }
@@ -51,10 +68,11 @@ public final class ClientConfig {
     public static final double LOD_HYSTERESIS_BLOCKS = 4.0;
 
     public static final ModConfigSpec.DoubleValue VEHICLE_LOD_DISTANCE_SCALE = BUILDER
-            .comment("Scales vehicle LOD entry distances. At 1.0, switch to rigid and reduced detail at 32 and 64 blocks.",
-                    "Each return threshold stays 4 blocks below its scaled entry distance (60 and 28 blocks by default).")
+            .comment("Zero selects the automatic scale. Manual values 0.25 to 4 override every profile.",
+                    "Scales vehicle LOD entry distances. At 1.0, switch to rigid and reduced detail at 32 and 64 blocks.",
+                    "Each return threshold stays 4 blocks below its scaled entry distance (60 and 28 blocks at 1.0).")
             .translation("unrealtrainmod.configuration.vehicleLodDistanceScale")
-            .defineInRange("vehicleLodDistanceScale", 1.0, 0.25, 4.0);
+            .defineInRange("vehicleLodDistanceScale", 0.0, 0.0, 4.0);
 
     public static final ModConfigSpec.BooleanValue IRIS_VEHICLE_SHADOW_LOD = BUILDER
             .comment("Use whole LOD2 parts for Iris shadows from 8 blocks, switching back below 6 (scaled by vehicle LOD distance).",
@@ -63,25 +81,26 @@ public final class ClientConfig {
             .define("irisVehicleShadowLod", true);
 
     public static final ModConfigSpec.DoubleValue TRACK_LOD_DISTANCE_SCALE = BUILDER
-            .comment("Scales the track and turnout LOD entry distance. At 1.0, switch to reduced detail at 48 blocks.",
-                    "The return threshold stays 4 blocks below the scaled entry distance (44 blocks by default).")
+            .comment("Zero selects the automatic scale. Manual values 0.25 to 4 override every profile.",
+                    "Scales the track and turnout LOD entry distance. At 1.0, switch to reduced detail at 48 blocks.",
+                    "The return threshold stays 4 blocks below the scaled entry distance (44 blocks at 1.0).")
             .translation("unrealtrainmod.configuration.trackLodDistanceScale")
-            .defineInRange("trackLodDistanceScale", 1.0, 0.25, 4.0);
+            .defineInRange("trackLodDistanceScale", 0.0, 0.0, 4.0);
 
     public static final ModConfigSpec.IntValue MAX_PACKAGE_TEXTURE_SIZE = BUILDER
             .comment("Maximum longest edge of package base textures for vehicles, rails and wiring. Zero keeps original sizes.",
-                    "Default 2048. Preserves aspect ratio, never enlarges images and uses nearest sampling to preserve alpha classes.",
+                    "Default 2048 for every VRAM profile. Smaller images are never enlarged.",
                     "Requires F3+T or a restart; model alpha classification and atlases use the resized pixels.")
             .translation("unrealtrainmod.configuration.maxPackageTextureSize")
             .defineInRange("maxPackageTextureSize", 2048, 0, 16384);
 
     public static final ModConfigSpec.EnumValue<PbrQuality> PBR_QUALITY = BUILDER
-            .comment("Package PBR quality: OFF uses Iris defaults; LOW limits the final auxiliary image to a 1024-pixel longest edge;",
+            .comment("Default LITE for every VRAM profile. OFF uses Iris defaults. LITE, LOW and HIGH cap the longest edge at 512, 1024 and 2048.",
                     "FULL keeps the auxiliary image aligned to the prepared base texture without an additional reduction.",
                     "Nearest sampling preserves packed LabPBR channels. Applies to both normal and specular channels.",
-                    "Default LOW. Requires F3+T or a restart. Native rendering does not load these channels.")
+                    "Requires F3+T or a restart. Native rendering does not load these channels.")
             .translation("unrealtrainmod.configuration.pbrQuality")
-            .defineEnum("pbrQuality", PbrQuality.LOW);
+            .defineEnum("pbrQuality", PbrQuality.LITE);
 
     public static final ModConfigSpec.BooleanValue ELIMINATE_CONTACT_FACES = BUILDER
             .comment("Eliminate opposite coplanar opaque rectangular contact faces within each IR vehicle object. Default true.",
@@ -92,8 +111,8 @@ public final class ClientConfig {
             .define("eliminateContactFaces", true);
 
     public static final ModConfigSpec.BooleanValue VEHICLE_DECAL_OFFSET = BUILDER
-            .comment("Detect opaque paint overlays on fixed RTM body sides and bias their depth in the main view.",
-                    "Disable and reload to compare unsplit geometry. Requires F3+T or a restart.")
+            .comment("Preserve side stripes and lettering in LOD2 on fixed RTM and non-voxel IR vehicle bodies.",
+                    "Bias detached opaque stripes and binary cutout labels in the main view. Requires F3+T or a restart.")
             .translation("unrealtrainmod.configuration.vehicleDecalOffset")
             .define("vehicleDecalOffset", true);
 
@@ -111,7 +130,7 @@ public final class ClientConfig {
             .defineInRange("baseTextureCacheMiB", 512, 64, 4096);
 
     public static final ModConfigSpec.IntValue NATIVE_GEOMETRY_CACHE_MIB = BUILDER
-            .comment("Soft GPU budget in MiB for on-demand native vehicle geometry, including previews while shaders are enabled.",
+            .comment("Soft GPU budget in MiB for on-demand native vehicle geometry and native previews.",
                     "Does not include Iris geometry or world track buffers. CPU model data remains loaded.")
             .translation("unrealtrainmod.configuration.nativeGeometryCacheMiB")
             .defineInRange("nativeGeometryCacheMiB", 512, 64, 4096);
@@ -123,7 +142,7 @@ public final class ClientConfig {
 
     public static final ModConfigSpec.DoubleValue GPU_CACHE_RETENTION_SECONDS = BUILDER
             .comment("Minimum idle seconds before over-budget base textures, native vehicle geometry or PBR can be evicted.",
-                    "Current and previous frame resources are always protected. Under-budget resources are not expired.",
+                    "Quick reloads may stay longer. Low free VRAM overrides idle times but protects current and previous frames.",
                     "Budgets and retention changes apply without reloading; active/recent resources may exceed soft budgets.")
             .translation("unrealtrainmod.configuration.gpuCacheRetentionSeconds")
             .defineInRange("gpuCacheRetentionSeconds", 10.0, 0.0, 60.0);
@@ -135,13 +154,13 @@ public final class ClientConfig {
             .defineInRange("turnoutAnimationDurationSeconds", 1.0, 0.0, 10.0);
 
     public static final ModConfigSpec.EnumValue<TranslucentRenderMode> TRANSLUCENT_RENDER_MODE = BUILDER
-            .comment("Vehicle transparency in native and Iris world/preview rendering. Default PERFORMANCE.",
+            .comment("Vehicle transparency for all profiles. AUTO selects PERFORMANCE.",
                     "PERFORMANCE groups static batches by material, avoiding per-frame triangle sorting and dynamic uploads.",
                     "Overlapping translucent surfaces may blend incorrectly in this mode.",
                     "SORTED orders triangles from far to near, with extra CPU work and native index or Iris vertex uploads.",
                     "Changes apply on the next relevant draw without a resource reload. Light overlays remain separate.")
             .translation("unrealtrainmod.configuration.translucentRenderMode")
-            .defineEnum("translucentRenderMode", TranslucentRenderMode.PERFORMANCE);
+            .defineEnum("translucentRenderMode", TranslucentRenderMode.AUTO);
 
     public static final ModConfigSpec.IntValue IRIS_GEOMETRY_CACHE_MIB = BUILDER
             .comment("Soft GPU geometry cache budget in MiB for Iris vehicles, static transparency, items and track parts.",
@@ -159,7 +178,7 @@ public final class ClientConfig {
 
     public static final ModConfigSpec.DoubleValue IRIS_GEOMETRY_CACHE_RETENTION_SECONDS = BUILDER
             .comment("Minimum idle time in seconds before Iris base or light geometry can be evicted over its own budget.",
-                    "Keeps recently viewed models resident while turning the camera. Does not expire entries while under budget.",
+                    "Quick reloads may stay longer. Low free VRAM can reclaim idle geometry even below budget.",
                     "Current and previous frame geometry is always protected, including when set to zero.",
                     "Changes apply without reloading models.")
             .translation("unrealtrainmod.configuration.irisGeometryCacheRetentionSeconds")
@@ -234,7 +253,27 @@ public final class ClientConfig {
             .translation("unrealtrainmod.configuration.showActivationWarning")
             .define("showActivationWarning", false);
 
+    private static final ModConfigSpec.BooleanValue QUALITY_MIGRATED = BUILDER
+            .comment("Internal one-time migration of legacy LOD and transparency defaults. Leave enabled.")
+            .define("qualityDefaultsMigrated", false);
+
     public static final ModConfigSpec SPEC = BUILDER.build();
+
+    public static void migrateQualityDefaults() {
+        if (QUALITY_MIGRATED.getAsBoolean()) return;
+        // Legacy files always used an explicit transparency mode, even if the preset ignored it.
+        // CUSTOM already applied the saved values. Keep those choices on upgrade.
+        if (GPU_MEMORY_PROFILE.get() != MemoryProfile.CUSTOM
+                && TRANSLUCENT_RENDER_MODE.get() != TranslucentRenderMode.AUTO) {
+            if (VEHICLE_LOD_DISTANCE_SCALE.getAsDouble() == 1) VEHICLE_LOD_DISTANCE_SCALE.set(0.0);
+            if (TRACK_LOD_DISTANCE_SCALE.getAsDouble() == 1) TRACK_LOD_DISTANCE_SCALE.set(0.0);
+            if (TRANSLUCENT_RENDER_MODE.get() == TranslucentRenderMode.PERFORMANCE) {
+                TRANSLUCENT_RENDER_MODE.set(TranslucentRenderMode.AUTO);
+            }
+        }
+        QUALITY_MIGRATED.set(true);
+        SPEC.save();
+    }
 
     private ClientConfig() {}
 }

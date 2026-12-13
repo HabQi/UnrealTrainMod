@@ -6,6 +6,7 @@ package com.unrealtrainmod.client.renderer.preview;
 
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.renderer.ModelRenderQueue;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer;
@@ -21,9 +22,9 @@ public final class TrainPreviewRenderer implements AutoCloseable {
                           LoadedModel model, PreviewCamera camera) {
         if (!TrainModelRenderer.ready(model)) return false;
         queue.clear();
-        try {
+        try (var shaders = IrisCompat.previewShaders()) {
             renderer.render(graphics, x, y, width, height, model.bounds(), camera, pose -> draw(model, pose));
-            return true;
+            return !queue.previewPending();
         } finally {
             queue.clear();
         }
@@ -32,18 +33,20 @@ public final class TrainPreviewRenderer implements AutoCloseable {
     public NativeImage capture(LoadedModel model) {
         if (!TrainModelRenderer.ready(model)) return null;
         queue.clear();
-        try {
+        try (var shaders = IrisCompat.previewShaders()) {
             return renderer.capture(model.bounds(), -90, 22, true,
-                    PreviewRenderer.VEHICLE_THUMBNAIL_SAMPLE_SCALE, false, pose -> draw(model, pose));
+                    PreviewRenderer.VEHICLE_THUMBNAIL_SAMPLE_SCALE, pose -> draw(model, pose));
         } finally {
             queue.clear();
         }
     }
 
-    private void draw(LoadedModel model, PoseStack pose) {
+    private boolean draw(LoadedModel model, PoseStack pose) {
         TrainModelRenderer.submitPreview(queue, model, pose, LightTexture.FULL_BRIGHT);
+        if (queue.previewPending()) return false;
         queue.drawOpaque();
         queue.drawTranslucent();
+        return true;
     }
 
     @Override

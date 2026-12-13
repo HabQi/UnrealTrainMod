@@ -43,24 +43,25 @@ public final class RtmPackageReader {
         this.wiring = new RtmWiringAdapter(wiring, report, cache);
     }
 
-    public void read(List<Path> paths) {
-        var modelPackages = new ArrayList<Path>();
+    public void read(List<Path> paths, PackageArchive.Session packages) {
+        var modelPackages = new ArrayList<PackageArchive>();
         for (var path : paths) {
-            try (var archive = new PackageArchive(path)) {
+            try {
+                var archive = packages.get(path);
                 sounds.index(archive);
                 if (path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".zip")) {
                     vehicleResources.index(archive);
-                    modelPackages.add(path);
+                    modelPackages.add(archive);
                 }
             } catch (IOException | RuntimeException exception) {
                 report.archiveFailed(true, path, exception);
             }
         }
-        for (var path : modelPackages) {
-            try (var archive = new PackageArchive(path)) {
+        for (var archive : modelPackages) {
+            try {
                 readModels(archive);
-            } catch (IOException | RuntimeException exception) {
-                report.archiveFailed(true, path, exception);
+            } catch (RuntimeException exception) {
+                report.archiveFailed(true, archive.path(), exception);
             }
         }
     }

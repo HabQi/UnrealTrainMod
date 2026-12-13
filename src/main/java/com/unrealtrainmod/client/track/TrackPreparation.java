@@ -327,7 +327,10 @@ final class TrackPreparation {
         var lod = reduced && model != null ? model.lod() : null;
         if (snapshot != null) return new Mesh(null, null, snapshot.build(x, z, lod));
         if (model != null) {
-            var sources = railSources(model);
+            // Authored modules carry their own atlas and need no further mesh reduction.
+            var authored = reduced ? model.nativeLod().get(NativeRailResources.TRACK) : null;
+            var sources = authored == null ? railSources(model) : authored;
+            if (authored != null) lod = null;
             double scale = model.scaleForGauge(gauge), period = model.period();
             try {
                 var mesh = chordModules

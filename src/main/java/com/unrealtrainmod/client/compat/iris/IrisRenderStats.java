@@ -22,13 +22,14 @@ public final class IrisRenderStats {
             RANGE_CPU = 32, RANGE_BEFORE = 33, RANGE_AFTER = 34, MERGE_CPU = 35,
             BIND_REQUESTS = 36, COMMAND_GROWTH = 37, PREPARED_GROWTH = 38, VIEW_POSE_GROWTH = 39,
             OPAQUE_CALLS = 40, MULTI_CALLS = 41, MULTI_RANGES = 42, RIGID_VEHICLES = 43, REDUCED_VEHICLES = 44,
-            DECAL_CALLS = 45, DECAL_TRIS = 46, BASE_PART_PENDING = 47, LIGHT_BATCH_SKIPS = 48;
+            DECAL_CALLS = 45, DECAL_TRIS = 46, BASE_PART_PENDING = 47, LIGHT_BATCH_SKIPS = 48,
+            LIGHT_LOD_WAITS = 49, LIGHT_LOD_TIMEOUTS = 50, LIGHT_LOD_PREFETCH = 51;
     private static final Window[] WINDOWS = {new Window("Vehicle"), new Window("Track")};
     private static Sample current;
 
     private static final class Window {
         final String name;
-        final long[][] values = new long[2][LIGHT_BATCH_SKIPS + 1];
+        final long[][] values = new long[2][LIGHT_LOD_PREFETCH + 1];
         final long[] viewFrame = {-1, -1};
         final RangeSample[] ranges = new RangeSample[2];
         final IrisGpuTimer[] timers = new IrisGpuTimer[3];
@@ -63,7 +64,8 @@ public final class IrisRenderStats {
                             + "rangeCallsBefore={} rangeCallsAfter={} rangeCallsSaved={} "
                             + "opaqueDrawCalls={} decalCalls={} decalTris={} multiDrawCalls={} multiDrawRanges={} multiDrawSaved={} "
                             + "| cpu group={} merge={} ranges={} capture={} direct={} restore={} ms/view | gpuOpaqueRange={} gpuTranslucentRange={} "
-                            + "| window basePartPending={} lightBatchSkips={} preparePoolGrowth commands={} prepared={} viewPoses={}",
+                            + "| window basePartPending={} lightBatchSkips={} lightLodWaits={} lightLodTimeouts={} lightLodPrefetch={} "
+                            + "preparePoolGrowth commands={} prepared={} viewPoses={}",
                     slot == 0 ? "main" : "shadow", average(v[RIGID_VEHICLES], v[0]), average(v[REDUCED_VEHICLES], v[0]),
                     average(v[SCOPES], v[0]), average(v[GROUPS], v[0]),
                     average(v[SETUPS], v[0]), average(v[APPLIES], v[0]), average(v[MATRICES], v[0]), average(v[BINDS], v[0]),
@@ -78,6 +80,7 @@ public final class IrisRenderStats {
                     milliseconds(v[DIRECT_CPU], v[0]), milliseconds(v[RESTORE_CPU], v[0]),
                     gpu(slot), slot == 0 ? gpu(2) : "notApplicable",
                     v[BASE_PART_PENDING], v[LIGHT_BATCH_SKIPS],
+                    v[LIGHT_LOD_WAITS], v[LIGHT_LOD_TIMEOUTS], v[LIGHT_LOD_PREFETCH],
                     v[COMMAND_GROWTH], v[PREPARED_GROWTH], v[VIEW_POSE_GROWTH]);
             if (ranges[slot] != null) ranges[slot].log(slot);
         }
@@ -258,6 +261,11 @@ public final class IrisRenderStats {
     static boolean collecting() { return current != null; }
     static void basePartPending() { if (current != null) current.basePartPending++; }
     static void lightBatchSkipped() { if (current != null) current.lightBatchSkips++; }
+    static void lightLodWait() { if (current != null) current.window.values[current.slot][LIGHT_LOD_WAITS]++; }
+    static void lightLodTimeout() { if (current != null) current.window.values[current.slot][LIGHT_LOD_TIMEOUTS]++; }
+    static void lightLodPrefetch() {
+        if (ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean()) WINDOWS[VEHICLE].values[0][LIGHT_LOD_PREFETCH]++;
+    }
     static void commandPoolGrew() { if (current != null) current.commandGrowth++; }
     static void preparedPoolGrew() { if (current != null) current.preparedGrowth++; }
     static void viewPosePoolGrew() { if (current != null) current.viewPoseGrowth++; }

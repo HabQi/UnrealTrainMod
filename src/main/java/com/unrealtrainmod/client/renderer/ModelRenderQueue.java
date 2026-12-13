@@ -5,6 +5,13 @@
 package com.unrealtrainmod.client.renderer;
 
 import com.unrealtrainmod.client.GpuMemory;
+import com.unrealtrainmod.client.compat.iris.IrisCompat;
+import com.unrealtrainmod.client.compat.iris.IrisGeometryCache;
+import com.unrealtrainmod.client.texture.MaterialTexture;
+import java.nio.IntBuffer;
+import org.lwjgl.opengl.GL11;
+import org.lwjgl.opengl.GL14;
+import org.lwjgl.system.MemoryUtil;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.BufferUploader;
@@ -43,7 +50,7 @@ import org.joml.Vector3f;
 
 /** One world view or one preview. No per-triangle objects and no vertex uploads on the normal GPU path. */
 public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
-    private record Draw(RenderBatch batch, GpuModel.Part gpu, PoseStack.Pose pose, int light,
+    private record Draw(RenderBatch batch, GpuModel.Part gpu, IrisGeometryCache.Preview iris, PoseStack.Pose pose, int light,
                         boolean directionalLighting, float emission, PartSelection.Surface surface) {}
     private record MaterialKey(ResourceLocation texture, boolean doubleSided, int alphaPass,
                                boolean directionalLighting, float emission, boolean decal) {}
@@ -146,6 +153,11 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private VehicleLivery livery = VehicleLivery.DEFAULT;
     private boolean started, customShader, collectStats, statsFrameStarted;
     private ByteBufferBuilder fallbackBuffer;
+    private boolean previewPending;
+    private IntBuffer sortedFirst, sortedCount;
+
+    static boolean irisPreview() { return IrisCompat.active() && StaticModelShader.state() != null; }
+    public boolean previewPending() { return previewPending; }
 
     public ModelRenderQueue() { this("world", false); }
 
@@ -200,10 +212,14 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     @Override public void submitGeometry(LoadedModel.Geometry source, PartSelection selection, PoseStack.Pose pose,
                                           int light, boolean directionalLighting, SurfaceLighting lighting) {
-        if (selection.batches().isEmpty()) return;
-        if (frontLighting) source.previewReady(); else source.nativeReady();
-        submitBatches(source, selection.batches(), pose, lighting.light(light), directionalLighting,
-                lighting.emission(), selection.surface());
+        boolean extended = frontLighting && vehicleScene && irisPreview();
+        var batches = extended ? selection.irisBatches() : selection.batches();
+        if (batches.isEmpty()) return;
+        if (!extended) {
+            if (frontLighting) source.previewReady(); else source.nativeReady();
+        }
+        submitBatches(extended ? null : source, batches,
+                pose, lighting.light(light), directionalLighting, lighting.emission(), selection.surface(), extended);
     }
 
     @Override public void submitFlare(VehicleFlare flare, ResourceLocation texture, PoseStack.Pose pose, int color, float strength) {
@@ -214,11 +230,11 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     /** Static geometry submission without a vehicle definition or named-part selection. */
     public void submitBatches(GpuModel gpu, List<RenderBatch> batches, PoseStack.Pose pose, int light,
                               boolean directionalLighting) {
-        submitBatches(gpu == null ? null : gpu::part, batches, pose, light, directionalLighting, 0, PartSelection.Surface.ALL);
+        submitBatches(gpu == null ? null : gpu::part, batches, pose, light, directionalLighting, 0, PartSelection.Surface.ALL, false);
     }
 
     private void submitBatches(GpuModel.Parts gpu, List<RenderBatch> batches, PoseStack.Pose pose, int light,
-                               boolean directionalLighting, float emission, PartSelection.Surface surface) {
+                               boolean directionalLighting, float emission, PartSelection.Surface surface, boolean extended) {
         RenderSystem.assertOnRenderThread();
         var frameStats = statistics();
         long enqueueStart = frameStats == null ? 0L : System.nanoTime();
@@ -228,13 +244,22 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             customShader = StaticModelShader.state() != null;
             started = true;
         }
+        boolean sorted = extended && GpuMemory.transparency() == ClientConfig.TranslucentRenderMode.SORTED;
         PoseStack.Pose snapshot = null;
         for (var batch : batches) {
             if (!batch.lightLayer().enabled(lights)) continue;
             if (snapshot == null) snapshot = captureSnapshot(pose);
             boolean emissive = batch.lightLayer().emissive();
-            // Resolve the original GPU range before applying the per-vehicle texture binding.
-            draws.add(new Draw(livery.bind(batch), customShader && gpu != null ? gpu.part(batch) : null, snapshot,
+            // The native part table is keyed by the source batch. Iris uses the bound material.
+            var bound = livery.bind(batch);
+            IrisGeometryCache.Preview iris = null;
+            if (extended) {
+                boolean textureReady = MaterialTexture.ready(bound.texture(), true);
+                iris = IrisGeometryCache.requestPreview(bound, sorted);
+                if (!textureReady || iris == null) { previewPending = true; continue; }
+                if (iris == IrisGeometryCache.Preview.FAILED) iris = null;
+            }
+            draws.add(new Draw(bound, customShader && gpu != null ? gpu.part(batch) : null, iris, snapshot,
                     emissive ? LightTexture.FULL_BRIGHT : light,
                     !emissive && directionalLighting && emission < 1, emissive ? 1 : emission, surface));
         }
@@ -333,7 +358,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                 groups.computeIfAbsent(instanceKey(draw), key -> new ArrayList<>()).add(draw);
             } else {
                 commands.add(opaqueCommand(List.of(draw)));
-                if (draw.gpu() == null) fallback++;
+                if (draw.gpu() == null && draw.iris() == null) fallback++;
             }
         }
         for (var group : groups.values()) commands.add(opaqueCommand(group));
@@ -508,6 +533,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             part.mesh().drawInstanced(command.firstIndex, command.indexCount, instanceBuffer.handle(),
                     instanceBuffer.offsetOf(command.startInstance), command.instances.size(), attributes);
             if (collectStats) stats.instancedDraw(command.instances.size(), command.indexCount, command.coveredRequests);
+        } else if (first.iris() != null) {
+            state.prepareGpu(first.pose(), first.light(), alphaPass, first.directionalLighting(), first.emission(), modelView, projection);
+            first.iris().draw(false);
+            if (collectStats) stats.gpuDraw(first.iris().solid().vertices);
         } else if (part != null) {
             state.prepareGpu(first.pose(), first.light(), alphaPass, first.directionalLighting(), first.emission(), modelView, projection);
             part.mesh().draw(false, command.firstIndex, command.indexCount);
@@ -530,7 +559,8 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     private boolean drawsOpaque(Draw draw) {
         var category = draw.batch().category();
-        return draw.surface().opaque() && (category == RenderCategory.CUTOUT || (category == RenderCategory.MIXED && customShader));
+        return draw.surface().opaque() && (draw.iris() == null || draw.iris().solid() != null)
+                && (category == RenderCategory.CUTOUT || (category == RenderCategory.MIXED && customShader));
     }
 
     private boolean instancingEnabled() {
@@ -576,9 +606,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                     while (end < triangles && canMerge(draw, draws.get(triangleDraw[order[end]]))) end++;
                     int alphaPass = draw.batch().alphaPass(true);
                     state.use(ModelRenderTypes.get(draw.batch().texture(), draw.batch().doubleSided(), true, false), true, draw.batch().doubleSided());
-                    if (draw.gpu() != null) {
+                    if (draw.iris() != null || draw.gpu() != null) {
                         state.prepareGpu(draw.pose(), draw.light(), alphaPass, draw.directionalLighting(), draw.emission(), modelView, projection);
-                        draw.gpu().mesh().draw(true, gpuOffset[start], (end - start) * 3);
+                        if (draw.iris() != null) drawSortedPreview(draw.iris(), start, end);
+                        else draw.gpu().mesh().draw(true, gpuOffset[start], (end - start) * 3);
                     } else {
                         state.endGpu();
                         drawFallback(state, draw, alphaPass, start, end, true);
@@ -618,9 +649,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                     int alphaPass = draw.batch().alphaPass(true);
                     state.use(ModelRenderTypes.get(draw.batch().texture(), draw.batch().doubleSided(), true, false),
                             true, draw.batch().doubleSided());
-                    if (draw.gpu() != null) {
+                    if (draw.iris() != null || draw.gpu() != null) {
                         state.prepareGpu(draw.pose(), draw.light(), alphaPass, draw.directionalLighting(), draw.emission(), modelView, projection);
-                        draw.gpu().mesh().draw(false, draw.gpu().firstIndex(), count);
+                        if (draw.iris() != null) draw.iris().draw(true);
+                        else draw.gpu().mesh().draw(false, draw.gpu().firstIndex(), count);
                     } else {
                         state.endGpu();
                         drawFallback(state, draw, alphaPass, 0, count / 3, false);
@@ -644,9 +676,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                 int alphaPass = batch.alphaPass(true);
                 state.use(ModelRenderTypes.get(batch.texture(), batch.doubleSided(), true, false), true,
                         batch.doubleSided());
-                if (draw.gpu() != null) {
+                if (draw.iris() != null || draw.gpu() != null) {
                     state.prepareGpu(draw.pose(), draw.light(), alphaPass, draw.directionalLighting(), draw.emission(), modelView, projection);
-                    draw.gpu().mesh().draw(false, draw.gpu().firstIndex(), batch.indexCount());
+                    if (draw.iris() != null) draw.iris().draw(true);
+                    else draw.gpu().mesh().draw(false, draw.gpu().firstIndex(), batch.indexCount());
                 } else {
                     state.endGpu();
                     drawFallback(state, draw, alphaPass, 0, batch.indexCount() / 3, false);
@@ -717,6 +750,32 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         }
     }
 
+    private void drawSortedPreview(IrisGeometryCache.Preview preview, int start, int end) {
+        int first = (preview.solid() != null ? preview.solid() : preview.clipped()).bindPreview();
+        int size = end - start;
+        if (size == 1) {
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, first + 3 * triangleIndex[order[start]], 3);
+            return;
+        }
+        if (sortedFirst == null || sortedFirst.capacity() < size) {
+            releaseSortedPreview();
+            int capacity = Integer.highestOneBit(size - 1) << 1;
+            sortedFirst = MemoryUtil.memAllocInt(capacity);
+            sortedCount = MemoryUtil.memAllocInt(capacity);
+            for (int i = 0; i < capacity; i++) sortedCount.put(i, 3);
+        }
+        sortedFirst.clear();
+        for (int i = start; i < end; i++) sortedFirst.put(first + 3 * triangleIndex[order[i]]);
+        GL14.glMultiDrawArrays(GL11.GL_TRIANGLES, sortedFirst.flip(), sortedCount.limit(size));
+    }
+
+    private void releaseSortedPreview() {
+        if (sortedFirst == null) return;
+        MemoryUtil.memFree(sortedFirst);
+        MemoryUtil.memFree(sortedCount);
+        sortedFirst = sortedCount = null;
+    }
+
     private void prepareGpuIndices() {
         for (int i = 0; i < triangles; i++) {
             int triangle = order[i];
@@ -782,6 +841,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     public void clear() {
         draws.clear();
+        previewPending = false;
         lastSnapshot = null;
         resetOpaqueWork();
         sortedMeshes.clear();
@@ -797,6 +857,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         clear();
         resetStatistics();
         instanceBuffer.close();
+        releaseSortedPreview();
         commandPool.clear();
         rangeBucketPool.clear();
         rangePosePool.clear();

@@ -103,6 +103,8 @@ public final class VehicleSmoke {
         rotation.transform(velocity.set(0, 0, (float)speed));
         velocity.y += (steam ? 0.5f : 0.4f) * gauge;
         var atlas = (TextureAtlas)mc.getTextureManager().getTexture(TextureAtlas.LOCATION_PARTICLES);
+        var texture = exhaust.texture();
+        var sprite = texture == null ? null : atlas.getTextures().get(texture.sprite());
         var outlets = exhaust.outlets();
         int count = Math.min(outlets.size(), limit);
         for (int i = 0; i < count; i++) {
@@ -110,8 +112,9 @@ public final class VehicleSmoke {
             var outlet = outlets.get(i);
             var p = outlet.center();
             rotation.transform(offset.set((float)p.x(), (float)p.y(), (float)p.z()));
-            mc.particleEngine.add(new IrSmokeParticle(mc.level, atlas, train.getX() + offset.x, train.getY() + offset.y,
-                    train.getZ() + offset.z, velocity, lifetime, outlet.width() * widthScale, thickness, shade));
+            mc.particleEngine.add(new IrSmokeParticle(mc.level, atlas, sprite,
+                    train.getX() + offset.x, train.getY() + offset.y, train.getZ() + offset.z,
+                    velocity, lifetime, outlet.width() * widthScale, thickness, shade));
         }
         return count;
     }

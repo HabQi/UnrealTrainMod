@@ -80,6 +80,8 @@ public final class TrackConstructionManager {
         }
     }
 
+    public static boolean hasDraft(ServerPlayer player) { return SESSIONS.containsKey(player.getUUID()); }
+
     public static boolean isConstructionTool(ItemStack stack) {
         return stack.is(UnrealTrainMod.TRACK_BUILDER.get()) || stack.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get())
                 || stack.is(UnrealTrainMod.RAIL_PLACER.get()) || stack.is(UnrealTrainMod.TURNOUT_BUILDER.get())
@@ -490,7 +492,7 @@ public final class TrackConstructionManager {
             publish(player, session, Feedback.MODEL_UNSUPPORTED);
             return;
         }
-        if (modelId == null || RailCatalog.find(modelId) == null) {
+        if (!RailCatalog.ordinary(modelId)) {
             publish(player, session, modelId == null ? Feedback.SELECT_MODEL : Feedback.MISSING_MODEL);
             return;
         }

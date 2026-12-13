@@ -48,8 +48,10 @@ public final class RailPreviewWidget extends AbstractWidget implements AutoClose
     public boolean preparing() { return load.preparing(); }
 
     public void resetCamera() {
-        if (NativeTurnoutCatalog.DOUBLE_SLIP_R11.equals(modelId)) camera.reset(0, 70);
-        else camera.reset();
+        if (NativeTurnoutCatalog.R11.equals(modelId) || NativeTurnoutCatalog.DIAMOND_R11.equals(modelId)
+                || NativeTurnoutCatalog.DOUBLE_SLIP_R11.equals(modelId)) {
+            camera.reset(RailPreviewRenderer.nativeYaw(modelId), 85);
+        } else camera.reset();
     }
 
     @Override

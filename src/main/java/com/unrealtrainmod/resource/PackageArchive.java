@@ -7,30 +7,79 @@ package com.unrealtrainmod.resource;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipFile;
+import org.slf4j.LoggerFactory;
 
 /** One read-only ZIP session. Streams must be closed before their archive. */
 public final class PackageArchive implements AutoCloseable {
-    private final Path path;
-    private final ZipFile zip;
-    private final List<String> entries;
+    // Synchronous preparation owns the handles. Deferred pixel recipes run outside this scope.
+    private static final ThreadLocal<Session> ACTIVE = new ThreadLocal<>();
 
-    public PackageArchive(Path path) throws IOException {
-        this.path = path;
-        zip = new ZipFile(path.toFile());
-        try {
-            entries = zip.stream().filter(entry -> !entry.isDirectory())
-                    .map(java.util.zip.ZipEntry::getName).sorted().toList();
-        } catch (RuntimeException | Error e) {
-            zip.close();
-            throw e;
+    public static final class Session implements AutoCloseable {
+        private final Map<Path, PackageArchive> archives = new HashMap<>();
+
+        public Session() {
+            if (ACTIVE.get() != null) throw new IllegalStateException("Nested package session");
+            ACTIVE.set(this);
+        }
+
+        public PackageArchive get(Path path) throws IOException {
+            Path key = path.toAbsolutePath().normalize();
+            var archive = archives.get(key);
+            if (archive == null) {
+                archive = new PackageArchive(path);
+                archives.put(key, archive);
+            }
+            return archive;
+        }
+
+        public int size() { return archives.size(); }
+
+        @Override public void close() {
+            ACTIVE.remove();
+            for (var archive : archives.values()) {
+                try { archive.close(); }
+                catch (IOException e) {
+                    LoggerFactory.getLogger(PackageArchive.class).warn("Cannot close package {}", archive.path, e);
+                }
+            }
+            archives.clear();
         }
     }
 
+    static Session active() { return ACTIVE.get(); }
+
+    private final Path path;
+    private final ZipFile zip;
+    private List<String> entries;
+
+    private PackageArchive(Path path) throws IOException {
+        this.path = path;
+        zip = new ZipFile(path.toFile());
+    }
+
     public Path path() { return path; }
-    public List<String> entries() { return entries; }
+    public List<String> entries() {
+        if (entries == null) entries = zip.stream().filter(entry -> !entry.isDirectory())
+                .map(java.util.zip.ZipEntry::getName).sorted().toList();
+        return entries;
+    }
+
+    public String directoryDigest(MessageDigest hash) {
+        zip.stream().forEach(entry -> {
+            var name = entry.getName();
+            hash.update((name.length() + ":" + name + ":" + entry.getSize() + ":" + entry.getCrc() + "\n")
+                    .getBytes(StandardCharsets.UTF_8));
+        });
+        return HexFormat.of().formatHex(hash.digest());
+    }
 
     public boolean contains(String entry) {
         var file = zip.getEntry(entry);

@@ -14,9 +14,12 @@ import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.model.ModelTexture;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.ResourceIds;
+import com.unrealtrainmod.resource.cache.ModelCache;
+import com.unrealtrainmod.resource.cache.VehicleAnalysis;
 import com.unrealtrainmod.client.texture.PbrDiscovery;
 import com.unrealtrainmod.client.texture.PbrSource;
 import com.unrealtrainmod.client.texture.PreparedTexture;
+import com.unrealtrainmod.client.texture.TextureSizing;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.BitSet;
@@ -40,20 +43,22 @@ final class TexturePool implements AutoCloseable {
     record Entry(ResourceLocation id, int width, int height, int alphaMask, int opaqueColor,
                  boolean uniform, PbrSource pbr) {}
     private record PixelKey(int width, int height, long hash, PackageAsset slot) {}
-    private record PixelInfo(long hash, int alphaMask, int opaqueColor, boolean uniform) {}
+    private record Candidate(Entry entry, String equivalence) {}
     private record LightPair(ResourceLocation head, ResourceLocation tail) {}
-    private record AlphaKey(Entry texture, Entry backing) {
-        long tableBytes() { return TextureAlpha.tableBytes(texture.width(), texture.height(), backing != null); }
+    private record AlphaKey(Entry texture, Entry backing, boolean emissive) {
+        long tableBytes() { return TextureAlpha.tableBytes(texture.width(), texture.height(), emissive); }
     }
 
     private final Map<PackageAsset, Entry> assets = new HashMap<>();
-    private final Map<PixelKey, List<Entry>> fingerprints = new HashMap<>();
+    private final Map<PixelKey, List<Candidate>> fingerprints = new HashMap<>();
     private final Map<LightPair, Entry> lightPairs = new HashMap<>();
     private final Map<ResourceLocation, Entry> entries = new HashMap<>();
     private final Map<ResourceLocation, PreparedTexture> images = new LinkedHashMap<>();
     private final Map<ResourceLocation, NativeImage> rgba = new LinkedHashMap<>();
     private final LinkedHashMap<AlphaKey, TextureAlpha> alphas = new LinkedHashMap<>(16, .75f, true);
-    private final PbrDiscovery pbr = new PbrDiscovery();
+    private final PbrDiscovery pbr;
+    final VehicleAnalysis analysis;
+    boolean incomplete;
     private final int maximumTextureSize;
     private final long warmLimit = (long)Math.min(32, ClientConfig.VEHICLE_TEXTURE_PIXELS_MIB.get()) << 20;
     private long cachedRgbaBytes, liveRgbaBytes, peakRgbaBytes, alphaBytes, peakAlphaBytes, warmBytes;
@@ -61,14 +66,18 @@ final class TexturePool implements AutoCloseable {
     private final Set<ResourceLocation> flareTextures = new HashSet<>();
     private final Set<PackageAsset> liverySlots = new HashSet<>();
     private final Set<ResourceLocation> liveryTextures = new HashSet<>();
-    private final Map<ModelSource, Map<String, VehicleLivery>> liveries = new HashMap<>();
+    private final Map<ModelSource, Map<String, VehicleLivery.Definition>> liveries = new HashMap<>();
 
-    TexturePool(int maximumTextureSize) { this.maximumTextureSize = maximumTextureSize; }
+    TexturePool(int maximumTextureSize, ModelCache cache) {
+        this.maximumTextureSize = maximumTextureSize;
+        pbr = new PbrDiscovery(cache.packages());
+        analysis = new VehicleAnalysis(cache, maximumTextureSize);
+    }
 
     // Two identical (often transparent) default images may have different replacements.
     void reserveLiverySlots(Set<PackageAsset> slots) { liverySlots.addAll(slots); }
 
-    Map<ModelSource, Map<String, VehicleLivery>> liveries() { return Map.copyOf(liveries); }
+    Map<ModelSource, Map<String, VehicleLivery.Definition>> liveries() { return Map.copyOf(liveries); }
 
     void excludeLiverySlots(TextureAtlas atlas) {
         for (var asset : liverySlots) {
@@ -82,7 +91,7 @@ final class TexturePool implements AutoCloseable {
         if (source.variants().isEmpty()) return Map.of();
         var used = new HashSet<PackageAsset>();
         for (var binding : bindings) used.add(binding.asset());
-        var choices = new LinkedHashMap<String, VehicleLivery>();
+        var choices = new LinkedHashMap<String, VehicleLivery.Definition>();
         var alternatives = new HashMap<ResourceLocation, Set<Entry>>();
         for (var variant : source.variants()) {
             var replacements = new HashMap<ResourceLocation, ResourceLocation>();
@@ -93,6 +102,7 @@ final class TexturePool implements AutoCloseable {
                 try {
                     replacement = load(pair.getValue());
                 } catch (IOException | RuntimeException exception) {
+                    incomplete = true;
                     LOGGER.warn("IR livery {}: cannot read {}; keeping base texture: {}", variant.key(),
                             pair.getValue(), exception.getMessage());
                     continue;
@@ -101,7 +111,7 @@ final class TexturePool implements AutoCloseable {
                 liveryTextures.add(replacement.id());
                 alternatives.computeIfAbsent(base.id(), ignored -> new HashSet<>()).add(replacement);
             }
-            if (!replacements.isEmpty()) choices.put(variant.key(), new VehicleLivery(replacements));
+            if (!replacements.isEmpty()) choices.put(variant.key(), new VehicleLivery.Definition(replacements));
         }
         liveries.put(source, Map.copyOf(choices));
         return alternatives;
@@ -111,7 +121,7 @@ final class TexturePool implements AutoCloseable {
         if (!images.containsKey(TextureLoader.MISSING)) {
             var image = acquire(TextureLoader.readMissing());
             try {
-                register(TextureLoader.MISSING, image, null, TextureLoader::readMissing, scan(image, false), false);
+                register(TextureLoader.MISSING, null, TextureLoader::readMissing, scan(image, false), false);
             } finally { recycle(TextureLoader.MISSING, image); }
         }
         return TextureLoader.MISSING;
@@ -120,38 +130,63 @@ final class TexturePool implements AutoCloseable {
     Entry load(PackageAsset asset) throws IOException {
         var cached = assets.get(asset);
         if (cached != null) return cached;
-        var image = acquire(TextureLoader.readBase(asset, maximumTextureSize));
+        var info = analysis.pixels(asset);
+        NativeImage image = null;
         ResourceLocation owner = null;
         try {
-            int width = image.getWidth(), height = image.getHeight();
-            var auxiliary = pbr.find(asset, width, height);
-            var info = scan(image, auxiliary == null);
+            PbrSource auxiliary;
+            if (info == null) {
+                var original = TextureLoader.read(asset);
+                int w = original.getWidth(), h = original.getHeight();
+                image = acquire(TextureSizing.limit(original, maximumTextureSize));
+                auxiliary = pbr.find(asset, image.getWidth(), image.getHeight());
+                info = scan(image, auxiliary == null, w, h, analysis.identity(asset, w, h));
+            } else {
+                auxiliary = pbr.find(asset, info.width(), info.height());
+            }
+            int width = info.width(), height = info.height();
             boolean slot = liverySlots.contains(asset);
             var key = new PixelKey(width, height, info.hash(), slot ? asset : null);
             var candidates = fingerprints.computeIfAbsent(key, ignored -> new ArrayList<>());
-            for (var candidate : candidates) {
+            for (var match : candidates) {
+                var candidate = match.entry();
                 if (auxiliary != candidate.pbr()) continue;
-                try (var comparison = pixels(candidate.id())) {
-                    if (samePixels(image, comparison.image())) {
-                        assets.put(asset, candidate);
-                        return candidate;
+                // Only a previous complete comparison (or the same package entry) proves equality.
+                if (!info.equivalence().isEmpty() && info.equivalence().equals(match.equivalence())) {
+                    analysis.reusedAlias();
+                } else {
+                    if (image == null) image = acquire(TextureLoader.readBase(asset, maximumTextureSize));
+                    try (var comparison = pixels(candidate.id())) {
+                        if (!samePixels(image, comparison.image())) continue;
                     }
+                    if (!match.equivalence().isEmpty()) info = info.verifiedAs(match.equivalence());
                 }
+                analysis.remember(asset, info);
+                assets.put(asset, candidate);
+                return candidate;
             }
             var id = TextureLoader.textureId(asset);
-            var entry = register(id, image, auxiliary,
+            var entry = register(id, auxiliary,
                     TextureLoader.source(asset, maximumTextureSize, width, height), info, auxiliary == null && !slot);
             owner = id;
-            candidates.add(entry);
+            analysis.remember(asset, info);
+            candidates.add(new Candidate(entry, info.equivalence()));
             assets.put(asset, entry);
             return entry;
         } finally {
-            if (owner == null) release(image);
-            else recycle(owner, image);
+            if (image != null) {
+                if (owner == null) release(image);
+                else recycle(owner, image);
+            }
         }
     }
 
-    private static PixelInfo scan(NativeImage image, boolean sampleColor) {
+    private static VehicleAnalysis.Pixels scan(NativeImage image, boolean sampleColor) {
+        return scan(image, sampleColor, image.getWidth(), image.getHeight(), "");
+    }
+
+    private static VehicleAnalysis.Pixels scan(NativeImage image, boolean sampleColor,
+                                               int originalWidth, int originalHeight, String identity) {
         long hash = 0xcbf29ce484222325L, red = 0, green = 0, blue = 0;
         int firstPixel = image.getPixelRGBA(0, 0);
         int mask = TextureAlpha.pixelMask(firstPixel >>> 24);
@@ -172,12 +207,13 @@ final class TexturePool implements AutoCloseable {
         long count = (long)image.getWidth() * image.getHeight();
         int color = sampleColor && mask == TextureAlpha.OPAQUE
                 ? 0xff000000 | (int)(red / count) << 16 | (int)(green / count) << 8 | (int)(blue / count) : 0;
-        return new PixelInfo(hash, mask, color, uniform);
+        return new VehicleAnalysis.Pixels(originalWidth, originalHeight, image.getWidth(), image.getHeight(),
+                hash, mask, color, uniform, identity);
     }
 
-    private Entry register(ResourceLocation id, NativeImage image, PbrSource auxiliary,
-                           PreparedTexture.Source source, PixelInfo info, boolean normalizeUvs) {
-        var entry = new Entry(id, image.getWidth(), image.getHeight(), info.alphaMask(),
+    private Entry register(ResourceLocation id, PbrSource auxiliary,
+                           PreparedTexture.Source source, VehicleAnalysis.Pixels info, boolean normalizeUvs) {
+        var entry = new Entry(id, info.width(), info.height(), info.alphaMask(),
                 info.opaqueColor(), normalizeUvs && info.uniform(), auxiliary);
         entries.put(id, entry);
         images.put(id, new PreparedTexture(null, auxiliary, source));
@@ -185,13 +221,17 @@ final class TexturePool implements AutoCloseable {
     }
 
     TextureAlpha alpha(Entry entry) throws IOException {
+        return alpha(entry, false);
+    }
+
+    TextureAlpha alpha(Entry entry, boolean emissive) throws IOException {
         if (entry.alphaMask() >= 0) return new TextureAlpha(entry.alphaMask());
-        return alpha(new AlphaKey(entry, null));
+        return alpha(new AlphaKey(entry, null, emissive));
     }
 
     TextureAlpha lightBacking(Entry backing, Entry light) throws IOException {
         if (backing == light || backing.width() != light.width() || backing.height() != light.height()) return null;
-        return alpha(new AlphaKey(light, backing));
+        return alpha(new AlphaKey(light, backing, true));
     }
 
     private TextureAlpha alpha(AlphaKey key) throws IOException {
@@ -207,8 +247,7 @@ final class TexturePool implements AutoCloseable {
         }
         try (var pixels = pixels(key.texture().id());
              var backing = key.backing() == null ? null : pixels(key.backing().id())) {
-            int constantMask = backing == null ? key.texture().alphaMask() : -1;
-            var result = new TextureAlpha(pixels.image(), constantMask, backing == null ? null : backing.image());
+            var result = new TextureAlpha(pixels.image(), backing == null ? null : backing.image(), key.emissive());
             peakAlphaBytes = Math.max(peakAlphaBytes, alphaBytes + size);
             if (size <= WORKING_BYTES) {
                 alphas.put(key, result);
@@ -362,7 +401,7 @@ final class TexturePool implements AutoCloseable {
                         + ResourceIds.hash("alpha_max_head_tie_v1\0" + head.id() + "\0" + tail.id()));
                 var frontSource = source(head.id());
                 var backSource = source(tail.id());
-                var entry = register(id, image, auxiliary, () -> {
+                var entry = register(id, auxiliary, () -> {
                     try (var frontImage = frontSource.read(); var backImage = backSource.read()) {
                         return mergeLightPixels(frontImage, backImage, null);
                     }
@@ -439,7 +478,7 @@ final class TexturePool implements AutoCloseable {
         return id;
     }
 
-    Map<ResourceLocation, PreparedTexture> takeImages(Collection<PreparedModel> models, Set<ResourceLocation> atlasSources) {
+    Map<ResourceLocation, PreparedTexture> usedImages(Collection<PreparedModel> models, Set<ResourceLocation> atlasSources) {
         int unique = fingerprints.values().stream().mapToInt(List::size).sum();
         var used = new HashSet<ResourceLocation>(flareTextures);
         used.addAll(liveryTextures);
@@ -462,6 +501,10 @@ final class TexturePool implements AutoCloseable {
         LOGGER.info("Prepared vehicle textures: {} assets -> {} unique source images; {} merged light textures; {} atlas pages; "
                         + "{} ready for registration, preparationPoolPeak={}B alphaTablePeak={}B startupRetained={}B",
                 assets.size(), unique, lightPairs.size(), atlasPages, images.size(), peakRgbaBytes, peakAlphaBytes, warmBytes);
+        return images;
+    }
+
+    Map<ResourceLocation, PreparedTexture> takeImages() {
         var transferred = new LinkedHashMap<>(images);
         images.clear();
         return transferred;
@@ -474,5 +517,6 @@ final class TexturePool implements AutoCloseable {
         rgba.values().forEach(NativeImage::close);
         rgba.clear();
         alphas.clear();
+        analysis.close();
     }
 }

@@ -13,6 +13,7 @@
     "TrainPickingMixin",
     "TrainInteractionMixin",
     "VertexBufferMixin",
+    "FramePresentationMixin",
     "IrisShadowRendererMixin",
     "IrisPipelineMixin",
     "IrisCommonUniformsMixin"

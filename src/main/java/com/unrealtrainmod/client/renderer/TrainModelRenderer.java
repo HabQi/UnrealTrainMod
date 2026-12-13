@@ -11,6 +11,7 @@ import com.unrealtrainmod.client.model.LoadedModel.Detail;
 import com.unrealtrainmod.client.model.TextureLoader;
 import com.unrealtrainmod.client.model.VehicleLod;
 import com.unrealtrainmod.client.model.VehicleScriptLod;
+import java.util.Map;
 import java.util.function.Predicate;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
@@ -43,10 +44,10 @@ public final class TrainModelRenderer {
                               PoseStack pose, int light, Detail detail) {
         if (!model.livery().ready()) return;
         submitWorld(WORLD, model, vehiclePose, entity, partialTick, pose, light, detail, false,
-                TrainModelRenderer::submitNativePart, instance -> !instance.model().resident());
+                TrainModelRenderer::submitNativePart, instance -> !instance.model().resident(), Map.of());
     }
 
-    public enum PartStatus { DRAWN, PENDING, FAILED }
+    public enum PartStatus { DRAWN, PENDING, LIGHT_PENDING, FAILED }
 
     @FunctionalInterface
     public interface PartSubmission {
@@ -56,7 +57,8 @@ public final class TrainModelRenderer {
     /** Reuses the entity's distance band while resolving readiness and fallback for each part. */
     public static Detail submitWorld(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose, TrainEntity entity,
                                      float partialTick, PoseStack pose, int light, Detail requested, boolean independentShadow,
-                                     PartSubmission submitter, Predicate<LoadedModel.Instance> waitForReduced) {
+                                     PartSubmission submitter, Predicate<LoadedModel.Instance> waitForReduced,
+                                     Map<LoadedModel.Instance, Detail> previousParts) {
         var stats = queue.statistics();
         long start = stats == null ? 0L : System.nanoTime();
         int previousLights = queue.lights();
@@ -83,8 +85,9 @@ public final class TrainModelRenderer {
                     int partLight = body ? bodyLight : light;
                     boolean liveScript = customButtons && instance.hasRenderScript();
                     boolean full = forceFull || liveScript;
+                    var previous = instance.irBinding() == null ? previousParts.get(instance) : null;
                     var actual = submitWorldPart(queue, model, instance, vehiclePose, entity, partialTick, pose, partLight,
-                            full ? Detail.FULL : requested, full, submitter, waitForReduced);
+                            full ? Detail.FULL : requested, full, submitter, waitForReduced, previous);
                     if (actual == null) continue;
                     if (highest == null || actual.ordinal() > highest.ordinal()) highest = actual;
                     if (body && showLamps) {
@@ -112,12 +115,14 @@ public final class TrainModelRenderer {
     private static Detail submitWorldPart(ModelDrawSink queue, LoadedModel model, LoadedModel.Instance instance,
                                           VehiclePose vehiclePose, TrainEntity entity, float partialTick, PoseStack pose,
                                           int light, Detail requested, boolean forceFull, PartSubmission submitter,
-                                          Predicate<LoadedModel.Instance> waitForReduced) {
+                                          Predicate<LoadedModel.Instance> waitForReduced, Detail previous) {
         var script = instance.scriptLod();
         boolean rigid = !instance.hasRenderScript() || script != null && script.captured();
+        boolean preferReduced = false;
         if (requested != Detail.FULL) {
             if (script != null) rigid = script.request();
             boolean coldReduction = false;
+            boolean holdFull = false;
             if (rigid && requested == Detail.REDUCED) {
                 var lod = instance.lod();
                 lod.requestReduction();
@@ -125,28 +130,43 @@ public final class TrainModelRenderer {
                 var status = reduced == null ? PartStatus.PENDING : submitter.submit(instance, Detail.REDUCED, reduced,
                         () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, reduced));
                 if (status == PartStatus.DRAWN) return Detail.REDUCED;
+                holdFull = status == PartStatus.LIGHT_PENDING && previous == Detail.FULL;
                 coldReduction = status == PartStatus.PENDING && !lod.unavailable()
                         && (script == null || script.usesE353Ranges()) && waitForReduced.test(instance);
                 if (coldReduction && !lod.reductionDelayed()) return null;
             }
-            if (rigid) {
+            if (rigid && !holdFull) {
                 var status = submitter.submit(instance, Detail.RIGID, null,
                         () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, null));
                 if (status == PartStatus.DRAWN) return Detail.RIGID;
+                preferReduced = previous == Detail.REDUCED && requested == Detail.RIGID && status != PartStatus.FAILED;
                 // The cold fallback only needs the rigid part, not a third set of full-detail commands.
                 if (coldReduction && status == PartStatus.PENDING) return null;
             }
         }
+        // On approach prefer the last complete part over a third, cold detail level.
+        if (preferReduced && submitExistingReduced(queue, model, instance, vehiclePose, entity, partialTick, pose, light, submitter))
+            return Detail.REDUCED;
         if (VehicleScriptManager.ready(instance) && submitter.submit(instance, Detail.FULL, null,
                 () -> submitFullPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light)) == PartStatus.DRAWN)
             return Detail.FULL;
-        if (!forceFull && rigid && requested != Detail.REDUCED) {
-            var reduced = instance.lod().result();
-            if (reduced != null && submitter.submit(instance, Detail.REDUCED, reduced,
-                    () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, reduced))
-                    == PartStatus.DRAWN) return Detail.REDUCED;
-        }
+        if (!forceFull && rigid && requested == Detail.FULL && previous == Detail.RIGID
+                && submitter.submit(instance, Detail.RIGID, null,
+                () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, null))
+                == PartStatus.DRAWN) return Detail.RIGID;
+        if (!forceFull && rigid && requested != Detail.REDUCED && !preferReduced
+                && submitExistingReduced(queue, model, instance, vehiclePose, entity, partialTick, pose, light, submitter))
+            return Detail.REDUCED;
         return null;
+    }
+
+    private static boolean submitExistingReduced(ModelDrawSink queue, LoadedModel model, LoadedModel.Instance instance,
+                                                 VehiclePose vehiclePose, TrainEntity entity, float partialTick,
+                                                 PoseStack pose, int light, PartSubmission submitter) {
+        var reduced = instance.lod().result();
+        return reduced != null && submitter.submit(instance, Detail.REDUCED, reduced,
+                () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light,
+                        instance.scriptLod(), reduced)) == PartStatus.DRAWN;
     }
 
     private static PartStatus submitNativePart(LoadedModel.Instance instance, Detail detail, VehicleLod.Result reduced, Runnable draw) {
@@ -275,7 +295,10 @@ public final class TrainModelRenderer {
         queue.submitGeometry(geometry, frame.fullBright(), pose.last(), light, false, ROLLSIGN_FULL_BRIGHT);
     }
 
-    public static boolean ready(LoadedModel model) { return ready(model, true); }
+    public static boolean ready(LoadedModel model) {
+        // The Iris preview requests only the batches selected by the actual script and pose.
+        return ModelRenderQueue.irisPreview() ? VehicleScriptManager.ready(model) : ready(model, true);
+    }
 
     private static boolean ready(LoadedModel model, boolean preview) {
         boolean ready = VehicleScriptManager.ready(model);

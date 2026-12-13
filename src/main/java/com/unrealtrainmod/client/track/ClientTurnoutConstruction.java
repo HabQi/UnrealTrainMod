@@ -15,6 +15,7 @@ import com.unrealtrainmod.track.TrackPlacementEndpoint;
 import com.unrealtrainmod.track.AssemblyPlacementGeometry;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
 import com.unrealtrainmod.track.block.TrackBlockVolume;
+import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipSolver;
@@ -89,6 +90,10 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
     public boolean matches(ResourceLocation dimension, UUID revision) {
         return draft != null && Minecraft.getInstance().level == world
                 && draft.dimension().equals(dimension) && draft.revision().equals(revision);
+    }
+
+    public TrackConstructionType draftType() {
+        return draft != null && Minecraft.getInstance().level == world ? draft.kind() : null;
     }
 
     public UUID alternateRevision() {

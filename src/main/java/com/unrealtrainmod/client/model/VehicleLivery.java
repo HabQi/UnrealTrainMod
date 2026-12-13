@@ -9,12 +9,16 @@ import net.minecraft.resources.ResourceLocation;
 
 /** Render-thread material overrides. All index ranges and GPU geometry remain source-owned. */
 public final class VehicleLivery {
-    public static final VehicleLivery DEFAULT = new VehicleLivery(Map.of());
+    public record Definition(Map<ResourceLocation, ResourceLocation> replacements) {
+        public Definition { replacements = Map.copyOf(replacements); }
+    }
+
+    public static final VehicleLivery DEFAULT = new VehicleLivery(new Definition(Map.of()));
     private final Map<ResourceLocation, ResourceLocation> replacements;
     private final Map<RenderBatch, RenderBatch> batches = new IdentityHashMap<>();
 
-    VehicleLivery(Map<ResourceLocation, ResourceLocation> replacements) {
-        this.replacements = Map.copyOf(replacements);
+    public VehicleLivery(Definition definition) {
+        this.replacements = definition.replacements();
     }
 
     public boolean ready() { return ready(false); }

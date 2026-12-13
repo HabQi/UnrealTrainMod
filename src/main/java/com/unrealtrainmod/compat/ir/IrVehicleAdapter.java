@@ -5,6 +5,7 @@
 package com.unrealtrainmod.compat.ir;
 
 import com.google.gson.JsonObject;
+import com.google.gson.JsonPrimitive;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelData;
@@ -77,10 +78,10 @@ final class IrVehicleAdapter {
         if (!reference.toLowerCase(Locale.ROOT).endsWith(".obj")) throw new IOException("IR model must be OBJ: " + reference);
         if (reference.indexOf(':') < 0) reference = "immersiverailroading:" + reference;
         var model = archive.resolve(prefix, reference);
-        float modelGauge = GsonHelper.getAsFloat(json, "model_gauge_m", STANDARD_GAUGE);
-        float gauge = GsonHelper.getAsFloat(json, "recommended_gauge_m", modelGauge);
-        if (!Float.isFinite(modelGauge) || modelGauge <= 0 || !Float.isFinite(gauge) || gauge <= 0) {
-            throw new IOException("model_gauge_m and recommended_gauge_m must be finite and positive");
+        float modelGauge = readFiniteFloat(json, "model_gauge_m", STANDARD_GAUGE);
+        float gauge = readFiniteFloat(json, "recommended_gauge_m", modelGauge);
+        if (modelGauge <= 0 || gauge <= 0) {
+            throw new IOException("model_gauge_m and recommended_gauge_m must be positive");
         }
         float scale = gauge / modelGauge;
         if (!Float.isFinite(scale) || scale <= 0) throw new IOException("Invalid IR model gauge scale");
@@ -104,7 +105,7 @@ final class IrVehicleAdapter {
             groups.computeIfAbsent(IrModelComponents.role(part), ignored -> new ModelBounds.Builder()).include(rotated);
         });
         var bounds = combined.build();
-        double floorY = readFloorY(rawParts, scale, bounds, name);
+        double floorY = readFloorY(json, rawParts, scale, bounds, name);
         var spec = readMotionSpec(json, bounds, scale);
         var source = ModelSource.ir(model, GsonHelper.getAsBoolean(json, "doCulling", true), scale,
                 IrTextureVariant.read(json, archive, model));
@@ -118,24 +119,48 @@ final class IrVehicleAdapter {
             parts.add(new VehicleDefinition.Instance(source, new ModelData.Position(0, 0, 0), role,
                     new TrackVector(0, 0, z), builder.build(), VehicleActions.NONE));
         });
-        var exhaust = IrExhaust.read(json, rawParts, scale, gauge / STANDARD_GAUGE);
+        var exhaust = IrExhaust.read(json, rawParts, scale, gauge / STANDARD_GAUGE, archive, prefix);
         return new VehicleDefinition(id, name, config, null, type, parts, bounds, spec,
                 properties.performance(), VehicleInteriorSpec.fromBounds(bounds, floorY),
                 IrVehicleDefinitions.read(json, rawParts, scale, archive, prefix, properties, exhaust),
                 null, null, null, List.of());
     }
 
-    private static double readFloorY(Map<String, ModelBounds> rawParts, double scale,
-                                     ModelBounds bounds, String name) {
+    // IR packs can encode gauge and sound dampening values as JSON numbers or numeric strings.
+    static float readFiniteFloat(JsonObject json, String field, float fallback) {
+        var value = json.get(field);
+        if (value == null) return fallback;
+        if (value instanceof JsonPrimitive primitive && !primitive.isBoolean()) {
+            try {
+                float number = primitive.getAsFloat();
+                if (Float.isFinite(number)) return number;
+            } catch (NumberFormatException ignored) {
+                // Include the field name in the diagnostic below.
+            }
+        }
+        throw new IllegalArgumentException(field + " must be a finite number, got " + value);
+    }
+
+    private static double readFloorY(JsonObject json, Map<String, ModelBounds> rawParts,
+                                     double scale, ModelBounds bounds, String name) {
         double lowest = Double.POSITIVE_INFINITY;
         for (var entry : rawParts.entrySet()) {
             if (entry.getKey().toUpperCase(Locale.ROOT).contains("SEAT_")) {
-                var raw = entry.getValue();
-                lowest = Math.min(lowest, (raw.minY() - 0.6) * scale);
+                lowest = Math.min(lowest, entry.getValue().minY());
             }
         }
-        if (lowest != Double.POSITIVE_INFINITY) return lowest;
-        LOGGER.warn("IR vehicle {} has no SEAT height; using model minimum Y {}", name, bounds.minY());
+        if (lowest != Double.POSITIVE_INFINITY) return (lowest - 0.6) * scale;
+        if (json.get("passenger") instanceof JsonObject passenger
+                && passenger.get("center_y") instanceof JsonPrimitive centerY) {
+            try {
+                double floorY = centerY.getAsDouble() * scale;
+                if (Double.isFinite(floorY)) return floorY;
+            } catch (NumberFormatException ignored) {
+                // Report malformed heights together with missing heights below.
+            }
+        }
+        LOGGER.warn("IR vehicle {} has no SEAT height or valid passenger.center_y; using model minimum Y {}",
+                name, bounds.minY());
         return bounds.minY();
     }
 

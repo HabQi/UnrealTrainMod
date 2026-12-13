@@ -41,6 +41,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
     private Map<ModelSource, LoadedModel.Source> sources = Map.of();
     private Set<ResourceLocation> textures = Set.of();
     private VehicleGeometryPool geometry;
+    private volatile ModelPreparer.Snapshot snapshot;
 
     public IndexedMesh canonicalMesh(IndexedMesh mesh) {
         return geometry == null ? mesh : geometry.canonical(mesh);
@@ -70,7 +71,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
 
     @Override
     protected PreparedReload prepare(ResourceManager resources, ProfilerFiller profiler) {
-        return ModelPreparer.prepare(VehicleCatalog.all());
+        return ModelPreparer.prepare(VehicleCatalog.all(), snapshot);
     }
 
     @Override
@@ -99,11 +100,14 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             var scriptCapture = new VehicleScriptSnapshot.Capture();
             var loaded = new HashMap<ResourceLocation, LoadedModel>();
             var variants = new HashMap<ResourceLocation, Map<String, LoadedModel>>();
-            for (var vehicle : prepared.vehicles()) {
+            var bindings = new HashMap<VehicleLivery.Definition, VehicleLivery>();
+            var cpu = prepared.cpu();
+            for (var vehicle : cpu.vehicles()) {
                 var instances = vehicle.parts().stream()
                         .map(instance -> {
                             var source = uploaded.computeIfAbsent(instance.source(), asset ->
-                                    new LoadedModel.Source(asset, prepared.sources().get(asset), scriptCapture, vehicle.name()));
+                                    new LoadedModel.Source(asset, cpu.sources().get(asset), prepared.layouts().get(asset),
+                                            scriptCapture, vehicle.name()));
                             var irBinding = source.irBindings().get(vehicle.ir());
                             var selection = irBinding == null ? source.visibleParts() : irBinding.staticParts().get(instance.role());
                             // This selection is only submitted for static fallback. Scripts select named parts
@@ -120,8 +124,9 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
                 if (!vehicle.variants().isEmpty()) {
                     var choices = new HashMap<String, LoadedModel>();
                     var source = vehicle.parts().getFirst().source();
-                    prepared.liveries().get(source).forEach((key, livery) ->
-                            choices.put(key, new LoadedModel(instances, vehicle.bounds(), vehicle.ir(), livery)));
+                    cpu.liveries().get(source).forEach((key, livery) ->
+                            choices.put(key, new LoadedModel(instances, vehicle.bounds(), vehicle.ir(),
+                                    bindings.computeIfAbsent(livery, VehicleLivery::new))));
                     variants.put(vehicle.id(), Map.copyOf(choices));
                 }
             }
@@ -132,6 +137,8 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             liveries = Map.copyOf(variants);
             com.unrealtrainmod.client.texture.TexturePixelCache.trim();
             VehicleScriptManager.schedulePrewarm(models.values());
+            GpuMemory.logResourceQuality();
+            if (!cpu.digests().isEmpty()) snapshot = cpu;
         } catch (RuntimeException | Error e) {
             releaseSources(uploaded);
             registered.forEach(textureManager::release);
@@ -148,6 +155,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
             return;
         }
         ModelUploads.releaseWorkspace();
+        snapshot = null;
         com.unrealtrainmod.client.compat.iris.IrisModelRenderer.clear();
         com.unrealtrainmod.client.compat.iris.IrisMaterials.clear();
         TrainModelRenderer.clearWorld();

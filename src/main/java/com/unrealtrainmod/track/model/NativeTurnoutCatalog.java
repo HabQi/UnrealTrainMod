@@ -12,7 +12,7 @@ public final class NativeTurnoutCatalog {
     public static final ResourceLocation SCISSORS_R11 = ResourceLocation.fromNamespaceAndPath("unrealtrainmod", "native_scissors/r11");
     public static final ResourceLocation SINGLE_CROSSOVER_R11 = ResourceLocation.fromNamespaceAndPath("unrealtrainmod", "native_single_crossover/r11");
     public static final ResourceLocation DOUBLE_SLIP_R11 = ResourceLocation.fromNamespaceAndPath("unrealtrainmod", "native_double_slip/r11");
-    private static final List<ResourceLocation> MODELS = List.of(R11, DIAMOND_R11, SCISSORS_R11, SINGLE_CROSSOVER_R11, DOUBLE_SLIP_R11);
+    private static final List<ResourceLocation> MODELS = List.of(R11, DIAMOND_R11, SINGLE_CROSSOVER_R11, SCISSORS_R11, DOUBLE_SLIP_R11);
     private NativeTurnoutCatalog() {}
     public static boolean contains(ResourceLocation id) { return id != null && MODELS.contains(id); }
     public static boolean contains(String id) { return R11.toString().equals(id) || isDiamond(id) || isCrossover(id) || isDoubleSlip(id); }

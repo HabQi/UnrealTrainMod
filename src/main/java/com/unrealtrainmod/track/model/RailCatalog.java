@@ -8,10 +8,14 @@ import com.unrealtrainmod.track.construction.TrackConstructionType;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 
 /** Startup catalog shared by both logical sides; contains no loading or rendering logic. */
 public final class RailCatalog {
+    private static final ResourceLocation R3 = ResourceLocation.fromNamespaceAndPath("unrealtrainmod", "native_track/r3");
+    private static final ResourceLocation R4 = ResourceLocation.fromNamespaceAndPath("unrealtrainmod", "native_track/r4");
+    public static final List<ResourceLocation> NATIVE_TRACKS = List.of(R3, R4);
     private static List<RailDefinition> models = List.of();
     private static Map<ResourceLocation, RailDefinition> byId = Map.of();
 
@@ -24,13 +28,25 @@ public final class RailCatalog {
         byId = index;
     }
 
-    /** Package rails are materials for any topology; native models describe a specific structure. */
-    public static boolean supportsTurnout(ResourceLocation modelId, TrackConstructionType kind) {
-        var nativeType = NativeTurnoutCatalog.constructionType(modelId);
-        return nativeType == null ? find(modelId) != null : kind == null || nativeType == kind;
+    public static boolean nativeTrack(ResourceLocation id) { return id != null && NATIVE_TRACKS.contains(id); }
+    public static boolean ordinary(ResourceLocation id) { return nativeTrack(id) || find(id) != null; }
+
+    /** No marker allows preselection. Package rails work with every marker type. */
+    public static boolean selectable(ResourceLocation id, boolean ordinaryOnly, TrackConstructionType turnout) {
+        if (ordinaryOnly) return ordinary(id);
+        if (turnout == null) return contains(id);
+        return NativeTurnoutCatalog.constructionType(id) == turnout || find(id) != null;
+    }
+
+    public static Component name(ResourceLocation id) {
+        if (R3.equals(id)) return Component.translatable("gui.unrealtrainmod.rail_models.native_r3");
+        if (R4.equals(id)) return Component.translatable("gui.unrealtrainmod.rail_models.native_r4");
+        if (NativeTurnoutCatalog.contains(id)) return Component.translatable(NativeTurnoutCatalog.nameKey(id));
+        var definition = find(id);
+        return Component.literal(definition == null ? id.toString() : definition.railName());
     }
 
     public static List<RailDefinition> all() { return models; }
-    public static boolean contains(ResourceLocation id) { return NativeTurnoutCatalog.contains(id) || find(id) != null; }
+    public static boolean contains(ResourceLocation id) { return NativeTurnoutCatalog.contains(id) || ordinary(id); }
     public static RailDefinition find(ResourceLocation id) { return id == null ? null : byId.get(id); }
 }

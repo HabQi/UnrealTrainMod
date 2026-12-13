@@ -1,11 +1,10 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.track.mesh;
 
+import com.unrealtrainmod.track.AssemblyPlacementGeometry;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
-import com.unrealtrainmod.track.geometry.LinearGrade;
-import com.unrealtrainmod.track.geometry.StraightTrackGeometry;
+import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
-import com.unrealtrainmod.track.geometry.TrackPoint;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.ArrayList;
@@ -147,10 +146,16 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
     }
 
     public static NativeDiamondLayout example() {
-        double length = 16, angle = Math.toRadians(20);
-        return build(new StraightTrackGeometry(new TrackPoint(0, 0), new TrackPoint(0, 2*length), new LinearGrade(0, 0), 1.435),
-                new StraightTrackGeometry(new TrackPoint(-Math.sin(angle)*length, length-Math.cos(angle)*length),
-                        new TrackPoint(Math.sin(angle)*length, length+Math.cos(angle)*length), new LinearGrade(0, 0), 1.435), 1.435);
+        // Leave the required approach beyond each acute frog at a 20-degree crossing.
+        return build(exampleGeometry(TrackConstructionType.DIAMOND_CROSSING, 16), 1.435);
+    }
+
+    /** Both crossing previews are centred at the origin, with the angle bisector along Z. */
+    static TrackAssemblyDefinition.Geometry exampleGeometry(TrackConstructionType kind, double span) {
+        double z = span / 2, x = z * Math.tan(Math.toRadians(10));
+        var points = List.of(new TrackVector(x, 0, -z), new TrackVector(-x, 0, z),
+                new TrackVector(-x, 0, -z), new TrackVector(x, 0, z));
+        return AssemblyPlacementGeometry.create(kind, points, 1.435, java.util.Collections.nCopies(4, null), 0);
     }
 
     public record SleeperGroup(Part part, boolean second, double distance, TrackVector rowOrigin) {}

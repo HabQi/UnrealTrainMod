@@ -3,28 +3,20 @@ package com.unrealtrainmod.client.track;
 
 import com.unrealtrainmod.model.ModelData;
 import com.unrealtrainmod.track.mesh.NativeLayoutProfile;
-import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.client.compat.iris.IrisGeometryCache;
-import com.unrealtrainmod.client.texture.PbrSource;
-import com.unrealtrainmod.client.texture.PreparedTexture;
-import com.unrealtrainmod.client.texture.TextureSizing;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelMesh;
 import com.unrealtrainmod.model.ObjParser;
 import com.unrealtrainmod.track.mesh.NativeTurnoutLayout;
-import com.unrealtrainmod.track.mesh.RailMeshLod;
 import com.unrealtrainmod.track.mesh.RailTrackMeshData;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder.Source;
 import com.unrealtrainmod.track.model.RailDefinition;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -40,11 +32,12 @@ import org.slf4j.LoggerFactory;
 public final class NativeTurnoutModels {
     private static final String TEXTURES = "textures/native_turnout/r11_simplified/";
     public static final ResourceLocation TEXTURE = id(TEXTURES + "r11.png");
+    static final ResourceLocation LOD_TEXTURE = id(TEXTURES + "lod1/r11.png");
     private static final String ROOT = "models/native_turnout/r11_simplified/";
     private static final List<String> PARAMETER_PARTS = List.of("L1", "R1", "railL", "railR");
     private static final Set<String> UNUSED_WORLD_PARTS = Set.of("L0", "R0", "redpoint");
     private record PartResource(String file, String parameters, int duplicateTrianglesRemoved) {}
-    private record DerivedKey(IndexedMesh mesh, double length, NativeTurnoutLayout.BladeContact contact,
+    private record DerivedKey(Source source, double length, NativeTurnoutLayout.BladeContact contact,
                               NativeTurnoutLayout.RailBend bend, boolean fixed, NativeTurnoutCurves.SlipShape slip) {}
     private static final Map<DerivedKey, DerivedSource> DERIVED = new LinkedHashMap<>();
     private static final Map<Source, DerivedSource> OWNED = new IdentityHashMap<>();
@@ -115,7 +108,12 @@ public final class NativeTurnoutModels {
                     parts.add(new ClientRailModelManager.Part(part.name(), batches));
                     if (!UNUSED_WORLD_PARTS.contains(part.name())) {
                         var alternatives = loadLod(resources, entry, part.name(), batches);
-                        if (!alternatives.isEmpty()) lod.put(part.name(), alternatives);
+                        // A missing far OBJ still uses the far atlas with the original geometry.
+                        if (alternatives.isEmpty()) {
+                            alternatives = batches.stream().map(batch -> new Source(part.name(), LOD_TEXTURE,
+                                    batch.doubleSided(), batch.mesh())).toList();
+                        }
+                        lod.put(part.name(), alternatives);
                     }
                 }
             }
@@ -128,13 +126,21 @@ public final class NativeTurnoutModels {
         RailTrackMeshData example;
         try { example = NativeTurnoutMeshes.build(layout, sources, null, true, 0); }
         finally { NativeTurnoutMeshes.release(sources); }
-        var b = example.bounds();
-        var bounds = new ModelBounds((float)b.minX(), (float)b.minY(), (float)b.minZ(),
-                (float)b.maxX(), (float)b.maxY(), (float)b.maxZ());
-        var batches = example.batches().stream().map(batch ->
+        return preview(example, parts, Math.max(padding, 6.5)).withNativeLod(lod);
+    }
+
+    /** Frame the complete assembly in the same local coordinates as its vertices. */
+    static ClientRailModelManager.Model preview(RailTrackMeshData data, List<ClientRailModelManager.Part> parts,
+                                               double padding) {
+        var b = data.bounds();
+        var origin = data.origin();
+        var bounds = new ModelBounds(
+                (float)(b.minX() - origin.x()), (float)(b.minY() - origin.y()), (float)(b.minZ() - origin.z()),
+                (float)(b.maxX() - origin.x()), (float)(b.maxY() - origin.y()), (float)(b.maxZ() - origin.z()));
+        var batches = data.batches().stream().map(batch ->
                 new ClientRailModelManager.Batch(batch.mesh(), batch.texture(), batch.doubleSided())).toList();
-        return new ClientRailModelManager.Model(batches, parts, Math.max(padding, 6.5), bounds,
-                RailDefinition.Format.IR_OBJ, 0.5, false, null, new RailMeshLod(0.5), Map.copyOf(lod));
+        return new ClientRailModelManager.Model(batches, parts, padding, bounds,
+                RailDefinition.Format.IR_OBJ, 0.5, false, null);
     }
 
     private static float[] readParameters(ResourceManager resources, String directory, PartResource entry,
@@ -177,7 +183,7 @@ public final class NativeTurnoutModels {
                 var mesh = new IndexedMesh(vertices, original.colors(), original.indices());
                 if (name.equals("railL") || name.equals("railR")) validateFixedProfile(mesh, name);
                 if (parameters != null) NativeTurnoutCurves.parameters(mesh, parameters);
-                result.add(new Source(name, TEXTURE, batch.material().doubleSided(), mesh));
+                result.add(new Source(name, LOD_TEXTURE, batch.material().doubleSided(), mesh));
             }
             return List.copyOf(result);
         } catch (IOException | RuntimeException exception) {
@@ -198,25 +204,26 @@ public final class NativeTurnoutModels {
     }
 
     static Source blade(Source source, Source rail, float length, NativeTurnoutLayout.BladeContact contact) {
-        return derived(new DerivedKey(source.mesh(), length, contact, null, false, null), () ->
+        return derived(new DerivedKey(source, length, contact, null, false, null), () ->
                 new Source(source.part(), source.texture(), source.doubleSided(),
                         NativeTurnoutCurves.blade(source.mesh(), rail.mesh(), length, contact)));
     }
     static Source rail(Source source, float length, NativeTurnoutLayout.RailBend bend) {
-        return derived(new DerivedKey(source.mesh(), length, null, bend, false, null), () ->
+        return derived(new DerivedKey(source, length, null, bend, false, null), () ->
                 new Source(source.part(), source.texture(), source.doubleSided(),
                         NativeTurnoutCurves.rail(source.mesh(), length, bend, source.part().equals("railL") ? 0.74875 : -0.74875)));
     }
     static Source fixedRail(Source source, double length, NativeTurnoutLayout.RailBend bend) {
-        return derived(new DerivedKey(source.mesh(),length,null,bend,true,null), () ->
+        return derived(new DerivedKey(source,length,null,bend,true,null), () ->
                 new Source(source.part(),source.texture(),source.doubleSided(),NativeTurnoutCurves.fixedRail(source.mesh(),-length/2,length/2,
                         source.part().equals("railL") ? .74875 : -.74875,bend.curve(),0,0)));
     }
-    static Source generated(String name, IndexedMesh mesh) {
-        return derived(new DerivedKey(mesh, 0, null, null, false, null), () -> new Source(name, TEXTURE, false, mesh));
+    static Source generated(String name, ResourceLocation texture, IndexedMesh mesh) {
+        var source = new Source(name, texture, false, mesh);
+        return derived(new DerivedKey(source, 0, null, null, false, null), () -> source);
     }
     static Source slipStrip(Source source, NativeTurnoutCurves.SlipShape shape) {
-        return derived(new DerivedKey(source.mesh(), 0, null, null, false, shape), () ->
+        return derived(new DerivedKey(source, 0, null, null, false, shape), () ->
                 new Source(source.part(), source.texture(), source.doubleSided(), NativeTurnoutCurves.slipStrip(source.mesh(), shape)));
     }
     static Source retain(Source source) {
@@ -274,50 +281,5 @@ public final class NativeTurnoutModels {
         var sources = new LinkedHashMap<>(originals);
         sources.putAll(alternatives);
         return Map.copyOf(sources);
-    }
-
-    static PreparedTexture texture(ResourceManager resources, int maximum) throws IOException {
-        var resource = resources.getResourceOrThrow(TEXTURE);
-        NativeImage image;
-        try (var input = resource.open()) {
-            image = TextureSizing.limit(NativeImage.read(input), maximum);
-        }
-        try {
-            int width = image.getWidth(), height = image.getHeight();
-            return new PreparedTexture(image, new PbrSource.Resources(
-                    resources.getResource(id(TEXTURES + "r11_n.png")).orElse(null),
-                    resources.getResource(id(TEXTURES + "r11_s.png")).orElse(null),
-                    width, height), () -> {
-                        try (var input = resource.open()) {
-                            var pixels = TextureSizing.limit(NativeImage.read(input), maximum);
-                            if (pixels.getWidth() == width && pixels.getHeight() == height) return pixels;
-                            pixels.close();
-                            throw new IOException("R11 texture dimensions changed during this resource generation");
-                        }
-                    });
-        } catch (RuntimeException | Error exception) { image.close(); throw exception; }
-    }
-
-    public static String fingerprint(ResourceManager resources) throws IOException {
-        try {
-            var hash = MessageDigest.getInstance("SHA-256");
-            hash.update("native-r11-layout-20-fixed3m-stable-support-atlas1024".getBytes(StandardCharsets.UTF_8));
-            var paths = new ArrayList<String>(List.of(ROOT + "parts.json", ROOT + "r11.mtl", TEXTURE.getPath()));
-            for (var entry : files(resources)) {
-                paths.add(ROOT + "parts/" + entry.file());
-                if (entry.parameters() != null) paths.add(ROOT + "parts/" + entry.parameters());
-            }
-            for (String path : paths) try (var input = resources.getResourceOrThrow(id(path)).open()) {
-                hash.update(path.getBytes(StandardCharsets.UTF_8)); hash.update(input.readAllBytes());
-            }
-            for (String channel : List.of("r11_n.png", "r11_s.png")) {
-                String path = TEXTURES + channel;
-                hash.update(path.getBytes(StandardCharsets.UTF_8));
-                var resource = resources.getResource(id(path));
-                hash.update((byte)(resource.isPresent() ? 1 : 0));
-                if (resource.isPresent()) try (var input = resource.get().open()) { hash.update(input.readAllBytes()); }
-            }
-            return HexFormat.of().formatHex(hash.digest());
-        } catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
     }
 }

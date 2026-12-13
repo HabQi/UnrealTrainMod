@@ -7,8 +7,8 @@ package com.unrealtrainmod.client.model;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.renderer.RenderBatch;
 import com.unrealtrainmod.model.IndexedMesh;
+import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.model.ModelSource;
-import com.unrealtrainmod.vehicle.VehicleActions;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import java.awt.geom.Area;
 import java.awt.geom.Path2D;
@@ -19,26 +19,29 @@ import java.util.BitSet;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CancellationException;
+import net.minecraft.resources.ResourceLocation;
 import org.slf4j.LoggerFactory;
 
-/** Reload-only detection of detached paint strips on the flat sides of fixed RTM bodies. */
+/** Reload-only classification of paint and lettering on the flat sides of fixed vehicle bodies. */
 final class VehicleDecalDetector {
     private static final org.slf4j.Logger LOGGER = LoggerFactory.getLogger(VehicleDecalDetector.class);
     private static final double MIN_GAP = .0001, MAX_GAP = .003, MAX_SPREAD = .0005;
-    private static final double PLANE_EPS = .00002;
+    private static final double LABEL_GAP = .012;
+    static final double PLANE_EPS = .00002;
     private static final int MAX_CELLS = 512, MAX_NEIGHBORS = 4096, MAX_COVERS = 128;
 
     // Topology is positional: UV seams and flat shading duplicate vertices.
-    private record Point(long x, long y, long z) {
+    record Point(long x, long y, long z) {
         static Point of(float[] v, int p) {
             return new Point(Math.round(v[p] / PLANE_EPS), Math.round(v[p+1] / PLANE_EPS),
                     Math.round(v[p+2] / PLANE_EPS));
         }
     }
 
-    private static final class Patch {
+    static final class Patch {
         Patch parent = this;
         boolean wall;
         double minY, maxY, minZ, maxZ, minX, maxX, area;
@@ -76,17 +79,18 @@ final class VehicleDecalDetector {
         }
     }
 
-    private static final class Face {
+    static final class Face {
         final RenderBatch batch;
-        final int part, index, side;
+        final int rigidGroup, index, side;
         final double near, far, y0, y1, z0, z1, cross;
         Patch patch;
+        Label label;
         Face visitedBy;
         boolean decal, support;
 
-        Face(RenderBatch batch, int part, int index, int side) {
+        Face(RenderBatch batch, int rigidGroup, int index, int side) {
             this.batch = batch;
-            this.part = part;
+            this.rigidGroup = rigidGroup;
             this.index = index;
             this.side = side;
             near = Math.min(x(0), Math.min(x(1), x(2)));
@@ -102,6 +106,8 @@ final class VehicleDecalDetector {
         double x(int k) { return side * batch.mesh().vertices()[vertex(k)*8]; }
         double y(int k) { return batch.mesh().vertices()[vertex(k)*8 + 1]; }
         double z(int k) { return batch.mesh().vertices()[vertex(k)*8 + 2]; }
+        double u(int k) { return batch.mesh().vertices()[vertex(k)*8 + 3]; }
+        double v(int k) { return batch.mesh().vertices()[vertex(k)*8 + 4]; }
         Point point(int k) { return Point.of(batch.mesh().vertices(), vertex(k)*8); }
 
         double edge(int k, double y, double z) {
@@ -138,6 +144,71 @@ final class VehicleDecalDetector {
         }
     }
 
+    // Lettering needs a complete, isolated quad. Neither half may be biased on its own.
+    private record Quad(int group, long x, long y0, long y1, long z0, long z1) {
+        static Quad of(Face f) {
+            return new Quad(f.rigidGroup, Math.round(f.side * f.near / PLANE_EPS),
+                    Math.round(f.y0 / PLANE_EPS), Math.round(f.y1 / PLANE_EPS),
+                    Math.round(f.z0 / PLANE_EPS), Math.round(f.z1 / PLANE_EPS));
+        }
+    }
+
+    private static final class Label {
+        final Face first;
+        final double u0, u1, v0, v1;
+        Face second;
+        boolean visible, mixed, invalid;
+        int flip = -1;
+
+        Label(Face f) {
+            first = f;
+            u0 = Math.min(f.u(0), Math.min(f.u(1), f.u(2)));
+            u1 = Math.max(f.u(0), Math.max(f.u(1), f.u(2)));
+            v0 = Math.min(f.v(0), Math.min(f.v(1), f.v(2)));
+            v1 = Math.max(f.v(0), Math.max(f.v(1), f.v(2)));
+        }
+
+        void pair(Face f) {
+            if (second != null || f.batch != first.batch) invalid = true;
+            second = f;
+        }
+
+        // A mirrored UV map is fine, but both triangles must have the same axis mapping.
+        int corners(Face f) {
+            int mask = 0;
+            for (int i = 0; i < 3; i++) {
+                boolean right = f.z(i) > (first.z0 + first.z1) * .5;
+                boolean top = f.y(i) > (first.y0 + first.y1) * .5;
+                boolean highU = f.u(i) > (u0 + u1) * .5, highV = f.v(i) > (v0 + v1) * .5;
+                int corner = (right ? 1 : 0) | (top ? 2 : 0);
+                int mapping = corner ^ ((highU ? 1 : 0) | (highV ? 2 : 0));
+                if (flip < 0) flip = mapping;
+                if (mapping != flip || Math.abs(f.z(i) - (right ? first.z1 : first.z0)) > PLANE_EPS
+                        || Math.abs(f.y(i) - (top ? first.y1 : first.y0)) > PLANE_EPS
+                        || Math.abs(f.u(i) - (highU ? u1 : u0)) > 1e-5
+                        || Math.abs(f.v(i) - (highV ? v1 : v0)) > 1e-5) return 0;
+                mask |= 1 << corner;
+            }
+            return mask;
+        }
+
+        boolean rectangle() {
+            if (invalid || second == null || u0 < 0 || v0 < 0 || u1 > 1 || v1 > 1 || u1 <= u0 || v1 <= v0) return false;
+            int a = corners(first), b = corners(second);
+            return (a | b) == 15 && ((a & b) == 9 || (a & b) == 6);
+        }
+
+        void check(TextureAlpha alpha) {
+            if (invalid) return;
+            switch (alpha.lettering(u0, v0, u1, v1)) {
+                case EMPTY -> {} // An optional marking can be hidden by another livery.
+                case INVALID -> invalid = true;
+                case BINARY -> visible = true;
+                case MIXED -> visible = mixed = true;
+            }
+        }
+    }
+
     private final List<Face> faces = new ArrayList<>();
     private static final class Cell {
         double minDepth = Double.POSITIVE_INFINITY;
@@ -150,26 +221,34 @@ final class VehicleDecalDetector {
     private Long2ObjectOpenHashMap<Cell> grid(Face face) { return face.side < 0 ? leftGrid : rightGrid; }
 
     private final List<Face> covers = new ArrayList<>();
-    private int candidates, blocked, accepted, protectedCount;
+    private int candidates, blocked, accepted, protectedCount, liveryRejected;
+    private int inline, binaryLabels, mixedLabels, neighbors;
 
-    static List<ModelPart> split(ModelSource source, List<ModelPart> parts, Set<String> moving,
-                                 TexturePool textures, Set<RenderBatch> backing) throws IOException {
+    static List<ModelPart> split(ModelSource source, List<ModelPart> parts, BitSet fixedParts,
+                                 TexturePool textures, Map<ResourceLocation, Set<TexturePool.Entry>> alternatives,
+                                 Set<RenderBatch> backing) throws IOException {
         long start = System.nanoTime();
         var detector = new VehicleDecalDetector();
-        boolean complete = detector.collect(parts, moving, textures);
-        if (complete) detector.identify();
-        var result = detector.accepted == 0 ? parts : detector.partition(parts, backing);
+        boolean ir = source.format() == ModelSource.Format.IR_OBJ;
+        boolean complete = fixedParts.isEmpty() || detector.collect(parts, fixedParts, ir, textures, alternatives);
+        if (complete && !detector.faces.isEmpty()) detector.identify();
+        var result = detector.accepted + detector.inline + detector.mixedLabels == 0
+                ? parts : detector.partition(parts, backing);
         LOGGER.info(
-                "Vehicle decals {} complete={} sideTriangles={} candidates={} blocked={} accepted={} protected={} elapsedMs={}",
+                "Vehicle decals {} complete={} sideTriangles={} candidates={} blocked={} accepted={} protected={} liveryRejected={}"
+                        + " inlineStripeTriangles={} transparentDecalTriangles={} mixedDecalTriangles={} neighborTriangles={} elapsedMs={}",
                 source.model().entry(), complete, detector.faces.size(), detector.candidates, detector.blocked,
-                detector.accepted, detector.protectedCount, (System.nanoTime() - start) / 1e6);
+                detector.accepted, detector.protectedCount, detector.liveryRejected, detector.inline,
+                detector.binaryLabels, detector.mixedLabels, detector.neighbors, (System.nanoTime() - start) / 1e6);
         return result;
     }
 
     private static int cell(double value) { return (int)Math.floor(value * 4); }
     private static long key(int y, int z) { return ((long)y << 32) | (z & 0xffffffffL); }
 
-    private boolean collect(List<ModelPart> parts, Set<String> moving, TexturePool textures) throws IOException {
+    private boolean collect(List<ModelPart> parts, BitSet fixedParts, boolean ir, TexturePool textures,
+                            Map<ResourceLocation, Set<TexturePool.Entry>> alternatives) throws IOException {
+        var byTexture = new HashMap<ResourceLocation, List<Face>>();
         double maxX = 0;
         for (var part : parts) if (part.visible()) for (var batch : part.batches()) {
             if (batch.isLightLayer()) continue;
@@ -179,7 +258,9 @@ final class VehicleDecalDetector {
         double sideLimit = maxX * .80;
         for (var part : parts) {
             if (!part.visible()) continue;
-            boolean fixed = !moving.contains(VehicleActions.key(part.name()));
+            boolean fixed = fixedParts.get(part.index());
+            // Fixed IR objects share the body transform. RTM keeps its original per-part boundary.
+            int rigidGroup = !fixed ? -1 : ir ? 0 : part.index();
             var lit = new IdentityHashMap<float[], BitSet>();
             for (var batch : part.batches()) if (batch.isLightLayer()) {
                 var lights = lit.computeIfAbsent(batch.mesh().vertices(), ignored -> new BitSet());
@@ -190,9 +271,9 @@ final class VehicleDecalDetector {
                 var mesh = batch.mesh();
                 var vertices = mesh.vertices();
                 var lights = lit.get(vertices);
-                boolean eligible = fixed && batch.category() == RenderCategory.CUTOUT && !batch.doubleSided()
+                boolean eligible = fixed && batch.category() != RenderCategory.BLEND && !batch.doubleSided()
                         && !batch.texture().equals(TextureLoader.MISSING);
-                TextureAlpha alpha = null;
+                List<Face> pending = null;
                 for (int j = 0; j < mesh.indices().length; j += 3) {
                     if ((j & 4095) == 0 && Thread.currentThread().isInterrupted()) throw new CancellationException();
                     int a = mesh.indices()[j], b = mesh.indices()[j+1], c = mesh.indices()[j+2];
@@ -202,22 +283,71 @@ final class VehicleDecalDetector {
                     // A spanning face can block either side, never use it as paint or backing.
                     for (int side = -1; side <= 1; side += 2) {
                         if (side < 0 ? left > -sideLimit : right < sideLimit) continue;
-                        var f = new Face(batch, part.index(), j, side);
+                        var f = new Face(batch, rigidGroup, j, side);
                         int y0 = cell(f.y0), y1 = cell(f.y1), z0 = cell(f.z0), z1 = cell(f.z1);
                         if (y1 == Integer.MAX_VALUE || z1 == Integer.MAX_VALUE
                                 || (y1 - (double)y0 + 1) * (z1 - (double)z0 + 1) > MAX_CELLS) return false;
                         if (eligible && f.flat() && (lights == null || !(lights.get(a) || lights.get(b) || lights.get(c)))
                                 && ((mesh.colors()[a] & mesh.colors()[b] & mesh.colors()[c]) >>> 24) == 255) {
-                            if (alpha == null) alpha = batch.texture().equals(TextureLoader.WHITE)
-                                    ? TextureAlpha.FULLY_OPAQUE : textures.alpha(textures.entry(batch.texture()));
-                            if (alpha.fullyOpaque(vertices, a, b, c)) f.patch = new Patch(f);
+                            if (pending == null) pending = byTexture.computeIfAbsent(batch.texture(), ignored -> new ArrayList<>());
+                            pending.add(f);
                         }
                         faces.add(f);
                     }
                 }
             }
         }
+        // Validate one shared texture slot at a time, before atlas remapping.
+        for (var group : byTexture.entrySet()) {
+            var eligible = group.getValue();
+            if (group.getKey().equals(TextureLoader.WHITE)) {
+                eligible.removeIf(f -> f.batch.category() != RenderCategory.CUTOUT);
+                inline += VehiclePaintBands.protect(eligible, null, Set.of(), textures);
+                for (var f : eligible) f.patch = new Patch(f);
+                continue;
+            }
+            var base = textures.entry(group.getKey());
+            var variants = alternatives.getOrDefault(group.getKey(), Set.of());
+            var labels = new HashMap<Quad, Label>();
+            if (base.alphaMask() != TextureAlpha.OPAQUE) {
+                for (var f : eligible) {
+                    if (f.batch.mode() == MaterialRenderMode.OPAQUE) continue;
+                    double length = f.z1 - f.z0, height = f.y1 - f.y0;
+                    if (height < .02 || height > .5 || length < .08 || length > 3 || length < 2 * height
+                            || Math.abs(f.cross) < .999 * length * height) continue;
+                    var previous = labels.computeIfAbsent(Quad.of(f), ignored -> new Label(f));
+                    if (previous.first != f) previous.pair(f);
+                }
+                labels.values().removeIf(label -> !label.rectangle());
+            }
+            eligible.removeIf(f -> f.batch.category() != RenderCategory.CUTOUT);
+            checkTexture(eligible, labels, base, textures);
+            int baseCount = eligible.size();
+            for (var entry : variants) {
+                if (eligible.isEmpty() && labels.isEmpty()) break;
+                checkTexture(eligible, labels, entry, textures);
+            }
+            liveryRejected += baseCount - eligible.size();
+            for (var label : labels.values()) if (label.visible && !label.invalid) {
+                label.first.label = label.second.label = label;
+            }
+            if (!eligible.isEmpty()) inline += VehiclePaintBands.protect(eligible, base, variants, textures);
+            for (var f : eligible) f.patch = new Patch(f);
+        }
         return true;
+    }
+
+    private static void checkTexture(List<Face> opaque, Map<Quad, Label> labels, TexturePool.Entry entry,
+                                     TexturePool textures) throws IOException {
+        if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+        if (entry.alphaMask() == TextureAlpha.OPAQUE) {
+            labels.clear();
+            return;
+        }
+        if (opaque.isEmpty() && labels.isEmpty()) return;
+        var alpha = textures.alpha(entry);
+        opaque.removeIf(f -> !alpha.fullyOpaque(f.batch.mesh().vertices(), f.vertex(0), f.vertex(1), f.vertex(2)));
+        for (var label : labels.values()) label.check(alpha);
     }
 
     private void identify() {
@@ -226,7 +356,7 @@ final class VehicleDecalDetector {
             for (int k = 0; k < 3; k++) {
                 var adjacent = points.putIfAbsent(f.point(k), f);
                 if (adjacent == null) continue;
-                if (f.part == adjacent.part) f.patch.join(adjacent.patch);
+                if (f.rigidGroup == adjacent.rigidGroup) f.patch.join(adjacent.patch);
                 else f.patch.root().wall = adjacent.patch.root().wall = true;
             }
         }
@@ -238,48 +368,96 @@ final class VehicleDecalDetector {
             }
         }
         points.clear();
+        // A sign with a rim or side wall is a solid object, not a detached film.
+        for (var f : faces) if (f.label != null) {
+            for (int k = 0; k < 3; k++) points.put(f.point(k), f);
+        }
+        if (!points.isEmpty()) {
+            for (var f : faces) for (int k = 0; k < 3; k++) {
+                var adjacent = points.get(f.point(k));
+                if (adjacent != null && adjacent.label != f.label) {
+                    adjacent.label.invalid = true;
+                    if (f.label != null) f.label.invalid = true;
+                }
+            }
+            points.clear();
+        }
+
         // Populate only occupied strip cells, pruning interior triangles before the pairwise queries.
         var strips = new ArrayList<Face>();
         for (var f : faces) {
-            if (f.patch == null || !f.patch.root().strip()) continue;
+            if (f.label != null ? f.label.invalid : f.patch == null || f.support || !f.patch.root().strip()) continue;
             strips.add(f);
             var grid = grid(f);
+            double gap = f.label == null ? MAX_GAP : LABEL_GAP;
             for (int y = cell(f.y0); y <= cell(f.y1); y++) for (int z = cell(f.z0); z <= cell(f.z1); z++) {
                 var cell = grid.computeIfAbsent(key(y, z), ignored -> new Cell());
-                cell.minDepth = Math.min(cell.minDepth, f.near - MAX_GAP);
+                cell.minDepth = Math.min(cell.minDepth, f.near - gap);
             }
         }
         candidates = strips.size();
-        if (strips.isEmpty()) return;
-        for (var f : faces) {
-            var grid = grid(f);
-            for (int y = cell(f.y0); y <= cell(f.y1); y++) for (int z = cell(f.z0); z <= cell(f.z1); z++) {
-                var cell = grid.get(key(y, z));
-                if (cell != null && f.far >= cell.minDepth && cell.nearby.size() <= MAX_NEIGHBORS) cell.nearby.add(f);
+        if (!strips.isEmpty()) {
+            for (var f : faces) {
+                var grid = grid(f);
+                for (int y = cell(f.y0); y <= cell(f.y1); y++) for (int z = cell(f.z0); z <= cell(f.z1); z++) {
+                    var cell = grid.get(key(y, z));
+                    if (cell != null && f.far >= cell.minDepth && cell.nearby.size() <= MAX_NEIGHBORS) cell.nearby.add(f);
+                }
             }
         }
         for (var f : strips) {
             if (Thread.currentThread().isInterrupted()) throw new CancellationException();
-            if (!supported(f)) continue;
-            f.decal = true;
-            accepted++;
-            for (var base : covers) {
-                base.support = true;
-                for (int k = 0; k < 3; k++) points.put(base.point(k), base);
+            var label = f.label;
+            if (label == null) {
+                if (!supported(f, MAX_GAP)) continue;
+                f.decal = true;
+                accepted++;
+            } else {
+                if (label.first != f || !supported(f, LABEL_GAP)) continue;
+                var first = List.copyOf(covers);
+                if (!supported(label.second, LABEL_GAP)) continue;
+                covers.addAll(first);
+                double near = Double.POSITIVE_INFINITY, far = 0;
+                for (var base : covers) {
+                    near = Math.min(near, base.near);
+                    far = Math.max(far, base.far);
+                }
+                if (far - near > MAX_SPREAD) continue;
+                if (label.mixed || f.batch.category() == RenderCategory.MIXED) {
+                    // Keep the original mixed passes and shadow mask. Only CUTOUT geometry can be reduced.
+                    if (f.batch.category() == RenderCategory.CUTOUT) f.support = label.second.support = true;
+                    mixedLabels += 2;
+                } else {
+                    f.decal = label.second.decal = true;
+                    binaryLabels += 2;
+                    accepted += 2;
+                }
             }
+            for (var base : covers) base.support = true;
         }
-        // Keep the support and its one-ring boundary out of LOD2 simplification.
-        if (accepted == 0) return;
-        for (var f : faces) if (!f.decal && f.batch.category() == RenderCategory.CUTOUT) {
-            for (int k = 0; k < 3 && !f.support; k++) f.support = points.containsKey(f.point(k));
+
+        // Include the one-ring boundary, even when only an embedded paint band needs protection.
+        if (accepted + inline + mixedLabels == 0) return;
+        for (var f : faces) if (f.support) {
+            for (int k = 0; k < 3; k++) points.put(f.point(k), f);
+        }
+        for (var f : faces) if (f.rigidGroup >= 0 && !f.decal && !f.support && f.batch.category() == RenderCategory.CUTOUT) {
+            for (int k = 0; k < 3; k++) {
+                var adjacent = points.get(f.point(k));
+                if (adjacent != null && adjacent.rigidGroup == f.rigidGroup) {
+                    f.support = true;
+                    neighbors++;
+                    break;
+                }
+            }
         }
     }
 
-    private boolean supported(Face f) {
+    private boolean supported(Face f, double maxGap) {
         covers.clear();
-        double min = MAX_GAP, max = MIN_GAP;
+        double min = maxGap, max = MIN_GAP;
         int scanned = 0;
-        var patch = f.patch.root();
+        var patch = f.patch == null ? null : f.patch.root();
         var grid = grid(f);
         boolean extendsBeyond = false;
         for (int y = cell(f.y0); y <= cell(f.y1); y++) for (int z = cell(f.z0); z <= cell(f.z1); z++) {
@@ -289,7 +467,7 @@ final class VehicleDecalDetector {
                 if (other == f || other.visitedBy == f) continue;
                 if (++scanned > MAX_NEIGHBORS) return false;
                 other.visitedBy = f;
-                if (other.far < f.near - MAX_GAP || other.y1 <= f.y0 || other.y0 >= f.y1
+                if (other.far < f.near - maxGap || other.y1 <= f.y0 || other.y0 >= f.y1
                         || other.z1 <= f.z0 || other.z0 >= f.z1 || f.separates(other) || other.separates(f)) continue;
                 // Include every part and material as a potential obstruction, even glass and closed doors.
                 double gap = f.near - other.far;
@@ -297,11 +475,12 @@ final class VehicleDecalDetector {
                     blocked++;
                     return false;
                 }
-                if (other.part != f.part || other.patch == null || f.far - other.near > MAX_GAP) return false;
+                if (other.rigidGroup != f.rigidGroup || other.patch == null || f.far - other.near > maxGap) return false;
                 min = Math.min(min, gap);
                 max = Math.max(max, f.far - other.near);
                 if (max - min > MAX_SPREAD || covers.size() == MAX_COVERS) return false;
-                extendsBeyond |= other.y0 < patch.minY - .001 || other.y1 > patch.maxY + .001;
+                extendsBeyond |= other.y0 < (patch == null ? f.y0 : patch.minY) - .001
+                        || other.y1 > (patch == null ? f.y1 : patch.maxY) + .001;
                 covers.add(other);
             }
         }

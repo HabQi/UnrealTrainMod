@@ -5,11 +5,16 @@
 package com.unrealtrainmod.client.gui.screen;
 
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.GpuMemory;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.components.Button;
+import net.minecraft.client.gui.components.StringWidget;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.options.OptionsSubScreen;
@@ -72,6 +77,7 @@ public final class ModConfigScreen extends OptionsSubScreen {
                 ClientConfig.IRIS_LIGHT_GEOMETRY_CACHE_MIB,
                 ClientConfig.IRIS_GEOMETRY_CACHE_RETENTION_SECONDS),
         DEBUG_LOGS("debugLogs",
+                ClientConfig.LOG_RENDER_DIAGNOSTICS,
                 ClientConfig.LOG_GPU_MEMORY_STATS,
                 ClientConfig.LOG_VEHICLE_INSTANCING_STATS,
                 ClientConfig.LOG_ITEM_RENDER_STATS,
@@ -93,8 +99,48 @@ public final class ModConfigScreen extends OptionsSubScreen {
     }
 
     private static final class CategoryScreen extends ConfigurationSectionScreen {
+        private final Category category;
+        private StringWidget textureLimits, lodScales;
+
         CategoryScreen(Screen parent, ModConfig modConfig, Category category) {
             super(categoryContext(parent, modConfig, category), category.title());
+            this.category = category;
+        }
+
+        @Override
+        protected Element createDoubleValue(String key, ModConfigSpec.ValueSpec spec, Supplier<Double> source,
+                                            Consumer<Double> target) {
+            if (key.equals("vehicleLodDistanceScale") || key.equals("trackLodDistanceScale")) {
+                return createNumberBox(key, spec, source, target, value -> value == 0 || value >= 0.25 && value <= 4,
+                        Double::parseDouble, 0.0);
+            }
+            return super.createDoubleValue(key, spec, source, target);
+        }
+
+        @Override
+        protected List<Element> createSyntheticValues() {
+            if (category != Category.PERFORMANCE && category != Category.GPU_CACHE) return List.of();
+            textureLimits = new StringWidget(Button.DEFAULT_WIDTH, Button.DEFAULT_HEIGHT, Component.empty(), font);
+            lodScales = new StringWidget(Button.DEFAULT_WIDTH, Button.DEFAULT_HEIGHT, Component.empty(), font);
+            updateQuality();
+            var help = Component.translatable("unrealtrainmod.configuration.qualitySummary.tooltip");
+            return List.of(
+                    new Element(Component.translatable("unrealtrainmod.configuration.textureLimits"), help, textureLimits, false),
+                    new Element(Component.translatable("unrealtrainmod.configuration.lodScales"), help, lodScales, false));
+        }
+
+        @Override
+        protected void onChanged(String key) {
+            super.onChanged(key);
+            if (textureLimits != null) updateQuality();
+        }
+
+        private void updateQuality() {
+            int size = GpuMemory.textureSize();
+            var base = size == 0 ? Component.translatable("unrealtrainmod.configuration.originalSize")
+                    : Component.literal(Integer.toString(size));
+            textureLimits.setMessage(base.append(" / ").append(GpuMemory.pbr().getTranslatedName()));
+            lodScales.setMessage(Component.literal(GpuMemory.lod(false) + " / " + GpuMemory.lod(true)));
         }
 
         private static Context categoryContext(Screen parent, ModConfig modConfig, Category category) {

@@ -1,11 +1,13 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.compat.rtm.script;
 
+import com.mojang.blaze3d.vertex.PoseStack;
+import com.unrealtrainmod.client.wiring.WiringGeometry;
 import com.unrealtrainmod.client.wiring.WiringModelManager;
 import java.util.List;
 import net.minecraft.resources.ResourceLocation;
 
-/** Independently implemented WirePartsRenderer subset used by the package wire scripts. */
+/** Shared part registration and local drawing for connector and wire scripts. */
 public final class WireScriptRenderer extends RtmPartsRenderer {
     public static final class Texture { public final Material material; Texture(ResourceLocation id) { material = new Material(id); } }
     public static final class Material { public final ResourceLocation texture; Material(ResourceLocation id) { texture = id; } }
@@ -17,6 +19,14 @@ public final class WireScriptRenderer extends RtmPartsRenderer {
         this.model = model; this.instance = instance; object = new ModelObject(model.firstTexture().texture());
     }
     private WireDrawContext context() { return (WireDrawContext)GL11.current(); }
+    List<WiringGeometry.Draw> invoke(int pass, String name, Object... arguments) throws Exception {
+        var context = new WireDrawContext(new PoseStack(), model, pass);
+        GL11.attach(context);
+        try {
+            instance.invoke(name, arguments);
+            return context.finish();
+        } finally { GL11.detach(); context.restore(); }
+    }
     @Override protected void draw(List<String> names) { context().parts(names); }
     @Override protected void registered(Parts parts) {
         for (String name : parts.names()) if (model.batches().stream().noneMatch(b -> b.part().strip().equalsIgnoreCase(name.strip()))) {
@@ -24,6 +34,7 @@ public final class WireScriptRenderer extends RtmPartsRenderer {
         }
     }
     public ModelObject getModelObject() { return object; }
+    public String getModelName() { return model.definition().name(); }
     public String[] getAllObjNames() { return model.batches().stream().map(b -> b.part()).distinct().toArray(String[]::new); }
     public void rotate(float angle, char axis, float x, float y, float z) {
         var c = context(); c.translate(x, y, z);
@@ -43,10 +54,10 @@ public final class WireScriptRenderer extends RtmPartsRenderer {
             } catch (Exception e) { throw new IllegalStateException("shouldRenderObject failed", e); }
         });
     }
-    public long getTick(Object tile) { return ((WireScriptViews.Tile)tile).getTick(); }
+    public long getTick(Object tile) { return tile == null ? 0 : ((WireScriptViews.Tile)tile).getTick(); }
     @Override public void bindTexture(Object texture) {
         if (!object.textures[0].material.texture.equals(texture)) {
-            ScriptDiagnostics.unsupported("wire renderer.bindTexture", "wire parts retain their configured material textures");
+            ScriptDiagnostics.unsupported("wiring renderer.bindTexture", "parts retain their configured material textures");
         }
     }
 }

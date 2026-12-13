@@ -18,10 +18,12 @@ import com.unrealtrainmod.track.geometry.TrackPoint;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.mesh.RailTrackMeshData;
 import com.unrealtrainmod.track.mesh.TrackMeshData;
+import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import org.joml.Matrix4f;
 
 /** Shows a one-period rail preview using the same textured buffers as world rails. */
@@ -48,11 +50,15 @@ public final class RailPreviewRenderer implements AutoCloseable {
         }
     }
 
-    public NativeImage capture(ClientRailModelManager.Model selected, boolean wholeAssembly) {
-        if (!prepare(selected)) return null;
+    public static int nativeYaw(ResourceLocation id) {
+        return NativeTurnoutCatalog.R11.equals(id) ? 90 : -90;
+    }
+
+    public NativeImage capture(ResourceLocation id) {
+        if (!prepare(ClientRailModelManager.INSTANCE.model(id))) return null;
         try (var shaders = IrisCompat.previewShaders()) {
-            return renderer.capture(bounds, wholeAssembly ? -90 : -180, 90, false,
-                    PreviewRenderer.RAIL_THUMBNAIL_SAMPLE_SCALE, wholeAssembly, this::draw);
+            return renderer.capture(bounds, -180, 90, false,
+                    PreviewRenderer.RAIL_THUMBNAIL_SAMPLE_SCALE, pose -> { draw(pose); return true; });
         } finally { clearMesh(); }
     }
 

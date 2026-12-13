@@ -11,7 +11,6 @@ import com.unrealtrainmod.client.gui.widget.TrainButton;
 import com.unrealtrainmod.client.gui.widget.TrainEditBox;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.track.TrackPlacementGeometry;
-import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.wiring.WiringCatalog;
 import com.unrealtrainmod.wiring.WiringDefinition;
@@ -467,11 +466,10 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
         for (int i = 0; i < draft.tracks().size(); i++) {
             int index = i;
             var ref = draft.tracks().get(i);
-            var rail = RailCatalog.find(ref.railModel());
             String model = ref.railModel() == null ? text("rail_unset").getString()
-                    : rail == null ? ref.railModel().toString() : rail.railName();
+                    : RailCatalog.name(ref.railModel()).getString();
             objects.addObject(() -> "#" + (index + 1) + "  G=" + draft.tracks().get(index).gauge() + "  " + model,
-                    (requireRails || ref.railModel() != null) && rail == null, index == track, () -> {
+                    (requireRails || ref.railModel() != null) && !RailCatalog.ordinary(ref.railModel()), index == track, () -> {
                         track = index;
                         highlight = TRACKS;
                         rebuild();
@@ -719,7 +717,7 @@ final class BlueprintEditorScreen extends Screen implements BlueprintClient.Resp
         if (requireRails) {
             for (int i = 0; i < draft.tracks().size(); i++) {
                 var model = draft.tracks().get(i).railModel();
-                if (NativeTurnoutCatalog.contains(model) || RailCatalog.find(model) == null) {
+                if (!RailCatalog.ordinary(model)) {
                     showRailPicker(i);
                     feedback = text(model == null ? "rail_required" : "rail_unavailable", i + 1);
                     rebuild();

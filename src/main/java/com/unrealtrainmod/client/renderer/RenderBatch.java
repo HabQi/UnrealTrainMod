@@ -20,11 +20,19 @@ public record RenderBatch(IndexedMesh mesh, int firstIndex, int indexCount, Reso
         this(mesh, firstIndex, indexCount, texture, category, mode, doubleSided, centers, ModelLightLayer.BASE, 0, -1, false);
     }
 
+    public static int[] emissiveColors(int[] colors) {
+        int[] result = new int[colors.length];
+        for (int i = 0; i < colors.length; i++) {
+            result[i] = (colors[i] & 0xffffff) | Math.round((colors[i] >>> 24) * 0.8f) << 24;
+        }
+        return result;
+    }
+
     public static RenderBatch light(IndexedMesh mesh, ResourceLocation texture, boolean doubleSided,
                                     ModelLightLayer layer, int opaqueLightCount) {
         return new RenderBatch(mesh, 0, mesh.indices().length, texture, RenderCategory.BLEND,
                 MaterialRenderMode.TRANSLUCENT, doubleSided,
-                triangleCenters(mesh, 0, mesh.indices().length, RenderCategory.BLEND), layer, opaqueLightCount, -1, false);
+                new float[0], layer, opaqueLightCount, -1, false);
     }
 
     public RenderBatch withMaterialId(int id) {

@@ -538,7 +538,7 @@ public final class QuickTrackConstructionManager {
     private static Feedback modelStatus(ResourceLocation model) {
         if (model == null) return Feedback.QUICK_SELECT_MODEL;
         if (NativeTurnoutCatalog.contains(model)) return Feedback.MODEL_UNSUPPORTED;
-        return RailCatalog.find(model) == null ? Feedback.MISSING_MODEL : Feedback.QUICK_READY;
+        return RailCatalog.ordinary(model) ? Feedback.QUICK_READY : Feedback.MISSING_MODEL;
     }
 
     private static Feedback status(Session session) {

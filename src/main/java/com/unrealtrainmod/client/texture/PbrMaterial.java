@@ -43,7 +43,7 @@ final class PbrMaterial {
         var slot = slots[index];
         if (slot == null) {
             if (loads[index] == null) loads[index] = PbrLoadQueue.enqueue(this, source, channel, defaultPixel, blur,
-                    quality == ClientConfig.PbrQuality.LOW ? 1024 : 0);
+                    quality.maximum());
             return null;
         }
         slot.references++;

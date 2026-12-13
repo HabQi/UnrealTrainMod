@@ -7,13 +7,17 @@ import com.mojang.blaze3d.platform.NativeImage;
 public final class TextureSizing {
     private TextureSizing() {}
 
+    public static int limitedSide(int size, int longest, int maximum) {
+        return maximum == 0 || longest <= maximum ? size : Math.max(1, (int) ((long) size * maximum / longest));
+    }
+
     /** Takes ownership, retaining the original image when no reduction is needed. */
     public static NativeImage limit(NativeImage image, int maximum) {
         int longest = Math.max(image.getWidth(), image.getHeight());
         if (maximum == 0 || longest <= maximum) return image;
         try {
-            return resize(image, Math.max(1, (int) ((long) image.getWidth() * maximum / longest)),
-                    Math.max(1, (int) ((long) image.getHeight() * maximum / longest)));
+            return resize(image, limitedSide(image.getWidth(), longest, maximum),
+                    limitedSide(image.getHeight(), longest, maximum));
         } finally {
             image.close();
         }

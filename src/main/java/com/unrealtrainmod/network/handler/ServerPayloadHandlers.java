@@ -19,7 +19,6 @@ import com.unrealtrainmod.network.payload.SelectTrainModelPayload;
 import com.unrealtrainmod.network.payload.TurnoutSettingsPayload;
 import com.unrealtrainmod.network.payload.TurnoutSettingsResultPayload;
 import com.unrealtrainmod.registry.ModDataComponents;
-import com.unrealtrainmod.registry.ModAttachments;
 import com.unrealtrainmod.network.payload.SetTrackCurvePayload;
 import com.unrealtrainmod.track.construction.TrackConstructionManager;
 import com.unrealtrainmod.track.construction.QuickTrackConstructionManager;
@@ -58,7 +57,7 @@ public final class ServerPayloadHandlers {
     }
 
     public static void selectRailModel(SelectRailModelPayload payload, IPayloadContext context) {
-        var player = context.player();
+        if (!(context.player() instanceof ServerPlayer player)) return;
         var stack = player.getMainHandItem();
         var item = payload.quick() ? UnrealTrainMod.QUICK_TRACK_BUILDER.get() : UnrealTrainMod.RAIL_PLACER.get();
         var result = ModelSelectionResultPayload.Result.SUCCESS;
@@ -67,9 +66,10 @@ public final class ServerPayloadHandlers {
         } else if (payload.hotbarSlot() < 0 || payload.hotbarSlot() > 8
                 || player.getInventory().selected != payload.hotbarSlot() || !stack.is(item)) {
             result = ModelSelectionResultPayload.Result.INVALID_ITEM;
-        } else if (!RailCatalog.contains(payload.modelId()) || (payload.quick() && RailCatalog.find(payload.modelId()) == null)) {
+        } else if (!RailCatalog.contains(payload.modelId())) {
             result = ModelSelectionResultPayload.Result.UNKNOWN_MODEL;
-        } else if (!payload.quick() && !RailCatalog.supportsTurnout(payload.modelId(), ModAttachments.chosenTurnoutType(player))) {
+        } else if (!RailCatalog.selectable(payload.modelId(), payload.quick() || TrackConstructionManager.hasDraft(player),
+                TurnoutConstructionManager.draftType(player))) {
             result = ModelSelectionResultPayload.Result.WRONG_TURNOUT_TYPE;
         } else {
             stack.set(ModDataComponents.SELECTED_RAIL_MODEL.get(), payload.modelId());

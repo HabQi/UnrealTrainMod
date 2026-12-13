@@ -120,8 +120,9 @@ public final class LoadedModel {
         private final Map<RigidKey, VehicleLod> lods = new HashMap<>();
         private final Map<VehiclePartRole, VehicleScriptLod> scriptLods = new EnumMap<>(VehiclePartRole.class);
 
-        public Source(ModelSource asset, PreparedModel prepared, VehicleScriptSnapshot.Capture capture, String modelName) {
-            super(prepared.batches(), prepared.layout());
+        public Source(ModelSource asset, PreparedModel prepared, VehicleGeometryPool.Layout layout,
+                      VehicleScriptSnapshot.Capture capture, String modelName) {
+            super(prepared.batches(), layout);
             this.asset = asset.model();
             this.prepared = prepared;
             if (asset.rendererPath() != null) {
@@ -142,6 +143,7 @@ public final class LoadedModel {
         public Map<IrVehicleDefinition, IrModelBinding> irBindings() { return prepared.irBindings(); }
         public boolean hasScriptLod() { return !scriptLods.isEmpty(); }
         Map<com.unrealtrainmod.model.IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles() { return prepared.tiles(); }
+        Map<RenderBatch, List<RenderBatch>> rigidLights() { return prepared.rigidLights(); }
         public List<PreparedModel.RollsignFrame> rollsigns(RtmRollsign sign) {
             return sign == null ? List.of() : prepared.rollsigns().getOrDefault(sign, List.of());
         }

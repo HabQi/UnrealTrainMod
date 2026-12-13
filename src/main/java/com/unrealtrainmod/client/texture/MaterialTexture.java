@@ -8,6 +8,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.TextureUtil;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.client.GpuResidency;
+import com.unrealtrainmod.client.GpuResidency.TextureGroup;
 import com.unrealtrainmod.client.ModelPreparation;
 import com.unrealtrainmod.client.ModelUploads;
 import com.unrealtrainmod.client.compat.iris.IrisPbrBridge;
@@ -33,6 +34,7 @@ public final class MaterialTexture extends AbstractTexture {
     private final PbrMaterial material;
     private final PreparedTexture.Source source;
     private final TexturePixelCache pixelCache;
+    private final TextureGroup group;
     private NativeImage pixels;
     private ModelPreparation.Ticket<Decoded> decode;
     private long pixelsUsedFrame = Long.MIN_VALUE;
@@ -51,6 +53,7 @@ public final class MaterialTexture extends AbstractTexture {
     private int readers;
     private boolean previewOnly;
     private ModelUploads.Task previewTask;
+    private long previewFrame;
     private GpuResidency.Reservation reservation;
 
     private void allocate(int texture) {
@@ -64,8 +67,7 @@ public final class MaterialTexture extends AbstractTexture {
         reservation.close();
         reservation = null;
         previewTask = null;
-        GpuResidency.uploaded(this, GpuResidency.Kind.BASE_TEXTURE,
-                (long)width * height * 4, this::releaseId, null, previewOnly ? 0 : 3);
+        GpuResidency.uploadedTexture(this, group, (long)width * height * 4, this::releaseId, previewOnly);
     }
 
     public MaterialTexture(PreparedTexture prepared) {
@@ -77,12 +79,15 @@ public final class MaterialTexture extends AbstractTexture {
     }
 
     private MaterialTexture(PreparedTexture prepared, TexturePixelCache pixelCache) {
-        this(prepared.image(), prepared.pbr() == null ? null : new PbrMaterial(prepared.pbr()), prepared.source(), pixelCache);
+        this(prepared.image(), prepared.pbr() == null ? null : new PbrMaterial(prepared.pbr()),
+                prepared.source(), pixelCache, TextureGroup.ORIGINAL);
     }
 
-    public MaterialTexture(NativeImage pixels) { this(pixels, null, null, TexturePixelCache.VEHICLE); }
+    public MaterialTexture(NativeImage pixels) { this(pixels, null, null, TexturePixelCache.VEHICLE, TextureGroup.ORIGINAL); }
 
-    private MaterialTexture(NativeImage pixels, PbrMaterial material, PreparedTexture.Source source, TexturePixelCache pixelCache) {
+    private MaterialTexture(NativeImage pixels, PbrMaterial material, PreparedTexture.Source source,
+                            TexturePixelCache pixelCache, TextureGroup group) {
+        this.group = group;
         this.material = material;
         this.source = source;
         this.pixelCache = pixelCache;
@@ -203,6 +208,7 @@ public final class MaterialTexture extends AbstractTexture {
     public boolean requestReady() { return requestReady(false); }
 
     private boolean requestReady(boolean preview) {
+        if (preview) previewFrame = ModelUploads.frame();
         if (previewOnly && !preview) {
             if (previewTask != null) ModelUploads.promote(previewTask);
             previewTask = null;
@@ -218,6 +224,10 @@ public final class MaterialTexture extends AbstractTexture {
             previewOnly = preview;
             ModelUploads.Task task = () -> {
                 if (version != generation || !OWNED.contains(this)) return true;
+                if (previewOnly && previewFrame < ModelUploads.frame() - 1) {
+                    releaseId();
+                    return true;
+                }
                 int rows = Math.min(pixels.getHeight() - uploadRow,
                         Math.max(1, ModelUploads.SLICE_BYTES / (pixels.getWidth() * 4)));
                 try {
@@ -302,7 +312,7 @@ public final class MaterialTexture extends AbstractTexture {
         PreparedTexture.Source recipe = base == null ? null : () -> {
             try (var image = base.read()) { return transform.apply(image); }
         };
-        return new MaterialTexture(pixels, material, recipe, pixelCache);
+        return new MaterialTexture(pixels, material, recipe, pixelCache, TextureGroup.DERIVED);
     }
 
     public AbstractTexture auxiliary(PbrSource.Channel channel, int defaultPixel) {

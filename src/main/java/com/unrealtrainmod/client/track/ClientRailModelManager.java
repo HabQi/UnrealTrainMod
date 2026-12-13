@@ -13,6 +13,7 @@ import com.unrealtrainmod.compat.rtm.script.RtmScriptCache;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.cache.ModelCache;
 import com.unrealtrainmod.resource.cache.ModelCacheCodecs;
+import com.unrealtrainmod.resource.cache.ModelCacheCodecs.TextureSize;
 import com.unrealtrainmod.track.model.RailDefinition;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
@@ -28,6 +29,7 @@ import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelMesh;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -82,8 +84,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
             if (script != null) script.close();
         }
     }
-    public record Prepared(Map<ResourceLocation, Model> models, Map<PackageAsset, PreparedTexture> images,
-                           PreparedTexture nativeTexture) {}
+    public record Prepared(Map<ResourceLocation, Model> models, Map<ResourceLocation, PreparedTexture> images) {}
     private Map<ResourceLocation, Model> models = Map.of();
     private final Set<ResourceLocation> textures = new HashSet<>();
     private final Map<IndexedMesh, SharedRailPart> sharedParts = new java.util.IdentityHashMap<>();
@@ -112,19 +113,58 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
     }
 
     private static final class RailTextures {
-        final Map<PackageAsset, PreparedTexture> images = new HashMap<>();
-        final PbrDiscovery discovery = new PbrDiscovery();
+        private final ModelCache cache;
+        private final Map<Path, Map<String, TextureSize>> sizes = new HashMap<>();
+        private final Set<Path> dirty = new HashSet<>();
+        final Map<ResourceLocation, PreparedTexture> images;
+        long startupBytes;
+        final PbrDiscovery discovery;
         final int maximum = GpuMemory.textureSize();
+        private final String recipe = "nearest-1:" + maximum;
         long peak;
 
-        void prepare(PackageAsset asset) throws IOException {
-            if (images.containsKey(asset)) return;
-            try (var pixels = TextureLoader.readBase(asset, maximum)) {
-                peak = Math.max(peak, PreparedTexture.bytes(pixels));
-                int width = pixels.getWidth(), height = pixels.getHeight();
-                images.put(asset, new PreparedTexture(null, discovery.find(asset, width, height),
-                        TextureLoader.source(asset, maximum, width, height)));
+        RailTextures(ModelCache cache, Map<ResourceLocation, PreparedTexture> images) {
+            this.images = images;
+            this.cache = cache;
+            discovery = new PbrDiscovery(cache.packages());
+        }
+
+        ResourceLocation prepare(PackageAsset asset) throws IOException {
+            var id = textureId(asset);
+            if (images.containsKey(id)) return id;
+            var entries = sizes.computeIfAbsent(asset.archive(), path -> {
+                var saved = cache.lookup(new PackageAsset(path, ""), "rail-textures", recipe,
+                        ModelCacheCodecs.RAIL_TEXTURE_SIZES);
+                return saved == null ? new HashMap<>() : saved;
+            });
+            var size = entries.get(asset.entry());
+            if (size == null) {
+                try (var pixels = TextureLoader.readBase(asset, maximum)) {
+                    peak = Math.max(peak, PreparedTexture.bytes(pixels));
+                    size = new TextureSize(pixels.getWidth(), pixels.getHeight());
+                }
+                entries.put(asset.entry(), size);
+                dirty.add(asset.archive());
             }
+            images.put(id, new PreparedTexture(null, discovery.find(asset, size.width(), size.height()),
+                    TextureLoader.source(asset, maximum, size.width(), size.height())));
+            return id;
+        }
+
+        void prepareNative(ResourceManager resources, ResourceLocation id) throws IOException {
+            var texture = NativeRailResources.texture(resources, id, maximum, id.equals(NativeTurnoutModels.TEXTURE));
+            if (texture.image() != null) {
+                long bytes = PreparedTexture.bytes(texture.image());
+                peak = Math.max(peak, bytes);
+                startupBytes += bytes;
+            }
+            images.put(id, texture);
+        }
+
+        void finish() {
+            for (var path : dirty) cache.store(new PackageAsset(path, ""), "rail-textures", recipe,
+                    ModelCacheCodecs.RAIL_TEXTURE_SIZES, sizes.get(path));
+            discovery.log("rails");
         }
     }
 
@@ -132,11 +172,11 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
     protected Prepared prepare(ResourceManager resources, ProfilerFiller profiler) {
         var models = new HashMap<ResourceLocation, Model>();
         var scripts = new RtmScriptCache();
-        var railTextures = new RailTextures();
         var meshes = new HashMap<MeshKey, ModelMesh>();
         var sources = new HashMap<RailDefinition.Source, Model>();
-        PreparedTexture nativeTexture = null;
-        try (var cache = new ModelCache("rails")) {
+        var images = new HashMap<ResourceLocation, PreparedTexture>();
+        try (var cache = ModelCache.rails()) {
+            var railTextures = new RailTextures(cache, images);
             for (var definition : RailCatalog.all()) {
                 var source = definition.source();
                 try {
@@ -173,11 +213,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                             var material = batch.material();
                             var binding = source.format() == RailDefinition.Format.IR_OBJ && material.texture() == null
                                     ? null : source.textures().get(material.name());
-                            ResourceLocation texture = WHITE;
-                            if (binding != null) {
-                                railTextures.prepare(binding.asset());
-                                texture = textureId(binding.asset());
-                            }
+                            ResourceLocation texture = binding == null ? WHITE : railTextures.prepare(binding.asset());
                             var materialKey = new MaterialKey(texture, material.doubleSided());
                             if (partBatches != null) {
                                 partBatches.computeIfAbsent(materialKey, ignored -> new ArrayList<>()).add(batch.mesh());
@@ -228,7 +264,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                             exception.getMessage(), exception);
                 }
             }
-            railTextures.discovery.log("rails");
+            railTextures.finish();
             var nativeTrace = NativeTurnoutLoading.start("resource", "native-r11", "resourceReload");
             try (var trace = nativeTrace;
                  var operation = NativeTurnoutLoading.open(trace, "resource/nativeModels")) {
@@ -237,13 +273,8 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                     nativeModel = NativeTurnoutModels.load(resources);
                 }
                 try (var stage = NativeLayoutProfile.stage("resource/texture")) {
-                    nativeTexture = NativeTurnoutModels.texture(resources, railTextures.maximum);
-                    long size = PreparedTexture.bytes(nativeTexture.image());
-                    railTextures.peak = Math.max(railTextures.peak, size);
-                    if (size > (16L << 20)) {
-                        nativeTexture.close();
-                        nativeTexture = new PreparedTexture(null, nativeTexture.pbr(), nativeTexture.source());
-                    }
+                    railTextures.prepareNative(resources, NativeTurnoutModels.TEXTURE);
+                    railTextures.prepareNative(resources, NativeTurnoutModels.LOD_TEXTURE);
                 }
                 models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.R11, nativeModel);
                 try {
@@ -278,12 +309,21 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 NativeTurnoutLoading.failure(nativeTrace, exception);
                 LOGGER.error("Cannot prepare native r11 turnout: {}", exception.getMessage(), exception);
             }
-            long startupBytes = nativeTexture == null || nativeTexture.image() == null ? 0 : PreparedTexture.bytes(nativeTexture.image());
-            LOGGER.info("Prepared rail textures: {} package textures; preparationPoolPeak={}B startupRetained={}B",
-                    railTextures.images.size(), railTextures.peak, startupBytes);
-            return new Prepared(Map.copyOf(models), railTextures.images, nativeTexture);
+            for (var id : RailCatalog.NATIVE_TRACKS) {
+                try {
+                    var model = NativeRailResources.load(resources, id);
+                    railTextures.prepareNative(resources, NativeRailResources.textureId(id));
+                    railTextures.prepareNative(resources, NativeRailResources.textureId(NativeRailResources.lodId(id)));
+                    models.put(id, model);
+                } catch (IOException | RuntimeException exception) {
+                    LOGGER.error("Cannot prepare native rail {}", id, exception);
+                }
+            }
+            LOGGER.info("Prepared rail textures: {} textures; preparationPoolPeak={}B startupRetained={}B",
+                    railTextures.images.size(), railTextures.peak, railTextures.startupBytes);
+            return new Prepared(Map.copyOf(models), railTextures.images);
         } catch (RuntimeException | Error exception) {
-            if (nativeTexture != null) nativeTexture.close();
+            images.values().forEach(PreparedTexture::close);
             models.values().forEach(Model::close);
             throw exception;
         }
@@ -296,7 +336,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
         return List.copyOf(result);
     }
 
-    private static IndexedMesh merge(List<IndexedMesh> meshes, double topOffset) {
+    static IndexedMesh merge(List<IndexedMesh> meshes, double topOffset) {
         if (meshes.size() == 1 && topOffset == 0) return meshes.getFirst();
         int vertices = 0, indices = 0;
         for (var mesh : meshes) {
@@ -322,9 +362,7 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
         ClientTrackCache.INSTANCE.invalidateMeshes();
         close();
         var manager = Minecraft.getInstance().getTextureManager();
-        var pending = new HashMap<ResourceLocation, PreparedTexture>();
-        prepared.images().forEach((asset, image) -> pending.put(textureId(asset), image));
-        if (prepared.nativeTexture() != null) pending.put(NativeTurnoutModels.TEXTURE, prepared.nativeTexture());
+        var pending = prepared.images();
         try {
             for (var id : List.copyOf(pending.keySet())) {
                 var image = pending.remove(id);

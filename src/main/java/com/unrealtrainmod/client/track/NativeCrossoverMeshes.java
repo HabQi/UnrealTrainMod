@@ -10,6 +10,7 @@ import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import java.util.*;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.ChunkPos;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
@@ -98,6 +99,7 @@ final class NativeCrossoverMeshes implements AutoCloseable {
     }
     private final NativeCrossoverLayout layout;
     private final Map<String, List<Source>> originals;
+    private final ResourceLocation texture;
     private final Key key;
     private final Shared shared;
     private final Map<String,List<Source>> sources = new LinkedHashMap<>();
@@ -108,6 +110,8 @@ final class NativeCrossoverMeshes implements AutoCloseable {
     }
     NativeCrossoverMeshes(NativeCrossoverLayout layout, Map<String,List<Source>> originals) {
         this.originals = originals;
+        // All R11 parts in a tier share one atlas, including joined blades and clipped fixed chunks.
+        texture = originals.get("railL").getFirst().texture();
         var names = new HashSet<String>();
         layout.sleepers().forEach(part -> names.add(part.name())); layout.fixedParts().forEach(part -> names.add(part.name()));
         names.addAll(List.of("railL","railR","L1","R1"));
@@ -129,7 +133,7 @@ final class NativeCrossoverMeshes implements AutoCloseable {
         }
         shared = cached;
         try {
-            shared.blades.forEach((name,mesh) -> sources.put(name,List.of(NativeTurnoutModels.generated(name,mesh))));
+            shared.blades.forEach((name,mesh) -> sources.put(name,List.of(NativeTurnoutModels.generated(name,texture,mesh))));
         } catch (RuntimeException | Error failure) { close(); throw failure; }
     }
     Map<String,List<Source>> sources() { return sources; }
@@ -157,7 +161,7 @@ final class NativeCrossoverMeshes implements AutoCloseable {
 
     RailTrackMeshData buildWhole() {
         var out = new RailMeshAccumulator(layout.origin());
-        for (var mesh : bakeFixed().meshes().values()) out.append(NativeTurnoutModels.TEXTURE,false,mesh,(index,values) -> {
+        for (var mesh : bakeFixed().meshes().values()) out.append(texture,false,mesh,(index,values) -> {
             int offset = index*8; for (int i = 0; i < 8; i++) values.add(mesh.vertices()[offset+i]);
         });
         return out.finish();
@@ -280,7 +284,7 @@ final class NativeCrossoverMeshes implements AutoCloseable {
             for (var entry : builders.long2ObjectEntrySet()) {
                 var chunk = entry.getValue(); var out = new RailMeshAccumulator(chunk.origin); var mesh = chunk.mesh();
                 outputTriangles += mesh.indices().length/3;
-                out.append(NativeTurnoutModels.TEXTURE,false,mesh,(index,values) -> { int offset = index*8; for (int i = 0; i < 8; i++) values.add(mesh.vertices()[offset+i]); });
+                out.append(texture,false,mesh,(index,values) -> { int offset = index*8; for (int i = 0; i < 8; i++) values.add(mesh.vertices()[offset+i]); });
                 result.put(entry.getLongKey(),out.finish());
             }
             if (stage != null) {

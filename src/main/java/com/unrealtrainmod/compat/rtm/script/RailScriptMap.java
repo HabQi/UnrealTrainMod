@@ -45,6 +45,19 @@ public final class RailScriptMap {
     /** Number of intervals used by renderStaticParts, with both endpoints included. */
     public int getSplitCount() { return samples.length - 1; }
     public double getLength() { return geometry.getLength(); }
+    /** The spelling and X/Z argument order are part of RTM's public API. */
+    public int getNearlestPoint(int split, double x, double z) {
+        if (split < 0 || split > 65536) throw new IllegalArgumentException("Invalid rail split count");
+        int nearest = 0;
+        double best = Double.POSITIVE_INFINITY;
+        for (int i = 0; i <= split; i++) {
+            var p = sample(split, i).position();
+            double dx = p.x() - x, dz = p.z() - z;
+            double distance = dx * dx + dz * dz;
+            if (distance < best) { best = distance; nearest = i; }
+        }
+        return nearest;
+    }
     public Position getStartRP() { return new Position(samples[0]); }
     public Position getEndRP() {
         return new Position(getSplitCount() == 0 ? geometry.sample(getLength()) : samples[getSplitCount()]);

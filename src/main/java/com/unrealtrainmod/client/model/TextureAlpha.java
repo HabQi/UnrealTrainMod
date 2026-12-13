@@ -7,16 +7,16 @@ package com.unrealtrainmod.client.model;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.model.MaterialRenderMode;
+import com.unrealtrainmod.resource.cache.VehicleAnalysis;
 
 /** Conservative alpha queries for nearest-filtered, repeating textures. Exists only during preparation. */
 final class TextureAlpha {
     private static final int PARTIAL = 1;
-    static final int OPAQUE = 2;
+    static final int OPAQUE = VehicleAnalysis.OPAQUE;
     static final TextureAlpha FULLY_OPAQUE = new TextureAlpha(OPAQUE);
     private final int width, height, stride;
     private final int constantMask;
     private final int[] partial, opaque;
-    private boolean faintTexels;
 
     TextureAlpha(int mask) {
         width = height = stride = 0;
@@ -24,34 +24,28 @@ final class TextureAlpha {
         partial = opaque = null;
     }
 
-    static long tableBytes(int width, int height, boolean hasBacking) {
-        return (width + 1L) * (height + 1L) * (hasBacking ? 1 : 2) * Integer.BYTES;
+    static long tableBytes(int width, int height, boolean emissive) {
+        return (width + 1L) * (height + 1L) * (emissive ? 1 : 2) * Integer.BYTES;
     }
 
-    /** A nonnegative mask means every texel has that alpha class; -1 requests spatial queries. */
-    TextureAlpha(NativeImage image, int constantMask, NativeImage backing) {
+    /** Emission needs only coverage. A paired query counts lit pixels without an opaque base. */
+    TextureAlpha(NativeImage image, NativeImage backing, boolean emissive) {
         width = image.getWidth();
         height = image.getHeight();
         stride = Math.addExact(width, 1);
-        // Only images with different alpha classes need spatial queries.
-        this.constantMask = constantMask;
-        if (constantMask >= 0) {
-            partial = opaque = null;
-            return;
-        }
+        constantMask = -1;
         int size = Math.multiplyExact(stride, Math.addExact(height, 1));
         partial = new int[size];
-        opaque = backing == null ? new int[size] : null;
+        opaque = emissive ? null : new int[size];
         for (int y = 0; y < height; y++) {
             int partialRow = 0, opaqueRow = 0;
             for (int x = 0; x < width; x++) {
                 int alpha = image.getPixelRGBA(x, y) >>> 24;
-                if (backing == null) {
-                    if (alpha > 0 && alpha < 26) faintTexels = true;
+                if (emissive) {
+                    if (alpha > 0 && (backing == null || (backing.getPixelRGBA(x, y) >>> 24) != 255)) partialRow++;
+                } else {
                     if (alpha >= 26 && alpha < 255) partialRow++;
                     if (alpha == 255) opaqueRow++;
-                } else if (alpha >= 26 && (backing.getPixelRGBA(x, y) >>> 24) != 255) {
-                    partialRow++;
                 }
                 int i = (y + 1) * stride + x + 1;
                 partial[i] = partial[i - stride] + partialRow;
@@ -61,7 +55,8 @@ final class TextureAlpha {
     }
 
     static int pixelMask(int alpha) {
-        return alpha == 255 ? OPAQUE : alpha >= 26 ? PARTIAL : 0;
+        // Faint texels are invisible to the base pass but can light opaque surfaces.
+        return alpha == 255 ? OPAQUE : alpha >= 26 ? PARTIAL : alpha == 0 ? 0 : -1;
     }
 
     /** Null means that no fragment can contribute color. Vertex alpha already includes material alpha. */
@@ -88,8 +83,6 @@ final class TextureAlpha {
         if (((colors[a] | colors[b] | colors[c]) >>> 24) == 0) return false;
         if (constantMask >= 0) return constantMask != 0;
         if (triangleMask(v, a, b, c) == 0) return false;
-        // Preserve the existing threshold decision when a texture also contains faint nonzero alpha.
-        if (faintTexels) return true;
         double ax = v[a * 8 + 3], ay = v[a * 8 + 4], bx = v[b * 8 + 3], by = v[b * 8 + 4];
         double cx = v[c * 8 + 3], cy = v[c * 8 + 4];
         double abx = (ax + bx) * 0.5, aby = (ay + by) * 0.5;
@@ -107,6 +100,42 @@ final class TextureAlpha {
     /** A paired table marks light texels where the corresponding base texel cannot write opaque depth. */
     boolean lightHasOpaqueBacking(float[] vertices, int a, int b, int c) {
         return triangleMask(vertices, a, b, c) == 0;
+    }
+
+    enum Lettering { EMPTY, BINARY, MIXED, INVALID }
+
+    // An isolated, horizontal UV rectangle. Reuse the base-pass integral tables, including its alpha cutoff.
+    Lettering lettering(double u0, double v0, double u1, double v1) {
+        if (constantMask >= 0) return constantMask == 0 ? Lettering.EMPTY : Lettering.INVALID;
+        int x0 = (int)Math.floor(u0 * width), y0 = (int)Math.floor(v0 * height);
+        int x1 = (int)Math.ceil(u1 * width), y1 = (int)Math.ceil(v1 * height);
+        int area = (x1 - x0) * (y1 - y0);
+        int ink = count(opaque, x0, y0, x1, y1);
+        int soft = count(partial, x0, y0, x1, y1);
+        if (ink + soft == 0) return Lettering.EMPTY;
+        if (x1 - x0 < 12 || y1 - y0 < 4 || ink < area * .025 || ink + soft > area * .65
+                || soft > area * .18 || soft > ink) return Lettering.INVALID;
+
+        // Require separated strokes across the label, with ink inside the box (not just a window frame).
+        int runs = 0, first = x1, last = x0;
+        boolean occupied = false;
+        int inset = (y1 - y0) / 4;
+        for (int x = x0; x < x1; x++) {
+            boolean solid = count(opaque, x, y0 + inset, x + 1, y1 - inset) > 0;
+            if (solid) {
+                if (!occupied) runs++;
+                first = Math.min(first, x);
+                last = x;
+            }
+            occupied = solid;
+        }
+        if (runs < 3 || last - first < (x1 - x0) * .45) return Lettering.INVALID;
+        return soft == 0 ? Lettering.BINARY : Lettering.MIXED;
+    }
+
+    private int count(int[] table, int x0, int y0, int x1, int y1) {
+        return table[y1 * stride + x1] - table[y0 * stride + x1]
+                - table[y1 * stride + x0] + table[y0 * stride + x0];
     }
 
     boolean fullyOpaque(float[] vertices, int a, int b, int c) {
@@ -153,12 +182,8 @@ final class TextureAlpha {
     }
 
     private int rectangle(int x0, int y0, int x1, int y1, boolean requireFull) {
-        int a = y0 * stride + x0, b = y0 * stride + x1;
-        int c = y1 * stride + x0, d = y1 * stride + x1;
-        if (requireFull) {
-            return opaque[d] - opaque[b] - opaque[c] + opaque[a] == (x1 - x0) * (y1 - y0) ? OPAQUE : PARTIAL;
-        }
-        return (partial[d] - partial[b] - partial[c] + partial[a] > 0 ? PARTIAL : 0)
-                | (opaque != null && opaque[d] - opaque[b] - opaque[c] + opaque[a] > 0 ? OPAQUE : 0);
+        if (requireFull) return count(opaque, x0, y0, x1, y1) == (x1 - x0) * (y1 - y0) ? OPAQUE : PARTIAL;
+        return (count(partial, x0, y0, x1, y1) > 0 ? PARTIAL : 0)
+                | (opaque != null && count(opaque, x0, y0, x1, y1) > 0 ? OPAQUE : 0);
     }
 }

@@ -18,6 +18,7 @@ import com.mojang.math.Axis;
 import com.unrealtrainmod.client.VertexBufferBinding;
 import com.unrealtrainmod.model.ModelBounds;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphics;
@@ -107,11 +108,11 @@ public final class PreviewRenderer implements AutoCloseable {
 
     /** Returns owned, upright RGBA pixels with only the outer transparent margin removed. */
     public NativeImage capture(ModelBounds bounds, float yaw, float pitch, boolean translucent,
-                               int sampleScale, boolean fitBounds, Consumer<PoseStack> drawScene) {
+                               int sampleScale, Predicate<PoseStack> drawScene) {
         int width = THUMBNAIL_WIDTH * sampleScale;
         int height = THUMBNAIL_HEIGHT * sampleScale;
         return renderScene(width, height, true, () -> {
-            drawScene.accept(thumbnailPose(bounds, yaw, pitch, fitBounds));
+            if (!drawScene.test(thumbnailPose(bounds, yaw, pitch))) return null;
             int rowLength = GL11.glGetInteger(GL11.GL_PACK_ROW_LENGTH);
             int skipRows = GL11.glGetInteger(GL11.GL_PACK_SKIP_ROWS);
             int skipPixels = GL11.glGetInteger(GL11.GL_PACK_SKIP_PIXELS);
@@ -182,19 +183,9 @@ public final class PreviewRenderer implements AutoCloseable {
         return pose;
     }
 
-    private static PoseStack thumbnailPose(ModelBounds bounds, float yaw, float pitch, boolean fitBounds) {
+    private static PoseStack thumbnailPose(ModelBounds bounds, float yaw, float pitch) {
         float halfWidth = THUMBNAIL_WIDTH / (2 * THUMBNAIL_PIXELS_PER_BLOCK);
         float halfHeight = THUMBNAIL_HEIGHT / (2 * THUMBNAIL_PIXELS_PER_BLOCK);
-        if (fitBounds) {
-            var rotation = new Matrix4f().rotationX((float)Math.toRadians(pitch)).rotateY((float)Math.toRadians(yaw));
-            float width = Math.abs(rotation.m00()) * bounds.width() + Math.abs(rotation.m10()) * bounds.height()
-                    + Math.abs(rotation.m20()) * bounds.length();
-            float height = Math.abs(rotation.m01()) * bounds.width() + Math.abs(rotation.m11()) * bounds.height()
-                    + Math.abs(rotation.m21()) * bounds.length();
-            float scale = Math.max(1, Math.max(width / (2 * halfWidth), height / (2 * halfHeight)) * 1.05f);
-            halfWidth *= scale;
-            halfHeight *= scale;
-        }
         RenderSystem.setProjectionMatrix(new Matrix4f().ortho(-halfWidth, halfWidth,
                 -halfHeight, halfHeight, 0.05f, THUMBNAIL_DISTANCE * 2), VertexSorting.DISTANCE_TO_ORIGIN);
         var pose = new PoseStack();

@@ -1,7 +1,6 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.compat.rtm.script;
 
-import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.wiring.WiringGeometry;
 import com.unrealtrainmod.client.wiring.WiringModelManager;
 import com.unrealtrainmod.wiring.ConnectorData;
@@ -28,8 +27,7 @@ public final class WireScriptRuntime implements AutoCloseable {
         endpointOnly = model.definition().scriptPolicy().endpointOnly();
         program = cache.program(model.definition().renderer());
         instance = new RtmScriptInstance(program); renderer = new WireScriptRenderer(model, instance);
-        var ps = new java.util.TreeSet<Integer>(); ps.add(0); ps.add(model.firstTexture().pass());
-        model.batches().forEach(b -> ps.add(b.material().pass())); passes = List.copyOf(ps);
+        passes = WireDrawContext.passes(model);
         try {
             instance.put("renderer", renderer); instance.eval();
             if (!instance.renderClass().equals("jp.ngt.rtm.render.WirePartsRenderer")) {
@@ -75,11 +73,7 @@ public final class WireScriptRuntime implements AutoCloseable {
         if (!instance.hasFunction(name)) return List.of();
         var output = new ArrayList<WiringGeometry.Draw>();
         for (int pass : passes) {
-            var context = new WireDrawContext(new PoseStack(), model, pass); GL11.attach(context);
-            try {
-                instance.invoke(name, tile, connection, target, partialTick, pass);
-                output.addAll(context.finish());
-            } finally { GL11.detach(); context.restore(); }
+            output.addAll(renderer.invoke(pass, name, tile, connection, target, partialTick, pass));
         }
         return List.copyOf(output);
     }

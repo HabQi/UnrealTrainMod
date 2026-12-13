@@ -100,6 +100,7 @@ final class VehicleDetailLod {
             a.join(vertices[indices[i + 1]]);
             a.join(vertices[indices[i + 2]]);
         }
+        long classifyStart = bogie ? System.nanoTime() : 0;
         for (var v : positions.values()) {
             var root = v.root();
             if (root.part == null) root.part = new Part();
@@ -111,6 +112,7 @@ final class VehicleDetailLod {
             }
         }
 
+        if (bogie) bogieStats.occlusionNanos += System.nanoTime() - classifyStart;
         protectEdges(indices, vertices, bogie);
         if (bogie) {
             if (!VehicleBogieLod.reduce(indices, vertices, bogieStats)) return null;
@@ -204,7 +206,7 @@ final class VehicleDetailLod {
             else if (collapsed(a, b, c)) part.removed++;
             else {
                 part.kept++;
-                if ((a != a.target || b != b.target || c != c.target) && !sameFacing(a, b, c)) part.rejected = true;
+                if ((a != a.target || b != b.target || c != c.target) && !sameFacing(a, b, c, a.target)) part.rejected = true;
                 // A duplicate directed edge indicates that two faces folded onto the same side.
                 if (!edge(edges, a.target.index, b.target.index)
                         || !edge(edges, b.target.index, c.target.index)
@@ -226,9 +228,9 @@ final class VehicleDetailLod {
         return a.target == b.target || b.target == c.target || c.target == a.target;
     }
 
-    static boolean sameFacing(Vertex a, Vertex b, Vertex c) {
+    static boolean sameFacing(Vertex a, Vertex b, Vertex c, Vertex targetA) {
         var before = normal(a.p, b.p, c.p);
-        var after = normal(a.target.p, b.target.p, c.target.p);
+        var after = normal(targetA.p, b.target.p, c.target.p);
         double dot = before.dot(after);
         return dot > 0 && dot * dot >= .5 * before.lengthSquared() * after.lengthSquared();
     }

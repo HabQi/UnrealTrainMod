@@ -10,7 +10,12 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.vertex.BufferBuilder;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.DefaultVertexFormat;
-import com.mojang.blaze3d.vertex.VertexBuffer;
+import com.mojang.blaze3d.vertex.BufferUploader;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.unrealtrainmod.client.StaticModelShader;
+import com.unrealtrainmod.client.RenderCategory;
+import com.unrealtrainmod.client.renderer.RenderBatch;
+import org.lwjgl.opengl.GL11;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.ClientModelManager;
@@ -72,7 +77,33 @@ public final class IrisGeometryCache {
             for (var range : ranges.values()) range.mesh.storage = page.storage;
         }
     }
-    private static final class SharedPage {
+    /** Requests made only by the GUI yield to world uploads and expire after selection changes. */
+    private static class UploadOwner {
+        ModelUploads.Task previewTask;
+        long requestedFrame;
+        boolean previewOnly;
+
+        void touch(boolean preview, boolean reduced) {
+            requestedFrame = ModelUploads.frame();
+            if (preview) GpuResidency.used(this);
+            else {
+                if (previewTask != null) ModelUploads.promote(previewTask);
+                previewTask = null;
+                previewOnly = false;
+                GpuResidency.worldUse(this, reduced);
+            }
+        }
+        void enqueue(boolean preview, ModelUploads.Task task) {
+            previewOnly = preview;
+            if (preview) {
+                previewTask = task;
+                ModelUploads.enqueuePreview(task);
+            } else ModelUploads.enqueue(task);
+        }
+        boolean abandoned() { return previewOnly && requestedFrame < ModelUploads.frame() - 1; }
+    }
+
+    private static final class SharedPage extends UploadOwner {
         final Storage storage = new Storage();
         final List<SharedEntry> members = new ArrayList<>();
         boolean dirty, failed;
@@ -81,12 +112,13 @@ public final class IrisGeometryCache {
         ExtendedUpload upload;
         void cancel() {
             version++;
+            previewTask = null;
             if (pending != null) { pending.close(); pending = null; }
             if (upload != null) { upload.close(); upload = null; }
             dirty = failed = false;
         }
     }
-    private static final class Entry {
+    private static final class Entry extends UploadOwner {
         final Key key;
         Mesh gpu;
         boolean failed, closed, pending;
@@ -95,10 +127,11 @@ public final class IrisGeometryCache {
     }
     static final class Storage implements AutoCloseable {
         final long order = nextStorageOrder++;
-        VertexBuffer buffer;
+        StagedVertexBuffer buffer;
+        private int previewArray;
         int lightAttribute, identityAttribute, bytes;
         Storage() {}
-        Storage(VertexBuffer buffer, int bytes) {
+        Storage(StagedVertexBuffer buffer, int bytes) {
             this.buffer = buffer;
             this.bytes = bytes;
             var names = buffer.getFormat().getElementAttributeNames();
@@ -116,7 +149,28 @@ public final class IrisGeometryCache {
             identityAttribute = next.identityAttribute;
             bytes = next.bytes;
         }
-        @Override public void close() { if (buffer != null) { buffer.close(); buffer = null; } }
+
+        // The GUI shader reads four attributes of the same extended VBO. Never change the
+        // world's VAO (in particular its constant UV2 and Iris identity attributes).
+        void bindPreview() {
+            BufferUploader.invalidate();
+            if (previewArray == 0) {
+                previewArray = GlStateManager._glGenVertexArrays();
+                GlStateManager._glBindVertexArray(previewArray);
+                buffer.bindVertexData();
+                var format = buffer.getFormat();
+                int slot = 0;
+                for (var element : StaticModelShader.FORMAT.getElements()) {
+                    GlStateManager._enableVertexAttribArray(slot);
+                    element.setupBufferState(slot++, format.getOffset(element), format.getVertexSize());
+                }
+            } else GlStateManager._glBindVertexArray(previewArray);
+        }
+
+        @Override public void close() {
+            if (previewArray != 0) { RenderSystem.glDeleteVertexArrays(previewArray); previewArray = 0; }
+            if (buffer != null) { buffer.close(); buffer = null; }
+        }
     }
     /** Range views do not own buffers. Cache entries release each storage exactly once. */
     public static final class Mesh {
@@ -130,6 +184,11 @@ public final class IrisGeometryCache {
             this.vertices = vertices;
             this.shared = shared;
         }
+        public int bindPreview() {
+            storage.bindPreview();
+            return firstVertex;
+        }
+        void drawPreview() { GL11.glDrawArrays(GL11.GL_TRIANGLES, bindPreview(), vertices); }
         public boolean ready() { return firstVertex >= 0 && storage != null && storage.buffer != null; }
     }
 
@@ -199,7 +258,7 @@ public final class IrisGeometryCache {
         var entry = SHARED.get(new SharedKey(mesh, opaque));
         var view = residentOpaque(entry, first, count);
         if (view == null) return requestVehicle(mesh, first, count, opaque);
-        GpuResidency.used(entry.page);
+        entry.page.touch(false, false);
         IrisRenderStats.cache(true);
         return view;
     }
@@ -229,23 +288,38 @@ public final class IrisGeometryCache {
 
     /** Range views become ready at the frame boundary after the complete shared upload. */
     static Mesh requestVehicleOpaque(IndexedMesh mesh, int first, int count, boolean opaque) {
+        return requestVehicleOpaque(mesh, first, count, opaque, false);
+    }
+
+    private static Mesh requestVehicleOpaque(IndexedMesh mesh, int first, int count, boolean opaque, boolean preview) {
+        if (preview) {
+            // A distant world vehicle may already own just this range, without a shared page.
+            var exact = ENTRIES.get(new Key(mesh, first, count, opaque, false));
+            if (exact != null && exact.gpu != null) {
+                exact.touch(true, true);
+                GpuResidency.irisPreviewRequest(!exact.previewOnly);
+                return exact.gpu;
+            }
+        }
         var entry = registerOpaque(mesh, first, count, opaque);
         var view = entry.ranges.get(((long) first << 32) | (count & 0xffffffffL)).mesh;
         entry.attach();
         var page = entry.page;
-        GpuResidency.used(page);
-        IrisRenderStats.cache(view.ready());
+        page.touch(preview, false);
+        if (preview) GpuResidency.irisPreviewRequest(view.ready() && !page.previewOnly);
+        else IrisRenderStats.cache(view.ready());
         if (!view.ready() && !page.dirty && !page.failed) {
             page.dirty = true;
-            schedule(page);
+            schedule(page, preview && (page.storage.buffer == null || page.previewOnly));
         }
         return view;
     }
 
-    private static void schedule(SharedPage entry) {
+    private static void schedule(SharedPage entry, boolean preview) {
         int version = entry.version;
-        ModelUploads.enqueue(() -> {
+        entry.enqueue(preview, () -> {
             if (entry.version != version) return true;
+            if (entry.abandoned()) { entry.cancel(); return true; }
             try {
                 if (entry.pending == null) {
                     var sources = new ArrayList<ArrayList<Range>>();
@@ -264,6 +338,7 @@ public final class IrisGeometryCache {
                 if (!entry.upload.step()) return false;
                 ModelUploads.commit(() -> {
                     if (entry.version != version) return;
+                    entry.previewTask = null;
                     var uploaded = entry.upload.finish(); entry.upload = null;
                     entry.pending.close(); entry.pending = null;
                     int previous = entry.storage.bytes;
@@ -273,7 +348,7 @@ public final class IrisGeometryCache {
                         windowBaseEvictions++;
                         windowEvictedBytes += entry.storage.bytes;
                         releaseSharedStorage(entry);
-                    }, () -> entry.dirty, 3);
+                    }, () -> entry.dirty, entry.previewOnly ? 0 : 3);
                     for (int i = 0; i < layout.ranges.size(); i++) layout.ranges.get(i).mesh.firstVertex = layout.offsets[i];
                     long added = (long)uploaded.bytes - previous;
                     bytes += added; sharedBytes += added;
@@ -284,6 +359,7 @@ public final class IrisGeometryCache {
                     entry.dirty = false;
                 });
             } catch (RuntimeException exception) {
+                entry.previewTask = null;
                 entry.failed = true; entry.dirty = false;
                 if (entry.pending != null) { entry.pending.close(); entry.pending = null; }
                 if (entry.upload != null) { entry.upload.close(); entry.upload = null; }
@@ -325,6 +401,51 @@ public final class IrisGeometryCache {
         return new Layout(List.copyOf(ranges), List.copyOf(spans), offsets, vertices);
     }
 
+    /** The GUI uses the original base texture and its own alpha shader. MIXED ranges can
+     * share both halves of the world's split while retaining their original UVs and colors. */
+    public record Preview(Mesh solid, Mesh clipped) {
+        public static final Preview FAILED = new Preview(null, null);
+
+        public void draw(boolean translucent) {
+            if (solid != null) solid.drawPreview();
+            if (translucent && clipped != null) clipped.drawPreview();
+        }
+    }
+
+    /** Null means still staging. A failed allocation follows the existing buffered fallback. */
+    public static Preview requestPreview(RenderBatch batch, boolean sorted) {
+        // Sorted triangles refer to the original batch order, before the MIXED split.
+        if (batch.isLightLayer() || sorted && batch.category() == RenderCategory.MIXED) {
+            var mesh = request(batch.mesh(), batch.firstIndex(), batch.indexCount(), false, false, true);
+            if (mesh == null) return waiting(batch.mesh(), batch.firstIndex(), batch.indexCount(), false) ? null : Preview.FAILED;
+            return new Preview(mesh, null);
+        }
+        if (!IrisBatch.prepare(batch)) return null;
+        var material = IrisBatch.get(batch);
+        Mesh solid = null, clipped = null;
+        boolean pending = false;
+        if (material.solidCount != 0) {
+            solid = requestVehicleOpaque(material.solidMesh, material.firstSolid, material.solidCount, material.forceOpaque, true);
+            if (!solid.ready()) {
+                if (vehicleOpaqueFailed(material.solidMesh, material.forceOpaque)) return Preview.FAILED;
+                pending = true;
+            }
+        }
+        if (material.clippedCount != 0) {
+            clipped = request(material.clippedMesh, material.firstClipped, material.clippedCount, false, false, true);
+            if (clipped == null) {
+                if (!waiting(material.clippedMesh, material.firstClipped, material.clippedCount, false)) return Preview.FAILED;
+                pending = true;
+            }
+        }
+        if (pending) return null;
+        // Split failure leaves the original range intact. Let the GUI alpha shader do both passes.
+        if (batch.category() == RenderCategory.MIXED && material.clippedMesh == batch.mesh()) {
+            return new Preview(clipped, null);
+        }
+        return new Preview(solid, clipped);
+    }
+
     /** Static items share local geometry across hand, entity and shadow views. */
     public static Mesh requestItem(IndexedMesh mesh, int first, int count) {
         return requestStatic(mesh, first, count);
@@ -359,6 +480,10 @@ public final class IrisGeometryCache {
     }
 
     private static Mesh request(IndexedMesh mesh, int first, int count, boolean opaque, boolean light) {
+        return request(mesh, first, count, opaque, light, false);
+    }
+
+    private static Mesh request(IndexedMesh mesh, int first, int count, boolean opaque, boolean light, boolean preview) {
         var key = new Key(mesh, first, count, opaque, light);
         var entry = ENTRIES.get(key);
         boolean hit = entry != null && entry.gpu != null;
@@ -366,24 +491,32 @@ public final class IrisGeometryCache {
             entry = new Entry(key);
             ENTRIES.put(key, entry);
         }
+        entry.touch(preview, true);
         if (!hit && !entry.pending && !entry.failed) {
             entry.pending = true;
-            schedule(entry);
+            schedule(entry, preview);
         }
-        GpuResidency.used(entry);
-        IrisRenderStats.cache(hit, light);
+        if (preview) GpuResidency.irisPreviewRequest(hit && !entry.previewOnly);
+        else IrisRenderStats.cache(hit, light);
         return entry.gpu;
     }
 
-    private static void schedule(Entry entry) {
-        ModelUploads.enqueue(() -> {
+    private static void schedule(Entry entry, boolean preview) {
+        entry.enqueue(preview, () -> {
             if (entry.closed) return true;
+            if (entry.abandoned()) {
+                if (entry.upload != null) { entry.upload.close(); entry.upload = null; }
+                entry.pending = false;
+                entry.previewTask = null;
+                return true;
+            }
             try {
                 if (entry.upload == null) entry.upload = new ExtendedUpload(
                         List.of(new Span(entry.key.mesh, entry.key.first, entry.key.count)), entry.key.count, entry.key.opaque, entry.key.light, false);
                 if (!entry.upload.step()) return false;
                 ModelUploads.commit(() -> {
                     if (entry.closed) return;
+                    entry.previewTask = null;
                     entry.gpu = new Mesh(entry.upload.finish(), 0, entry.key.count, false); entry.upload = null;
                     entry.pending = false;
                     GpuResidency.uploaded(entry, entry.key.light ? GpuResidency.Kind.LIGHT : GpuResidency.Kind.IRIS,
@@ -391,13 +524,14 @@ public final class IrisGeometryCache {
                                 if (entry.key.light) windowLightEvictions++; else windowBaseEvictions++;
                                 windowEvictedBytes += entry.gpu.storage.bytes;
                                 releaseEntry(entry);
-                            }, null, 2);
+                            }, null, entry.previewOnly ? 0 : 2);
                     bytes += entry.gpu.storage.bytes;
                     if (entry.key.light) lightBytes += entry.gpu.storage.bytes;
                     peakBytes = Math.max(peakBytes, bytes); windowBytes += entry.gpu.storage.bytes;
                     IrisRenderStats.upload(entry.gpu.storage.bytes, entry.key.light);
                 });
             } catch (RuntimeException exception) {
+                entry.previewTask = null;
                 entry.failed = true; entry.pending = false;
                 if (entry.upload != null) { entry.upload.close(); entry.upload = null; }
                 LoggerFactory.getLogger(IrisGeometryCache.class).warn("Cannot cache Iris geometry; using CPU submission", exception);

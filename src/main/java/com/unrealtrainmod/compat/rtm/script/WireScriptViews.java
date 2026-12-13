@@ -19,10 +19,11 @@ public final class WireScriptViews {
         public float getPitch() { return (float)Math.toDegrees(Math.atan2(value.y, Math.hypot(value.x, value.z))); }
         Vec3 nativeVector() { return value; }
     }
-    public static final class Tile {
-        private final ConnectorData node;
-        private final long tick;
-        public Tile(ConnectorData node, long tick) { this.node = node; this.tick = tick; }
+    public static class Tile {
+        private ConnectorData node;
+        private long tick;
+        public Tile(ConnectorData node, long tick) { update(node, tick); }
+        final void update(ConnectorData node, long tick) { this.node = node; this.tick = tick; }
         public int getX() { return (int)Math.floor(node.anchor().x); }
         public int getY() { return (int)Math.floor(node.anchor().y); }
         public int getZ() { return (int)Math.floor(node.anchor().z); }
@@ -34,13 +35,20 @@ public final class WireScriptViews {
         public float getRotationZ() { return (float)node.angles().z; }
         public float getScale() { return 1; }
         public long getTick() { return tick; }
+        public int getBlockMetadata() { return node.face().get3DDataValue(); }
+        public int func_145832_p() { return getBlockMetadata(); }
         public Vector getWirePos() { return new Vector(node.wirePoint().subtract(node.anchor())); }
     }
     public static final class Config {
         public final String name;
+        public final String connectorType;
+        public final float[] wirePos;
         public final float sectionLength, deflectionCoefficient, lengthCoefficient, yOffset;
         public final boolean smoothing, doCulling, useCustomColor;
         public Config(WiringDefinition d) {
+            connectorType = d.connectorType();
+            var point = d.wirePos();
+            wirePos = new float[]{(float)point.x, (float)point.y, (float)point.z};
             name = d.name(); sectionLength = (float)d.sectionLength(); deflectionCoefficient = (float)d.deflection();
             lengthCoefficient = (float)d.lengthCoefficient(); yOffset = (float)d.yOffset();
             smoothing = d.smoothing(); doCulling = d.culling(); useCustomColor = d.useCustomColor();

@@ -1,6 +1,7 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.wiring;
 
+import com.unrealtrainmod.model.ModelBounds;
 import java.util.UUID;
 import net.minecraft.core.Direction;
 import net.minecraft.nbt.CompoundTag;
@@ -40,7 +41,10 @@ public record ConnectorData(UUID id, ResourceLocation model, Vec3 anchor, Direct
 
     public AABB bounds() {
         var definition = WiringCatalog.find(model);
-        var box = definition == null ? com.unrealtrainmod.model.ModelBounds.MISSING : definition.bounds();
+        return bounds(definition == null ? ModelBounds.MISSING : definition.bounds());
+    }
+
+    public AABB bounds(ModelBounds box) {
         var min = transform(new Vec3(box.minX(), box.minY(), box.minZ()));
         var max = min;
         for (int i = 1; i < 8; i++) {

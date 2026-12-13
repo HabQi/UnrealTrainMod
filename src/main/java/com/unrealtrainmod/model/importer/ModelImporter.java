@@ -19,7 +19,7 @@ import com.unrealtrainmod.model.ModelMesh;
 import com.unrealtrainmod.model.MqoModelInput;
 import com.unrealtrainmod.model.MqoParser;
 import com.unrealtrainmod.resource.cache.ModelCache;
-import com.unrealtrainmod.resource.PackageAsset;
+import com.unrealtrainmod.resource.cache.VehicleAnalysis;
 import com.unrealtrainmod.resource.cache.ModelCacheCodecs;
 import com.unrealtrainmod.resource.cache.ModelCacheCodecs.VehicleGeometry;
 import java.io.IOException;
@@ -27,6 +27,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.List;
 import java.util.Set;
@@ -35,11 +36,6 @@ import java.util.TreeMap;
 /** Resolves format-specific geometry and material rules before client preparation. */
 public final class ModelImporter {
     private static final Logger LOGGER = LoggerFactory.getLogger(ModelImporter.class);
-
-    @FunctionalInterface
-    public interface OpaqueTextureResolver {
-        boolean isFullyOpaque(PackageAsset asset) throws IOException;
-    }
 
     private ModelImporter() {}
 
@@ -65,12 +61,30 @@ public final class ModelImporter {
     }
 
     public static ImportedModel load(ModelSource source, ModelCache cache, boolean eliminateContactFaces,
-                                     int maxTextureSize, OpaqueTextureResolver opaqueTextures) throws IOException {
+                                     VehicleAnalysis analysis, VehicleAnalysis.Opacity opaqueTextures) throws IOException {
         boolean ir = source.format() == ModelSource.Format.IR_OBJ;
         boolean eliminate = ir && eliminateContactFaces;
-        String options = vehicleGeometryCacheOptions(source, eliminateContactFaces, maxTextureSize);
-        var geometry = cache.load(source.model(), "mesh", options, ModelCacheCodecs.VEHICLE_GEOMETRY,
-                () -> loadGeometry(source, eliminate, opaqueTextures));
+        // Keep the existing v6 mesh address. Different limits may use the same owner, but the
+        // atlas key still uses the actual limit because its dimensions and UVs can change.
+        var model = source.model();
+        String base = vehicleGeometryCacheOptions(source, eliminate, 0);
+        String recipe = eliminate ? model.entry() + "\0" + base : null;
+        int owner = eliminate ? analysis.meshLimit(model, recipe, opaqueTextures) : 0;
+        String options = owner == 0 ? base : vehicleGeometryCacheOptions(source, true, owner);
+        var geometry = cache.load(model, cache.digest(model.archive()), "mesh", options, ModelCacheCodecs.VEHICLE_GEOMETRY, () -> {
+            if (!eliminate) return loadGeometry(source, cache, false, opaqueTextures);
+            var inputs = new LinkedHashSet<String>();
+            var built = loadGeometry(source, cache, true, asset -> {
+                inputs.add(asset.entry());
+                return opaqueTextures.opaque(asset);
+            });
+            analysis.rememberMesh(model, recipe, owner, () -> List.copyOf(inputs));
+            return built;
+        }, hit -> {
+            // Pre-index v6 hits lack the original quad list. All bound images form a safe superset.
+            if (eliminate) analysis.rememberMesh(model, recipe, owner, () -> hit.textures().values().stream()
+                    .map(texture -> texture.asset().entry()).distinct().sorted().toList());
+        });
         var bindings = ir ? geometry.textures() : source.textures();
 
         var unmatched = new HashSet<>(source.materialRenderModes().keySet());
@@ -104,13 +118,13 @@ public final class ModelImporter {
         return new ImportedModel(mesh, textures, geometry.irComponents(), geometry.materialNames());
     }
 
-    private static VehicleGeometry loadGeometry(ModelSource source, boolean eliminate,
-                                                OpaqueTextureResolver opaqueTextures) throws IOException {
+    private static VehicleGeometry loadGeometry(ModelSource source, ModelCache cache, boolean eliminate,
+                                                VehicleAnalysis.Opacity opaqueTextures) throws IOException {
         ModelData model;
         Map<String, ModelTexture> bindings = Map.of();
         boolean ir = source.format() == ModelSource.Format.IR_OBJ;
         if (ir) {
-            var imported = IrModelLoader.load(source.model());
+            var imported = IrModelLoader.load(cache.packages().get(source.model().archive()), source.model());
             model = imported.model();
             bindings = imported.textures();
         } else {
@@ -140,7 +154,7 @@ public final class ModelImporter {
 
     private static Set<Integer> opaqueMaterials(ModelSource source, ModelData model,
                                                 Map<String, ModelTexture> bindings,
-                                                OpaqueTextureResolver opaqueTextures) throws IOException {
+                                                VehicleAnalysis.Opacity opaqueTextures) throws IOException {
         var result = new HashSet<Integer>();
         if (!source.cullFaces()) return result;
         var used = new HashSet<Integer>();
@@ -155,8 +169,9 @@ public final class ModelImporter {
             if (material.texture() != null) {
                 var binding = bindings.get(material.name());
                 // A missing authored texture is not proof that the intended contact is opaque.
-                if (binding == null || binding.alphaBlend() || !opaqueTextures.isFullyOpaque(binding.asset())) continue;
+                if (binding == null || binding.alphaBlend()) continue;
                 if (source.variants().stream().anyMatch(v -> v.replacements().containsKey(binding.asset()))) continue;
+                if (!opaqueTextures.opaque(binding.asset())) continue;
             }
             result.add(index);
         }

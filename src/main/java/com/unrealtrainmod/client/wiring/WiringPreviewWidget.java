@@ -33,7 +33,11 @@ final class WiringPreviewWidget extends AbstractWidget implements AutoCloseable 
         setTooltip(Tooltip.create(Component.translatable("gui.unrealtrainmod.preview.help")));
     }
     void resetView() { camera.reset(); }
-    void model(ResourceLocation id) { WiringClient.release(spanId); modelId = id; camera.reset(); }
+    void model(ResourceLocation id) { releaseModel(); modelId = id; camera.reset(); }
+    private void releaseModel() {
+        WiringClient.release(spanId);
+        WiringClient.releaseConnector(firstId);
+    }
     @Override protected void renderWidget(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
         GuiTheme.recessedPanel(graphics, getX(), getY(), width, height, GuiTheme.WELL, false);
         var model = WiringModelManager.INSTANCE.model(modelId);
@@ -46,15 +50,15 @@ final class WiringPreviewWidget extends AbstractWidget implements AutoCloseable 
         }
         var level = Minecraft.getInstance().level;
         boolean wire = model.definition().wire();
-        var bounds = wire ? new ModelBounds(-1, -2, -1, 1, 2, 11) : model.definition().bounds();
+        long tick = level == null ? 0 : level.getGameTime();
+        var draws = wire ? WiringClient.wireDraws(spanId, model,
+                new ConnectorData(firstId, modelId, Vec3.ZERO, Direction.UP, Vec3.ZERO, Vec3.ZERO, 0),
+                new ConnectorData(secondId, modelId, new Vec3(0, 0, 10), Direction.UP, Vec3.ZERO, Vec3.ZERO, 0), tick, partialTick)
+                : WiringClient.connectorDraws(firstId, model, null, false, tick, partialTick);
+        var bounds = wire ? new ModelBounds(-1, -2, -1, 1, 2, 11) : WiringGeometry.bounds(model, draws);
         renderer.render(graphics, getX() + 1, getY() + 1, width - 2, height - 2, bounds, camera, pose -> {
             try (var bytes = new ByteBufferBuilder(65536)) {
                 var buffers = MultiBufferSource.immediate(bytes);
-                var draws = wire ? WiringClient.wireDraws(spanId, model,
-                        new ConnectorData(firstId, modelId, Vec3.ZERO, Direction.UP, Vec3.ZERO, Vec3.ZERO, 0),
-                        new ConnectorData(secondId, modelId, new Vec3(0, 0, 10), Direction.UP, Vec3.ZERO, Vec3.ZERO, 0),
-                        level == null ? 0 : level.getGameTime(), partialTick)
-                        : model.draws();
                 if (draws != null) WiringRenderCache.render(draws, pose, buffers, 0xF000F0, true, true);
                 if (!wire && model.definition().empty()) net.minecraft.client.renderer.LevelRenderer.renderLineBox(pose,
                         buffers.getBuffer(net.minecraft.client.renderer.RenderType.lines()), -.125, -.125, -.125, .125, .125, .125, .2f, 1, 1, 1);
@@ -88,5 +92,5 @@ final class WiringPreviewWidget extends AbstractWidget implements AutoCloseable 
         out.add(NarratedElementType.TITLE, getMessage());
         out.add(NarratedElementType.USAGE, Component.translatable("gui.unrealtrainmod.preview.help"));
     }
-    @Override public void close() { WiringClient.release(spanId); renderer.close(); }
+    @Override public void close() { releaseModel(); renderer.close(); }
 }

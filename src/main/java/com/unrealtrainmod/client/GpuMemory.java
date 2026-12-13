@@ -2,6 +2,7 @@
 package com.unrealtrainmod.client;
 
 import com.unrealtrainmod.client.ClientConfig.MemoryProfile;
+import com.unrealtrainmod.client.ClientConfig.PbrQuality;
 import java.util.Locale;
 import org.lwjgl.opengl.GL;
 import org.lwjgl.opengl.GL11;
@@ -12,9 +13,11 @@ import oshi.SystemInfo;
 /** Profile selection never writes the individual settings. Only the render thread queries GL. */
 public final class GpuMemory {
     public static final long MIB = 1L << 20;
+    // NVX reports usable dedicated storage. Firmware may reserve part of the nominal size.
+    private static final int CAPACITY_TOLERANCE_MIB = 256;
     private static final long SECOND = 1_000_000_000L;
     private record Tier(int[] budgets, int retention, double lod) {}
-    private static final Tier LOW = new Tier(new int[]{384, 128, 0, 768, 128, 128}, 5, 0.75);
+    private static final Tier LOW = new Tier(new int[]{384, 64, 64, 768, 128, 128}, 5, 0.75);
     private static final Tier MEDIUM = new Tier(new int[]{512, 256, 128, 896, 128, 128}, 8, 0.875);
     private static final Tier LARGE = new Tier(new int[]{768, 384, 192, 1024, 192, 192}, 10, 1);
     private static final Tier HIGH = new Tier(new int[]{1024, 512, 256, 1280, 256, 256}, 15, 1);
@@ -22,8 +25,9 @@ public final class GpuMemory {
     static String renderer = "unknown", source = "fallback", reason = "normal";
     static long capacityMiB, availableMiB = -1, recoveries;
     private static boolean nvx;
-    private static long recoveryStart;
-    private static final long[] since = new long[4];
+    private static final int RECOVER_FREE_MIB = 768;
+    private static long overSince, highSince;
+    static int budgetPressure;
     private static int pressure;
     private static MemoryProfile last;
 
@@ -53,12 +57,13 @@ public final class GpuMemory {
                 LoggerFactory.getLogger(GpuMemory.class).warn("Cannot identify graphics memory", ex);
             }
         }
-        detected = capacityMiB >= 16384 ? MemoryProfile.VRAM_16GB
-                : capacityMiB >= 12288 ? MemoryProfile.VRAM_12GB
-                : capacityMiB >= 8192 ? MemoryProfile.VRAM_8GB : MemoryProfile.VRAM_6GB;
+        long nominal = capacityMiB + CAPACITY_TOLERANCE_MIB;
+        detected = nominal >= 16384 ? MemoryProfile.VRAM_16GB
+                : nominal >= 12288 ? MemoryProfile.VRAM_12GB
+                : nominal >= 8192 ? MemoryProfile.VRAM_8GB : MemoryProfile.VRAM_6GB;
         LoggerFactory.getLogger("UnrealTrainMod/GPU").info(
                 "GPU={} dedicated={}MiB source={} auto={} belowMinimum={}", renderer, capacityMiB,
-                source, detected, capacityMiB > 0 && capacityMiB < 6144);
+                source, detected, capacityMiB > 0 && nominal < 6144);
     }
 
     private static String normalize(String name) {
@@ -70,8 +75,8 @@ public final class GpuMemory {
         return selected == MemoryProfile.AUTO ? detected : selected;
     }
 
-    private static Tier tier() {
-        return switch (profile()) {
+    private static Tier tier(MemoryProfile profile) {
+        return switch (profile) {
             case VRAM_6GB -> LOW;
             case VRAM_8GB -> MEDIUM;
             case VRAM_12GB -> LARGE;
@@ -82,33 +87,50 @@ public final class GpuMemory {
     }
 
     public static boolean low() { return profile() == MemoryProfile.VRAM_6GB; }
+    // CUSTOM changes cache policy only. Automatic LOD still uses the detected hardware.
+    private static Tier lodTier() {
+        var selected = profile();
+        return tier(selected == MemoryProfile.CUSTOM ? detected : selected);
+    }
+
     public static int textureSize() {
-        return profile() == MemoryProfile.CUSTOM ? ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.get() : low() ? 1024 : 2048;
+        return ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.getAsInt();
     }
-    public static ClientConfig.PbrQuality pbr() {
-        return profile() == MemoryProfile.CUSTOM ? ClientConfig.PBR_QUALITY.get()
-                : low() ? ClientConfig.PbrQuality.OFF : ClientConfig.PbrQuality.LOW;
+
+    public static PbrQuality pbr() {
+        return ClientConfig.PBR_QUALITY.get();
     }
+
     public static boolean shadowLod() {
-        return profile() != MemoryProfile.CUSTOM || ClientConfig.IRIS_VEHICLE_SHADOW_LOD.getAsBoolean();
+        return ClientConfig.IRIS_VEHICLE_SHADOW_LOD.getAsBoolean();
     }
+
     public static ClientConfig.TranslucentRenderMode transparency() {
-        return profile() == MemoryProfile.CUSTOM ? ClientConfig.TRANSLUCENT_RENDER_MODE.get()
-                : ClientConfig.TranslucentRenderMode.PERFORMANCE;
+        var value = ClientConfig.TRANSLUCENT_RENDER_MODE.get();
+        return value == ClientConfig.TranslucentRenderMode.AUTO ? ClientConfig.TranslucentRenderMode.PERFORMANCE : value;
     }
+
     public static double lod(boolean track) {
-        Tier tier = tier();
-        if (tier == null) return (track ? ClientConfig.TRACK_LOD_DISTANCE_SCALE : ClientConfig.VEHICLE_LOD_DISTANCE_SCALE).get();
-        return critical() ? 0.5 : tier.lod;
+        double value = (track ? ClientConfig.TRACK_LOD_DISTANCE_SCALE : ClientConfig.VEHICLE_LOD_DISTANCE_SCALE).getAsDouble();
+        if (value > 0) return Math.max(0.25, value);
+        return critical() ? 0.5 : lodTier().lod;
     }
+
+    static void logResourceQuality() {
+        LoggerFactory.getLogger("UnrealTrainMod/GPU").info(
+                "Resource quality: profile={} baseLimit={} pbrQuality={} pbrBudgetMiB={} vehicleLod={} trackLod={} shadowLod={} transparency={}",
+                profile(), textureSize(), pbr(), limit(GpuResidency.Kind.PBR) / MIB, lod(false), lod(true),
+                shadowLod(), transparency());
+    }
+
     public static double retention(boolean iris) {
-        Tier tier = tier();
+        Tier tier = tier(profile());
         return tier != null ? tier.retention : (iris ? ClientConfig.IRIS_GEOMETRY_CACHE_RETENTION_SECONDS
                 : ClientConfig.GPU_CACHE_RETENTION_SECONDS).get();
     }
     public static long limit(GpuResidency.Kind kind) {
         if (kind == GpuResidency.Kind.FIXED) return 0;
-        Tier tier = tier();
+        Tier tier = tier(profile());
         if (tier != null) return MIB * tier.budgets[kind.ordinal()];
         return MIB * switch (kind) {
             case BASE_TEXTURE -> ClientConfig.BASE_TEXTURE_CACHE_MIB.get();
@@ -120,55 +142,52 @@ public final class GpuMemory {
             case FIXED -> 0;
         };
     }
+    /** Part of the managed budget, never an additional allocation. */
+    static long previewLimit() {
+        return switch (profile()) {
+            case VRAM_6GB -> 96 * MIB;
+            case VRAM_8GB -> 128 * MIB;
+            case VRAM_12GB -> 192 * MIB;
+            case VRAM_16GB -> 256 * MIB;
+            case CUSTOM -> Math.min(256 * MIB, limit(GpuResidency.Kind.NATIVE_GEOMETRY));
+            case AUTO -> throw new IllegalStateException();
+        };
+    }
     static int pressure() { return pressure; }
     public static boolean constrained() { return pressure >= 2; }
     public static boolean critical() { return pressure == 3; }
 
-    static long recoveryTarget(long budget) { return (budget * 85 - 1) / 100; }
+    static long highBudget(long budget) { return budget * 7 / 6; }
 
-    static boolean thumbnailAllowed(boolean selectedPreview) {
-        if (!constrained()) return true;
-        return recoveryStart != 0 || selectedPreview && (availableMiB < 0 || availableMiB >= 768);
+    /** Only a measured shortage can bypass idle retention. Keep the hysteresis across profile changes. */
+    static long sampleShortfall() {
+        if (!nvx) return 0;
+        int free = GL11.glGetInteger(NVXGPUMemoryInfo.GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX);
+        availableMiB = free >= 0 && free / 1024L <= capacityMiB ? free / 1024L : -1;
+        if (availableMiB < 0 || availableMiB >= (critical() ? RECOVER_FREE_MIB : 512)) return 0;
+        return (RECOVER_FREE_MIB - availableMiB) * MIB;
     }
 
-    static void sample(long now, long bytes, long budget) {
+    static void updatePressure(long now, long bytes, long budget, boolean lowVram) {
+        int previous = pressure;
         var selected = profile();
         if (selected != last) {
-            pressure = 0;
-            recoveryStart = 0;
-            java.util.Arrays.fill(since, 0);
-            reason = "normal";
+            overSince = highSince = 0;
             last = selected;
         }
-        if (nvx) {
-            int free = GL11.glGetInteger(NVXGPUMemoryInfo.GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX);
-            availableMiB = free >= 0 && free / 1024L <= capacityMiB ? free / 1024L : -1;
-        }
-        int demand = bytes * 6 >= budget * 8 ? 3 : bytes * 6 >= budget * 7 ? 2 : bytes >= budget ? 1 : 0;
-        int previous = pressure;
-        for (int i = 1; i <= 3; i++) {
-            if (demand < i) since[i] = 0;
-            else if (since[i] == 0) since[i] = now;
-            else if (now - since[i] >= 3 * SECOND && pressure < i) {
-                pressure = i;
-                reason = "managed-bytes";
-            }
-        }
-        if (availableMiB >= 0 && availableMiB < 512) {
-            pressure = 3;
-            reason = "low-free-vram";
-        }
-        if (pressure > 0 && bytes <= recoveryTarget(budget) && (availableMiB < 0 || availableMiB >= 768)) {
-            if (recoveryStart == 0) recoveryStart = now;
-            if (now - recoveryStart >= 15 * SECOND) {
-                pressure--;
-                recoveries++;
-                recoveryStart = now;
-                reason = pressure == 0 ? "normal" : "recovering";
-            }
-        } else recoveryStart = 0;
+        // Debounce increases only. Ordinary trimming stops at the budget, so recovery must too.
+        if (bytes <= budget) overSince = 0;
+        else if (overSince == 0) overSince = now;
+        if (bytes < highBudget(budget)) highSince = 0;
+        else if (highSince == 0) highSince = now;
+        budgetPressure = highSince != 0 && now - highSince >= 3 * SECOND ? 2
+                : overSince != 0 && now - overSince >= 3 * SECOND ? 1 : 0;
+
+        pressure = lowVram ? 3 : budgetPressure;
+        reason = lowVram ? "low-free-vram" : budgetPressure > 0 ? "managed-bytes" : "normal";
+        if (pressure < previous) recoveries++;
         if (previous != pressure) LoggerFactory.getLogger("UnrealTrainMod/GPU").info(
-                "GPU pressure {} -> {} reason={} managed={}B budget={}B free={}MiB",
-                previous, pressure, reason, bytes, budget, availableMiB);
+                "GPU pressure {} -> {} reason={} budgetPressure={} managed={}B budget={}B free={}MiB",
+                previous, pressure, reason, budgetPressure, bytes, budget, availableMiB);
     }
 }

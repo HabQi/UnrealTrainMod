@@ -8,6 +8,7 @@ import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexBuffer;
 import com.mojang.blaze3d.vertex.VertexFormat;
+import com.unrealtrainmod.client.RenderDiagnostics;
 import com.unrealtrainmod.client.VertexBufferBinding;
 import java.nio.IntBuffer;
 import java.util.LinkedHashMap;
@@ -18,11 +19,13 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.neoforged.neoforge.client.GlStateBackup;
 import org.joml.Matrix4f;
+import org.lwjgl.opengl.EXTBlendColor;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL14;
 import org.lwjgl.opengl.GL20;
 import org.lwjgl.opengl.GL30;
+import org.lwjgl.opengl.GL40;
 import org.lwjgl.system.MemoryUtil;
 
 /** Owned drawing range: continuous draws retain Iris state until the material or matrices change. */
@@ -46,6 +49,9 @@ public final class IrisDrawScope implements AutoCloseable {
     private final boolean entity;
     private final int backgroundDepthFunc;
     private int backgroundFramebuffer;
+    private float lampGain = 1;
+    private float[] previousBlendColor;
+    private int srcRgb, dstRgb, srcAlpha, dstAlpha;
     private boolean retainShader;
     private int lastDrawAppliedProgram = -1;
     private boolean trackRangesSubmitted;
@@ -58,7 +64,11 @@ public final class IrisDrawScope implements AutoCloseable {
 
     public IrisDrawScope() { this(false, false); }
     public static IrisDrawScope entity() { return new IrisDrawScope(true, false); }
-    static IrisDrawScope backgroundLight() { return new IrisDrawScope(true, false, false, GL11.GL_EQUAL); }
+    static IrisDrawScope backgroundLight(float gain) {
+        var scope = new IrisDrawScope(true, false, false, GL11.GL_EQUAL);
+        scope.lampGain = gain;
+        return scope;
+    }
     /** A flare floats in front of its lamp, whereas an RTM overlay coincides with the opaque surface. */
     public static IrisDrawScope flare() {
         return IrisEmissivePass.supportsBackground(GameRenderer.getRendertypeEyesShader())
@@ -185,6 +195,8 @@ public final class IrisDrawScope implements AutoCloseable {
     private boolean drawInternal(VertexBuffer buffer, IrisGeometryCache.Mesh mesh, int firstVertex, int vertices, RenderType type,
                               Matrix4f modelView, Matrix4f projection, int light, IntBuffer ranges, int rangeCount, IntBuffer trackCounts) {
         lastDrawAppliedProgram = -1;
+        if (RenderDiagnostics.enabled() && (mesh != null || trackCounts != null)
+                && !RenderDiagnostics.validDraw(buffer, firstVertex, vertices, ranges, rangeCount, trackCounts)) return false;
         boolean changed = use(type);
         var shader = RenderSystem.getShader();
         if (shader == null) return changed;
@@ -217,8 +229,10 @@ public final class IrisDrawScope implements AutoCloseable {
             if (backgroundDepthFunc != 0 && backgroundFramebuffer == 0) {
                 // Iris binds the current HDR attachment when it applies the emissive shader.
                 backgroundFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+                if (RenderDiagnostics.sampling()) RenderDiagnostics.checkTargets(EMISSIVE_TARGETS);
                 GL20.glDrawBuffers(BACKGROUND_LIGHT_TARGET);
             }
+            if (changed && RenderDiagnostics.sampling()) RenderDiagnostics.checkDrawTarget(backgroundDepthFunc != 0);
             lastDrawAppliedProgram = shader.getId();
             appliedView.set(modelView);
             appliedProjection.set(projection);
@@ -227,7 +241,9 @@ public final class IrisDrawScope implements AutoCloseable {
                 if (matricesChanged) metrics.matrixChanges++;
             }
         }
-        if (trackCounts != null) {
+        if (lampGain != 1) {
+            drawScaledLamp(firstVertex, vertices);
+        } else if (trackCounts != null) {
             if (rangeCount == 1) GL11.glDrawArrays(GL11.GL_TRIANGLES, ranges.get(0), trackCounts.get(0));
             else GL14.glMultiDrawArrays(GL11.GL_TRIANGLES, ranges, trackCounts);
             trackRangesSubmitted = true;
@@ -246,6 +262,34 @@ public final class IrisDrawScope implements AutoCloseable {
             }
         }
         return changed;
+    }
+
+    /** Scale the premultiplied HDR contribution after Iris applies the material. Only the
+     * first pass attenuates the background, even when adding up to one extra lamp's worth. */
+    private void drawScaledLamp(int first, int count) {
+        final int target = 3;
+        if (previousBlendColor == null) {
+            previousBlendColor = new float[4];
+            GL11.glGetFloatv(EXTBlendColor.GL_BLEND_COLOR_EXT, previousBlendColor);
+            srcRgb = GL30.glGetIntegeri(GL14.GL_BLEND_SRC_RGB, target);
+            dstRgb = GL30.glGetIntegeri(GL14.GL_BLEND_DST_RGB, target);
+            srcAlpha = GL30.glGetIntegeri(GL14.GL_BLEND_SRC_ALPHA, target);
+            dstAlpha = GL30.glGetIntegeri(GL14.GL_BLEND_DST_ALPHA, target);
+        }
+        boolean extra = lampGain > 1;
+        if (extra) {
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, first, count);
+            IrisRenderStats.lightGpu(count / 3);
+        }
+        float factor = extra ? lampGain - 1 : lampGain;
+        try {
+            GL14.glBlendColor(factor, factor, factor, 1);
+            GL40.glBlendFuncSeparatei(target, GL14.GL_CONSTANT_COLOR, extra ? GL11.GL_ONE : dstRgb, GL11.GL_ZERO, GL11.GL_ONE);
+            GL11.glDrawArrays(GL11.GL_TRIANGLES, first, count);
+        } finally {
+            GL40.glBlendFuncSeparatei(target, srcRgb, dstRgb, srcAlpha, dstAlpha);
+            GL14.glBlendColor(previousBlendColor[0], previousBlendColor[1], previousBlendColor[2], previousBlendColor[3]);
+        }
     }
 
     @Override public void close() {
@@ -291,6 +335,11 @@ public final class IrisDrawScope implements AutoCloseable {
             RenderSystem.restoreGlState(state);
             IrisCompat.restoreTrackIdentity(identity);
             current = previous;
+            if (RenderDiagnostics.sampling()) {
+                RenderDiagnostics.check("program", program, GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM));
+                RenderDiagnostics.check("readFbo", readTarget, GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING));
+                RenderDiagnostics.check("drawFbo", drawTarget, GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING));
+            }
         }
     }
 }

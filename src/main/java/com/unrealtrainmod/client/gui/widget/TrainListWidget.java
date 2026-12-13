@@ -8,6 +8,7 @@ import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.gui.ListEntryImage;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.track.RailSelection;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -88,6 +89,7 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         this.emptyMessage = emptyMessage;
         for (var item : items) groups.computeIfAbsent(groupKey.apply(item), key -> new ArrayList<>()).add(item);
         for (var group : groups.values()) {
+            if (group.getFirst() instanceof RailSelection rail && rail.rail() == null) continue;
             group.sort((first, second) -> compareNames(label.apply(first).getString(), label.apply(second).getString()));
         }
         this.groupLabel = groupLabel;
@@ -136,15 +138,17 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         for (var group : groups.entrySet()) {
             boolean first = true;
             for (var item : group.getValue()) {
+                var button = item instanceof RailSelection rail && rail.rail() == null ? NativeRailButton.of(rail.id()) : null;
                 if (!filter.isEmpty()) {
                     String search = label.apply(item).getString() + " " + groupLabel.apply(item).getString() + " " + detail.apply(item);
+                    if (button != null) search += " " + button.title().getString() + " " + button.code();
                     if (!search.toLowerCase(Locale.ROOT).contains(filter)) continue;
                 }
                 if (first) {
-                    matches.add(new Row<>(this, null, group.getKey(), groupLabel.apply(item)));
+                    matches.add(new Row<>(this, null, group.getKey(), groupLabel.apply(item), null));
                     first = false;
                 }
-                matches.add(new Row<>(this, item, group.getKey(), null));
+                matches.add(new Row<>(this, item, group.getKey(), null, button));
             }
         }
         setFocused(null);
@@ -334,7 +338,7 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         hoveredRow = rowAt(mouseX, mouseY);
         super.renderListItems(graphics, mouseX, mouseY, partialTick);
         var selected = getSelected();
-        if (!layout.compact() || selected == null) return;
+        if (!layout.compact() || selected == null || selected.railButton != null) return;
         int top = selected.top() - 1;
         int height = itemHeight + 2;
         if (top >= getBottom() || top + height <= getY()) return;
@@ -369,13 +373,15 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
         private final T item;
         private final String groupKey;
         private final Component heading;
+        private final NativeRailButton railButton;
         private int offset;
 
-        private Row(TrainListWidget<T> owner, T item, String groupKey, Component heading) {
+        private Row(TrainListWidget<T> owner, T item, String groupKey, Component heading, NativeRailButton railButton) {
             this.owner = owner;
             this.item = item;
             this.groupKey = groupKey;
             this.heading = heading;
+            this.railButton = railButton;
         }
 
         private int top() { return owner.contentTop() + offset; }
@@ -422,6 +428,10 @@ public final class TrainListWidget<T> extends ObjectSelectionList<TrainListWidge
                 graphics.flush();
                 AbstractWidget.renderScrollingString(graphics, font, heading, left + 3, left + 3, top,
                         x - 3, bottom, GuiTheme.ACCENT);
+                return;
+            }
+            if (railButton != null) {
+                railButton.render(graphics, font, left, top, width - 4, height, hovered && owner.active, owner.getSelected() == this);
                 return;
             }
             var texture = owner.image.apply(item);

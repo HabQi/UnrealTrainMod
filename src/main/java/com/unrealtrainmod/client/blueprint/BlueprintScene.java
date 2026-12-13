@@ -3,6 +3,7 @@ package com.unrealtrainmod.client.blueprint;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.wiring.WiringClient;
+import com.unrealtrainmod.client.wiring.WiringGeometry;
 import com.unrealtrainmod.client.wiring.WiringModelManager;
 import com.unrealtrainmod.client.wiring.WiringRenderCache;
 import com.unrealtrainmod.client.wiring.WiringRenderStats;
@@ -28,7 +29,17 @@ final class BlueprintScene implements AutoCloseable {
     private final Map<UUID, AABB> bounds = new LinkedHashMap<>();
     private long modelGeneration;
     void set(List<ConnectorData> ns, List<WireData> ws) {
-        close(); ns.forEach(n -> nodes.put(n.id(), n)); ws.forEach(w -> wires.put(w.id(), w));
+        // Dragging a node repeatedly rebuilds the scene. Keep its script global and tile until removal.
+        wires.keySet().forEach(WiringClient::release);
+        wires.clear();
+        bounds.clear();
+        for (var node : ns) {
+            var previous = nodes.remove(node.id());
+            if (previous != null && !previous.model().equals(node.model())) WiringClient.releaseConnector(node.id());
+        }
+        nodes.keySet().forEach(WiringClient::releaseConnector);
+        nodes.clear();
+        ns.forEach(n -> nodes.put(n.id(), n)); ws.forEach(w -> wires.put(w.id(), w));
         updateBounds(WiringModelManager.INSTANCE.generation());
     }
     private void updateBounds(long generation) {
@@ -41,13 +52,17 @@ final class BlueprintScene implements AutoCloseable {
         var models = WiringModelManager.INSTANCE;
         if (modelGeneration != models.generation()) updateBounds(models.generation());
         for (var node : nodes.values()) {
-            if (frustum != null && !frustum.isVisible(bounds.get(node.id()))) continue;
-            var model = models.model(node.model()); var p = node.origin().subtract(camera);
+            var model = models.model(node.model());
+            boolean visible = frustum == null || frustum.isVisible(bounds.get(node.id()));
+            if (!visible && (model == null || model.definition().renderer() == null)) continue;
+            var draws = model == null ? null : WiringClient.connectorDraws(node.id(), model, node, !offscreen, tick, partial);
+            if (!visible && !frustum.isVisible(node.bounds(WiringGeometry.bounds(model, draws)))) continue;
+            var p = node.origin().subtract(camera);
             pose.pushPose();
             try {
                 pose.translate(p.x, p.y, p.z); pose.mulPose(node.rotation());
                 int light = offscreen || level == null ? 0xF000F0 : LevelRenderer.getLightColor(level, BlockPos.containing(node.origin()));
-                if (model != null) WiringRenderCache.render(model.draws(), pose, buffers, light, offscreen, true);
+                if (draws != null) WiringRenderCache.render(draws, pose, buffers, light, offscreen, true);
                 if (model == null || model.definition().empty()) {
                     WiringRenderStats.fallback(model == null ? "missing_model" : "empty_model");
                     LevelRenderer.renderLineBox(pose, buffers.getBuffer(RenderType.lines()),
@@ -77,5 +92,9 @@ final class BlueprintScene implements AutoCloseable {
             } finally { pose.popPose(); }
         }
     }
-    public void close() { wires.keySet().forEach(WiringClient::release); nodes.clear(); wires.clear(); bounds.clear(); }
+    public void close() {
+        nodes.keySet().forEach(WiringClient::releaseConnector);
+        wires.keySet().forEach(WiringClient::release);
+        nodes.clear(); wires.clear(); bounds.clear();
+    }
 }

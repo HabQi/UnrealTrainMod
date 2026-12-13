@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.compat.iris;
 
 import com.unrealtrainmod.client.GpuMemory;
+import com.unrealtrainmod.client.RenderDiagnostics;
 import com.unrealtrainmod.client.track.ClientTrackCache;
 import com.unrealtrainmod.client.track.TrackWorldRenderer;
 import com.mojang.blaze3d.vertex.VertexFormat;
@@ -180,7 +181,9 @@ public final class IrisCompat {
             try { next = (boolean) inUse.invoke(); }
             catch (Throwable exception) { throw new IllegalStateException("Cannot read Iris shader state", exception); }
         }
+        RenderDiagnostics.beginFrame(Minecraft.getInstance().level != null, next);
         if (next != active) {
+            RenderDiagnostics.mark("switchBackend");
             if (!next) {
                 com.unrealtrainmod.client.texture.MaterialTexture.releasePbr();
                 IrisMaterials.clear();
@@ -195,6 +198,7 @@ public final class IrisCompat {
         }
         IrisVehicleReprojection.beginFrame();
         IrisGeometryCache.beginFrame();
+        RenderDiagnostics.mark("uploads");
         com.unrealtrainmod.client.ModelUploads.beginFrame();
         IrisBatch.publish();
         IrisMaterials.publish();
@@ -204,20 +208,24 @@ public final class IrisCompat {
         TrackWorldRenderer.beginFrame();
         com.unrealtrainmod.client.wiring.WiringRenderCache.beginFrame();
         com.unrealtrainmod.client.texture.PbrLoadQueue.beginFrame(active);
+        RenderDiagnostics.mark("world");
     }
 
     public static void onFramePost(RenderFrameEvent.Post event) {
+        RenderDiagnostics.mark("frameCleanup");
         IrisShadowStats.endFrame();
-        if (active) IrisModelRenderer.finishBatchStats();
+        if (active) IrisModelRenderer.endFrame();
         com.unrealtrainmod.client.ModelUploads.endFrame();
         if (Minecraft.getInstance().level != null) {
             if (active) IrisGeometryCache.endFrame();
             TrackWorldRenderer.endFrame();
         }
         com.unrealtrainmod.client.wiring.WiringRenderCache.endFrame();
+        RenderDiagnostics.mark("residency");
         com.unrealtrainmod.client.GpuResidency.endFrame();
         com.unrealtrainmod.client.texture.TexturePixelCache.endFrame();
         com.unrealtrainmod.client.texture.PbrStats.logIfDue();
+        RenderDiagnostics.mark("postRender");
     }
 
     /** Called by the optional mixin before Iris copies the opaque shadow depth. */

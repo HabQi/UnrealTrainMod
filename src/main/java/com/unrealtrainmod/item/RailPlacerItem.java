@@ -7,7 +7,6 @@ package com.unrealtrainmod.item;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.registry.ModDataComponents;
 import com.unrealtrainmod.track.construction.TrackConstructionManager;
-import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.model.RailCatalog;
 import java.util.List;
 import net.minecraft.ChatFormatting;
@@ -68,12 +67,9 @@ public final class RailPlacerItem extends Item {
 
     static void appendSelectionTooltip(ItemStack stack, List<Component> lines) {
         var id = selectedModel(stack);
-        var definition = RailCatalog.find(id);
         var name = id == null
                 ? Component.translatable("item.unrealtrainmod.rail_placer.none")
-                : NativeTurnoutCatalog.contains(id)
-                    ? Component.translatable(NativeTurnoutCatalog.nameKey(id))
-                    : Component.literal(definition == null ? id.toString() : definition.railName());
+                : RailCatalog.name(id);
         lines.add(Component.translatable("item.unrealtrainmod.rail_placer.selected", name).withStyle(ChatFormatting.AQUA));
     }
 }

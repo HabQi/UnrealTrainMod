@@ -9,6 +9,7 @@ import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.particle.ParticleRenderType;
 import net.minecraft.client.particle.TextureSheetParticle;
 import net.minecraft.client.renderer.texture.TextureAtlas;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.particles.ParticleGroup;
 import net.minecraft.resources.ResourceLocation;
 import org.joml.Vector3f;
@@ -25,10 +26,10 @@ final class IrSmokeParticle extends TextureSheetParticle {
     private final float opacity;
     private final float driftX, driftZ;
 
-    IrSmokeParticle(ClientLevel world, TextureAtlas atlas, double x, double y, double z,
+    IrSmokeParticle(ClientLevel world, TextureAtlas atlas, TextureAtlasSprite smoke, double x, double y, double z,
                     Vector3f velocity, int ticks, float diameter, float thickness, float shade) {
         super(world, x, y, z);
-        setSprite(atlas.getSprite(SPRITES[random.nextInt(SPRITES.length)]));
+        setSprite(smoke != null ? smoke : atlas.getSprite(SPRITES[random.nextInt(SPRITES.length)]));
         setColor(shade, shade, shade);
         lifetime = Math.clamp(ticks, 1, 400);
         radius = diameter * 0.5f;

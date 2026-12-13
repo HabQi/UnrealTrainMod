@@ -1,7 +1,6 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.client.track;
 
-import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.track.assembly.SwitchPosition;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
 import com.unrealtrainmod.track.geometry.TrackVector;
@@ -31,7 +30,6 @@ import static com.unrealtrainmod.track.mesh.NativeRailCurve.dot;
 
 /** Preparation and ownership for slip rails. World submission uses the ordinary native turnout caches. */
 public final class NativeDoubleSlipRenderState implements AutoCloseable {
-    public static final String THUMBNAIL_RECIPE = "native-double-slip-r11-long-moving-rails-33";
     final NativeDoubleSlipLayout layout;
     final Map<String, NativeTurnoutRenderState> machines = new LinkedHashMap<>();
     final Map<Long, RailTrackMeshData> fixed;
@@ -227,12 +225,6 @@ public final class NativeDoubleSlipRenderState implements AutoCloseable {
                         NativeTurnoutMeshes.build(prepared.layout,sources,null,true,movement));
             } finally { NativeTurnoutMeshes.release(sources); }
         }
-        var data = output.finish(); var bounds = data.bounds();
-        var batches = data.batches().stream().map(batch ->
-                new ClientRailModelManager.Batch(batch.mesh(),batch.texture(),batch.doubleSided())).toList();
-        return new ClientRailModelManager.Model(batches,original.parts(),original.padding(),
-                new ModelBounds((float)bounds.minX(),(float)bounds.minY(),(float)bounds.minZ(),
-                        (float)bounds.maxX(),(float)bounds.maxY(),(float)bounds.maxZ()),
-                original.format(),original.period(),false,null);
+        return NativeTurnoutModels.preview(output.finish(), original.parts(), original.padding());
     }
 }

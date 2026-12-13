@@ -2,6 +2,7 @@
 package com.unrealtrainmod.track.mesh;
 
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
+import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
@@ -72,12 +73,7 @@ public record NativeDoubleSlipLayout(TrackVector origin, double scale, List<Stri
                         TrackVector crossingPoint) {}
 
     public static TrackAssemblyDefinition.Geometry example() {
-        double z = 16 * Math.tan(Math.toRadians(10));
-        var points = List.of(new TrackVector(-16, 0, -z), new TrackVector(16, 0, z),
-                new TrackVector(-16, 0, z), new TrackVector(16, 0, -z));
-        return com.unrealtrainmod.track.AssemblyPlacementGeometry.create(
-                com.unrealtrainmod.track.construction.TrackConstructionType.DOUBLE_SLIP,
-                points, 1.435, java.util.Collections.nCopies(4, null), 0);
+        return NativeDiamondLayout.exampleGeometry(TrackConstructionType.DOUBLE_SLIP, 12.5);
     }
 
     public static NativeDoubleSlipLayout build(TrackAssemblyDefinition.Geometry geometry, double gauge) {

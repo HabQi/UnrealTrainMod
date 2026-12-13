@@ -4,6 +4,8 @@
  */
 package com.unrealtrainmod.client.gui.screen;
 
+import com.unrealtrainmod.client.track.ClientTrackConstruction;
+import com.unrealtrainmod.client.track.ClientTurnoutConstruction;
 import com.unrealtrainmod.client.track.RailSelection;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.ClientThumbnailManager;
@@ -15,7 +17,6 @@ import com.unrealtrainmod.client.gui.widget.TrainIconButton;
 import com.unrealtrainmod.client.gui.widget.TrainListWidget;
 import com.unrealtrainmod.client.renderer.preview.PreviewCamera;
 import com.unrealtrainmod.item.RailPlacerItem;
-import com.unrealtrainmod.registry.ModAttachments;
 import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.network.payload.ModelSelectionResultPayload;
@@ -36,7 +37,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.neoforged.neoforge.network.PacketDistributor;
 
-/** The available models depend on the held tool. */
+/** The tool and the first construction marker determine the available models. */
 public final class RailModelScreen extends BaseTrainScreen {
     private final int slot;
     private final ItemStack originalStack;
@@ -44,6 +45,7 @@ public final class RailModelScreen extends BaseTrainScreen {
     private final PreviewCamera camera = new PreviewCamera();
     private final List<RailSelection> models;
     private final boolean quick;
+    private final boolean ordinaryOnly;
     private final TrackConstructionType turnoutType;
     private final Screen parent;
     private final Consumer<ResourceLocation> onPick;
@@ -58,27 +60,23 @@ public final class RailModelScreen extends BaseTrainScreen {
     private UUID pendingRequest;
     private Component status;
 
-    public RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension, TrackConstructionType turnoutType) {
-        this(slot, stack, dimension, turnoutType, null, RailPlacerItem.selectedModel(stack), null);
+    public RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension) {
+        this(slot, stack, dimension, null, RailPlacerItem.selectedModel(stack), null);
     }
 
     public RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension,
-                           Screen parent, ResourceLocation model, Consumer<ResourceLocation> onPick) {
-        this(slot, stack, dimension, null, parent, model, onPick);
-    }
-
-    private RailModelScreen(int slot, ItemStack stack, ResourceKey<Level> dimension, TrackConstructionType turnoutType,
-                            Screen parent, ResourceLocation modelId, Consumer<ResourceLocation> onPick) {
+                           Screen parent, ResourceLocation modelId, Consumer<ResourceLocation> onPick) {
         super(Component.translatable("gui.unrealtrainmod.rail_models.title"));
         this.slot = slot;
         this.dimension = dimension;
         originalStack = stack;
         quick = stack.is(UnrealTrainMod.QUICK_TRACK_BUILDER.get());
-        this.turnoutType = turnoutType;
+        ordinaryOnly = quick || onPick != null || ClientTrackConstruction.INSTANCE.hasDraft();
+        turnoutType = ordinaryOnly ? null : ClientTurnoutConstruction.INSTANCE.draftType();
         this.parent = parent;
         this.onPick = onPick;
-        models = RailSelection.all().stream().filter(model -> quick || onPick != null ? model.rail() != null
-                : RailCatalog.supportsTurnout(model.id(), turnoutType)).toList();
+        models = RailSelection.all().stream()
+                .filter(model -> RailCatalog.selectable(model.id(), ordinaryOnly, turnoutType)).toList();
         selected = models.stream().filter(model -> model.id().equals(modelId)).findFirst().orElse(null);
         if (selected == null && !models.isEmpty()) selected = models.getFirst();
     }
@@ -89,7 +87,7 @@ public final class RailModelScreen extends BaseTrainScreen {
         if (search == null) {
             list = new TrainListWidget<>(minecraft, listWidth, 100, models,
                     RailSelection::group, RailSelection::groupName, RailSelection::name,
-                    RailSelection::detail, ClientThumbnailManager.INSTANCE::railSelectionImage, this::selectModel,
+                    RailSelection::detail, model -> ClientThumbnailManager.INSTANCE.railImage(model.rail()), this::selectModel,
                     Component.translatable("gui.unrealtrainmod.rail_models.empty"), TrainListWidget.Layout.COMPACT);
             list.select(selected);
             list.filter("");
@@ -170,8 +168,9 @@ public final class RailModelScreen extends BaseTrainScreen {
         var level = client.level;
         if (player == null || !player.isAlive() || level == null || !level.dimension().equals(dimension)
                 || player.getInventory().selected != slot || !player.getMainHandItem().is(originalStack.getItem())
-                || (onPick == null && ((!quick && ModAttachments.chosenTurnoutType(player) != turnoutType)
-                        || !player.hasPermissions(2)))
+                || (onPick == null && !player.hasPermissions(2))
+                || (onPick == null && !quick && (ClientTrackConstruction.INSTANCE.hasDraft() != ordinaryOnly
+                        || ClientTurnoutConstruction.INSTANCE.draftType() != turnoutType))
                 || (pendingRequest == null && player.getMainHandItem() != originalStack)) {
             super.onClose();
             return;
@@ -207,9 +206,11 @@ public final class RailModelScreen extends BaseTrainScreen {
         }
         Component message = status;
         if (message == null) {
-            message = turnoutType == null ? Component.translatable("gui.unrealtrainmod.rail_models.count", models.size())
+            message = !ordinaryOnly && turnoutType == null
+                    ? Component.translatable("gui.unrealtrainmod.rail_models.count", models.size())
                     : Component.translatable("gui.unrealtrainmod.rail_models.filtered_count",
-                            Component.translatable(turnoutType.translationKey()), models.size());
+                            Component.translatable(ordinaryOnly ? "gui.unrealtrainmod.rail_models.ordinary" : turnoutType.translationKey()),
+                            models.size());
         }
         graphics.drawString(font, font.plainSubstrByWidth(message.getString(), panelWidth - 20),
                 left + 10, top + panelHeight - 46, GuiTheme.MUTED, false);

@@ -259,6 +259,8 @@ public final class ClientTrackConstruction {
         if (minecraft.level != world || minecraft.player == null || !minecraft.player.isAlive()) clear();
     }
 
+    public boolean hasDraft() { return draft != null && Minecraft.getInstance().level == world; }
+
     boolean isActive() {
         var minecraft = Minecraft.getInstance();
         var player = minecraft.player;

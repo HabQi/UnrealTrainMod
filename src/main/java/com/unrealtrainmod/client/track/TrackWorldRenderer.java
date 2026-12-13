@@ -9,6 +9,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.RenderDiagnostics;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.unrealtrainmod.client.compat.iris.IrisDrawScope;
 import com.unrealtrainmod.client.compat.iris.IrisRenderStats;
@@ -121,6 +122,7 @@ public final class TrackWorldRenderer {
         var level = Minecraft.getInstance().level;
         if (level == null || cache.world() != level || (cache.entries.isEmpty() && cache.assemblies.isEmpty())) return;
         RenderSystem.assertOnRenderThread();
+        RenderDiagnostics.mark(shadow ? "shadowTrack" : "mainTrack");
         boolean iris = IrisCompat.active();
         NativeTurnoutLoading.view(shadow);
         var stats = TrackRenderStats.begin(level, shadow ? "shadow" : "world", iris ? "IrisCachedGroups" : "materialGroups");
@@ -308,6 +310,7 @@ public final class TrackWorldRenderer {
             cache.collectStats(stats, time);
         } finally {
             queue.clear(); frameUploads = uploads;
+            RenderDiagnostics.mark(shadow ? "afterShadowTrack" : "afterMainTrack");
             if (stats != null) { stats.stage(System.nanoTime() - stageStart); stats.endFrame(); }
         }
         if (stats != null) stats.logIfDue();

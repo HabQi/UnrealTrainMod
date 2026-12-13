@@ -1,11 +1,10 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.track.mesh;
 
+import com.unrealtrainmod.track.AssemblyPlacementGeometry;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
-import com.unrealtrainmod.track.geometry.BezierTrackGeometry;
-import com.unrealtrainmod.track.geometry.LinearGrade;
+import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
-import com.unrealtrainmod.track.geometry.TrackPoint;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.mesh.NativeTurnoutBladeChain.Node;
@@ -207,10 +206,10 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
     }
 
     public static NativeTurnoutLayout example() {
-        return build(new BezierTrackGeometry(new TrackPoint(0, 0), new TrackPoint(0, 12),
-                        new TrackPoint(0, 24), new TrackPoint(0, 36), new LinearGrade(0, 0), 1.435),
-                new BezierTrackGeometry(new TrackPoint(0, 0), new TrackPoint(0, 12),
-                        new TrackPoint(4.5, 24), new TrackPoint(7, 36), new LinearGrade(0, 0), 1.435), 1.435);
+        double length = 20;
+        var points = List.of(new TrackVector(0, 0, 0), new TrackVector(0, 0, length), new TrackVector(2.5, 0, length));
+        return build(AssemblyPlacementGeometry.create(TrackConstructionType.SIMPLE_TURNOUT,
+                points, 1.435, java.util.Collections.nCopies(3, null), 0), 1.435);
     }
 
     /** Core exits use the caller's directed path, before any ordinary module is added. */

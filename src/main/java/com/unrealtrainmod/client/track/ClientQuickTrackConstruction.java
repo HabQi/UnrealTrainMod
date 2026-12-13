@@ -245,7 +245,7 @@ public final class ClientQuickTrackConstruction {
             var stack = player.getMainHandItem();
             var loaded = BlueprintPlacerItem.blueprint(stack);
             if (loaded.isEmpty()) {
-                minecraft.setScreen(new RailModelScreen(player.getInventory().selected, stack, level.dimension(), null));
+                minecraft.setScreen(new RailModelScreen(player.getInventory().selected, stack, level.dimension()));
             } else {
                 BlueprintClient.openQuickOptions(stack, loaded, draft == null ? null : draft.blueprint());
             }

@@ -20,6 +20,7 @@ import com.unrealtrainmod.resource.cache.ModelCacheCodecs;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.BitSet;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -42,7 +43,7 @@ final class IrModelPreparer {
     private record Selection(VehiclePartRole role, IrModelComponent component, List<IrAnimationBinding> animations,
                              IrLightingDefinition.Rule lighting, boolean distant) {}
     private record PackingKey(List<ModelPart> parts, boolean ordered) {}
-    private record MaterialState(ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided) {}
+    private record MaterialState(ResourceLocation texture, MaterialRenderMode mode, boolean doubleSided, boolean decal) {}
     private record VertexMaterial(float[] vertices, int[] colors, MaterialState material) {}
 
     private static final class PackingStats {
@@ -66,7 +67,7 @@ final class IrModelPreparer {
                 if (batch.category() == RenderCategory.CUTOUT) {
                     afterCount++;
                     trianglesAfter += batch.indexCount() / 3;
-                    var material = new MaterialState(batch.texture(), batch.mode(), batch.doubleSided());
+                    var material = new MaterialState(batch.texture(), batch.mode(), batch.doubleSided(), batch.decal());
                     materials.add(material);
                     buckets.add(new VertexMaterial(batch.mesh().vertices(), batch.mesh().colors(), material));
                 } else if (batch.category() == RenderCategory.MIXED) mixed++;
@@ -94,6 +95,44 @@ final class IrModelPreparer {
     private final Set<Missing> missing = new HashSet<>();
 
     IrModelPreparer(ModelCache cache, TexturePool textures) { this.cache = cache; this.textures = textures; }
+
+    private IrAnimatrix loadAnimation(ModelSource source, Resource resource) {
+        if (!resources.containsKey(resource)) {
+            try {
+                resources.put(resource, cache.load(resource.asset(), "animation", "srt:" + Float.floatToIntBits(resource.scale()),
+                        ModelCacheCodecs.IR_ANIMATION, () -> IrAnimatrix.read(resource.asset(), resource.scale())));
+            } catch (IOException | RuntimeException exception) {
+                textures.incomplete = true;
+                LOGGER.warn("IR {}: animation {} cannot be loaded: {}", source.model(), resource.asset(), exception.getMessage());
+                resources.put(resource, null);
+            }
+        }
+        return resources.get(resource);
+    }
+
+    // The mesh is shared by every definition. A single non-rigid binding rules out that object for all of them.
+    BitSet fixedBodyParts(ModelSource source, List<ModelPart> parts, List<IrModelComponent> components,
+                          Set<IrVehicleDefinition> definitions) {
+        var excluded = new HashSet<String>();
+        for (var component : components) excluded.addAll(component.objects());
+        for (var definition : definitions) {
+            excluded.addAll(definition.lighting().objects().keySet());
+            for (var animation : definition.animations()) {
+                var data = loadAnimation(source, new Resource(animation.asset(), source.scale()));
+                if (data == null) return new BitSet();
+                excluded.addAll(data.groups().keySet());
+            }
+        }
+        var fixed = new BitSet(parts.size());
+        for (var part : parts) {
+            String name = part.name();
+            if (!part.visible() || excluded.contains(name) || IrModelComponents.role(name) != VehiclePartRole.BODY
+                    || IrModelComponents.isControl(name) || IrModelComponents.isReadout(name)
+                    || name.equals("INTERIOR") || IrModelComponents.token(name, "INTERIOR")) continue;
+            fixed.set(part.index());
+        }
+        return fixed;
+    }
 
     static Map<String, IrModelComponent> componentsByName(List<IrModelComponent> components) {
         var namedComponents = new HashMap<String, IrModelComponent>();
@@ -138,16 +177,7 @@ final class IrModelPreparer {
                 if (pantographControl(definition, animation.controlGroup())
                         || pantograph(animationPath.substring(animationPath.lastIndexOf('/') + 1))) pantographTracks.add(i);
                 var resource = new Resource(animation.asset(), source.scale());
-                if (!resources.containsKey(resource)) {
-                    try {
-                        resources.put(resource, cache.load(animation.asset(), "animation", "srt:" + Float.floatToIntBits(source.scale()),
-                                ModelCacheCodecs.IR_ANIMATION, () -> IrAnimatrix.read(animation.asset(), source.scale())));
-                    } catch (IOException | RuntimeException exception) {
-                        LOGGER.warn("IR {}: animation {} cannot be loaded: {}", source.model(), animation.asset(), exception.getMessage());
-                        resources.put(resource, null);
-                    }
-                }
-                var data = resources.get(resource);
+                var data = loadAnimation(source, resource);
                 if (data == null) continue;
                 frames.put(i, data);
                 var matched = new boolean[data.tracks().size()];
@@ -202,6 +232,7 @@ final class IrModelPreparer {
                 if (key.lighting() != null && key.lighting().flare() != null && key.lighting().flare().enabled()) {
                     try { flareTexture = textures.flare(key.lighting().flare().texture()); }
                     catch (IOException | RuntimeException exception) {
+                        textures.incomplete = true;
                         LOGGER.warn("IR {}: disabling flare texture {}: {}", source.model(),
                                 key.lighting().flare().texture(), exception.getMessage());
                     }

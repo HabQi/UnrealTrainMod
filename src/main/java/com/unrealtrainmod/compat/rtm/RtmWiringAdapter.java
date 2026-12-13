@@ -62,8 +62,10 @@ final class RtmWiringAdapter {
                 if (textures.putIfAbsent(material, texture) != null) throw new IOException("Duplicate material: " + material);
             }
             String script = GsonHelper.getAsString(model, "rendererPath", "");
+            // Connector scripts are optional client visuals. A missing script can still use the static model.
             @SuppressWarnings("null") // An absent renderer path is the empty string.
-            var renderer = script.isBlank() ? null : archive.resolve(prefix, script);
+            var renderer = script.isBlank() ? null : wire ? archive.resolve(prefix, script)
+                    : new PackageAsset(archive.path(), PackageArchive.resourceEntry(prefix, script));
             var scriptPolicy = wire ? RtmScriptProfiles.wire(prefix, asset, renderer) : WiringScriptPolicy.NATIVE;
             if (wire && renderer != null && model.has("utmWireScript")) {
                 var options = GsonHelper.getAsJsonObject(model, "utmWireScript");

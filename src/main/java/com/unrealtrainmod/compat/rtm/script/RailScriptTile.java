@@ -28,6 +28,10 @@ public final class RailScriptTile {
         property = new Property(railModel == null ? "" : railModel);
     }
 
+    public static RailScriptTile getRailFromCoordinates(ConnectorScriptTile.World world, double x, double y, double z, int minimumY) {
+        return world.railBelow(BlockPos.containing(x, y, z), minimumY);
+    }
+
     void turnout(RailTurnoutView view) {
         railSwitch = new RailScriptSwitch(view);
         var origin = view.origin();

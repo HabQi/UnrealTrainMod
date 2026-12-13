@@ -32,7 +32,7 @@ public final class ClientPayloadHandlers {
             if (stack.is(UnrealTrainMod.TURNOUT_BUILDER.get())) {
                 minecraft.setScreen(new TurnoutSettingsScreen(slot, dimension, ModAttachments.turnoutType(player)));
             } else if (stack.is(UnrealTrainMod.RAIL_PLACER.get())) {
-                minecraft.setScreen(new RailModelScreen(slot, stack, dimension, ModAttachments.chosenTurnoutType(player)));
+                minecraft.setScreen(new RailModelScreen(slot, stack, dimension));
             }
         }
         if (event.getLevel().isClientSide && event.getEntity() == minecraft.player && minecraft.screen == null

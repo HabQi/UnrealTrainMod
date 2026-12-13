@@ -10,7 +10,9 @@ import com.unrealtrainmod.resource.PackageAsset;
 import java.io.IOException;
 import java.util.BitSet;
 import java.util.EnumSet;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import org.slf4j.LoggerFactory;
 
 /** Reload-local descriptions only; decoded auxiliary pixels never remain in a source. */
@@ -26,6 +28,23 @@ public sealed interface PbrSource permits PbrSource.Files, PbrSource.Resources, 
     NativeImage read(Channel channel, int defaultPixel);
 
     record FileKey(PackageAsset normal, PackageAsset specular, int width, int height) {}
+
+    /** Rebind vehicle ZIP recipes without carrying channel failures into another resource generation. */
+    final class PackageReload {
+        private final Map<FileKey, Files> files = new HashMap<>();
+
+        public PbrSource copy(PbrSource source) {
+            return switch (source) {
+                case null -> null;
+                case Files file -> files.computeIfAbsent(file.key, Files::new);
+                case LightMerge light -> new LightMerge(light.width(), light.height(), copy(light.head()),
+                        copy(light.tail()), light.tailPixels());
+                case Atlas atlas -> new Atlas(atlas.width(), atlas.height(), atlas.tiles().stream()
+                        .map(tile -> new Tile(copy(tile.source()), tile.x(), tile.y())).toList());
+                case Resources ignored -> throw new IllegalArgumentException("Resource manager textures cannot outlive a reload");
+            };
+        }
+    }
 
     /** Pack resources remain lazy, just like ZIP auxiliary channels; base pixels have separate ownership. */
     final class Resources implements PbrSource {

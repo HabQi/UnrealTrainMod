@@ -13,7 +13,7 @@ import org.joml.Matrix3f;
 import org.joml.Matrix4f;
 import org.joml.Vector3f;
 
-/** Transactional part and immediate-quad output for a single wire callback. */
+/** Transactional part and immediate-quad output for a wiring callback. */
 final class WireDrawContext extends ScriptMatrixContext {
     private final WiringModelManager.Model model;
     private final int pass;
@@ -23,10 +23,26 @@ final class WireDrawContext extends ScriptMatrixContext {
     private int light = -1;
     private boolean directionalLighting = true;
     WireDrawContext(PoseStack pose, WiringModelManager.Model model, int pass) { super(pose); this.model = model; this.pass = pass; }
+    static List<Integer> passes(WiringModelManager.Model model) {
+        var stages = new java.util.TreeSet<Integer>();
+        stages.add(0);
+        stages.add(pass(model, model.firstTexture()));
+        for (var batch : model.batches()) stages.add(pass(model, batch.material()));
+        return List.copyOf(stages);
+    }
+    private static int pass(WiringModelManager.Model model, WiringGeometry.Material material) {
+        if (model.definition().wire()) return material.pass();
+        return material.light() ? RenderPass.LIGHT.id : material.translucent() ? RenderPass.TRANSPARENT.id : RenderPass.NORMAL.id;
+    }
     void parts(List<String> names) {
-        var selected = model.batches().stream().filter(b -> names.stream().anyMatch(n -> n.strip().equalsIgnoreCase(b.part().strip()))).toList();
-        for (var batch : selected) if (batch.material().pass() == pass) output.add(new WiringGeometry.Draw(batch,
-                new Matrix4f(pose.last().pose()), new Matrix3f(pose.last().normal()), drawLight()));
+        for (var batch : model.batches()) {
+            if (pass(model, batch.material()) != pass) continue;
+            for (String name : names) if (name.strip().equalsIgnoreCase(batch.part().strip())) {
+                output.add(new WiringGeometry.Draw(batch, new Matrix4f(pose.last().pose()),
+                        new Matrix3f(pose.last().normal()), drawLight()));
+                break;
+            }
+        }
     }
     void repeat(Vec3 target, boolean sag, Parts parts, WireShape.Filter filter) {
         var selected = model.batches().stream().filter(b -> b.material().pass() == pass && (parts == null
@@ -49,7 +65,7 @@ final class WireDrawContext extends ScriptMatrixContext {
     int end() {
         if (!drawing || quadVertices.size() % 4 != 0) throw new IllegalStateException("Incomplete tessellator quads");
         drawing = false; int count = quadVertices.size();
-        if (count == 0 || model.firstTexture().pass() != pass) { quadVertices.clear(); return count; }
+        if (count == 0 || pass(model, model.firstTexture()) != pass) { quadVertices.clear(); return count; }
         var vertices = new float[count * 8]; var colors = new int[count]; var indices = new int[count / 4 * 6];
         for (int start = 0; start < count; start += 4) {
             var a = quadVertices.get(start); var b = quadVertices.get(start + 1); var c = quadVertices.get(start + 2);
@@ -65,7 +81,7 @@ final class WireDrawContext extends ScriptMatrixContext {
             int index = start / 4 * 6;
             int[] order = {0, 1, 2, 0, 2, 3}; for (int i = 0; i < 6; i++) indices[index + i] = start + order[i];
         }
-        var batch = new WiringGeometry.Batch("", model.firstTexture(), new IndexedMesh(vertices, colors, indices));
+        var batch = new WiringGeometry.Batch("", model.firstTexture(), new IndexedMesh(vertices, colors, indices), !model.definition().wire());
         output.add(new WiringGeometry.Draw(batch, new Matrix4f(pose.last().pose()), new Matrix3f(pose.last().normal()), drawLight()));
         quadVertices.clear(); return count;
     }

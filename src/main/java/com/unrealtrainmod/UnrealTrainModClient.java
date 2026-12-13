@@ -6,6 +6,7 @@
 package com.unrealtrainmod;
 
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.IrSmokeSprites;
 import com.unrealtrainmod.client.TrainDrivingClient;
 import com.unrealtrainmod.client.TrainPassengerPoseClient;
 import com.unrealtrainmod.client.TrainWalkingClient;
@@ -13,6 +14,7 @@ import com.unrealtrainmod.client.TrainPoseClient;
 import com.unrealtrainmod.client.VehicleSmoke;
 import com.unrealtrainmod.client.ClientButtonTextureManager;
 import com.unrealtrainmod.client.ClientModelManager;
+import com.unrealtrainmod.client.VehicleInteriorBrightness;
 import com.unrealtrainmod.client.ClientThumbnailManager;
 import com.unrealtrainmod.client.PlacedModelRenderer;
 import com.unrealtrainmod.client.TrainEntityRenderer;
@@ -44,10 +46,12 @@ import net.neoforged.fml.ModContainer;
 import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
+import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RegisterShadersEvent;
+import net.neoforged.neoforge.client.event.RegisterSpriteSourceTypesEvent;
 import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
@@ -57,6 +61,11 @@ import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsE
 @Mod(value = UnrealTrainMod.MODID, dist = Dist.CLIENT)
 @EventBusSubscriber(modid = UnrealTrainMod.MODID, value = Dist.CLIENT)
 public class UnrealTrainModClient {
+    @SubscribeEvent
+    static void registerSpriteSources(RegisterSpriteSourceTypesEvent event) {
+        event.register(ClientModelManager.id("ir_smoke"), IrSmokeSprites.TYPE);
+    }
+
     @SubscribeEvent
     static void registerItemGeometry(ModelEvent.RegisterGeometryLoaders event) {
         event.register(ClientModelManager.id("cached_obj"), new CachedObjLoader());
@@ -109,6 +118,11 @@ public class UnrealTrainModClient {
     }
 
     @SubscribeEvent
+    static void loadClientConfig(ModConfigEvent.Loading event) {
+        if (event.getConfig().getSpec() == ClientConfig.SPEC) ClientConfig.migrateQualityDefaults();
+    }
+
+    @SubscribeEvent
     static void registerReloadListeners(RegisterClientReloadListenersEvent event) {
         com.unrealtrainmod.client.GpuMemory.detect();
         com.unrealtrainmod.client.compat.iris.IrisPbrBridge.initialize();
@@ -126,6 +140,7 @@ public class UnrealTrainModClient {
         com.unrealtrainmod.client.wiring.WiringClient.register(NeoForge.EVENT_BUS);
         com.unrealtrainmod.client.blueprint.BlueprintClient.register(NeoForge.EVENT_BUS);
         container.registerConfig(ModConfig.Type.CLIENT, ClientConfig.SPEC);
+        VehicleInteriorBrightness.load();
         // Expose the client configuration in the Mods screen.
         container.registerExtensionPoint(IConfigScreenFactory.class, ModConfigScreen::new);
         NeoForge.EVENT_BUS.addListener(UnrealTrainModClient::onGameShuttingDown);
@@ -229,6 +244,7 @@ public class UnrealTrainModClient {
     }
 
     private static void onGameShuttingDown(GameShuttingDownEvent event) {
+        com.unrealtrainmod.client.RenderDiagnostics.stop();
         com.unrealtrainmod.client.wiring.WiringClient.clear();
         com.unrealtrainmod.client.wiring.WiringModelManager.INSTANCE.close();
         VehicleSoundManager.INSTANCE.clear();

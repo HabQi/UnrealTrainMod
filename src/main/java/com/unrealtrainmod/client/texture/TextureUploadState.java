@@ -3,6 +3,7 @@ package com.unrealtrainmod.client.texture;
 
 import com.mojang.blaze3d.platform.GlStateManager;
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.unrealtrainmod.client.RenderDiagnostics;
 import org.lwjgl.opengl.GL11;
 
 /** NativeImage uploads change context-wide unpack parameters, including the source row offset. */
@@ -21,5 +22,12 @@ public final class TextureUploadState implements AutoCloseable {
         GlStateManager._pixelStore(GL11.GL_UNPACK_SKIP_PIXELS, skipPixels);
         RenderSystem.activeTexture(active);
         RenderSystem.bindTexture(bound);
+        if (RenderDiagnostics.sampling()) {
+            RenderDiagnostics.check("texture2D", bound, GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D));
+            RenderDiagnostics.check("alignment", alignment, GL11.glGetInteger(GL11.GL_UNPACK_ALIGNMENT));
+            RenderDiagnostics.check("rowLength", rowLength, GL11.glGetInteger(GL11.GL_UNPACK_ROW_LENGTH));
+            RenderDiagnostics.check("skipRows", skipRows, GL11.glGetInteger(GL11.GL_UNPACK_SKIP_ROWS));
+            RenderDiagnostics.check("skipPixels", skipPixels, GL11.glGetInteger(GL11.GL_UNPACK_SKIP_PIXELS));
+        }
     }
 }

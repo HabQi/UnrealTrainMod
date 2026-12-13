@@ -4,7 +4,6 @@
  */
 package com.unrealtrainmod.client;
 
-import com.unrealtrainmod.client.track.RailSelection;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.unrealtrainmod.UnrealTrainMod;
@@ -23,7 +22,6 @@ import com.unrealtrainmod.model.ContactFaceEliminator;
 import com.unrealtrainmod.model.MqoParser;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.ResourceIds;
-import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.track.model.RailDefinition;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
@@ -102,10 +100,6 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
                 ? button : request(new Key(Kind.VEHICLE, definition.id()));
     }
 
-    public ListEntryImage railSelectionImage(RailSelection selection) {
-        return selection.rail() == null ? request(new Key(Kind.RAIL, selection.id())) : railImage(selection.rail());
-    }
-
     public ListEntryImage railImage(RailDefinition definition) {
         return definition.source().format() == RailDefinition.Format.IR_OBJ
                 ? request(new Key(Kind.RAIL, definition.id()))
@@ -134,26 +128,21 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
     public void onFramePost(RenderFrameEvent.Post event) {
         long current = generation;
         var minecraft = Minecraft.getInstance();
-        if (!ready || visible.isEmpty() || minecraft.getOverlay() != null) return;
+        if (!ready || visible.isEmpty() || minecraft.getOverlay() != null || GpuMemory.critical()) return;
         var key = visible.iterator().next();
-        boolean selectedPreview = false;
         if (minecraft.screen instanceof TrainModelScreen train) {
             if (train.previewPreparing()) return;
             // A displayed default livery already has the exact geometry and textures needed for capture.
             var id = train.defaultPreviewId();
             if (id != null) {
                 var selected = new Key(Kind.VEHICLE, id);
-                if (visible.contains(selected)) {
-                    key = selected;
-                    selectedPreview = true;
-                }
+                if (visible.contains(selected)) key = selected;
             }
         } else if (!(minecraft.screen instanceof RailModelScreen rail) || rail.previewPreparing()) return;
-        if (!GpuMemory.thumbnailAllowed(selectedPreview)) return;
         var entry = entries.get(key);
         try {
             var pixels = key.kind() == Kind.VEHICLE ? vehicles.capture(ClientModelManager.INSTANCE.model(key.id()))
-                    : rails.capture(ClientRailModelManager.INSTANCE.model(key.id()), NativeTurnoutCatalog.contains(key.id()));
+                    : rails.capture(key.id());
             if (pixels == null) return;
             if (!ready || generation != current) {
                 pixels.close();
@@ -197,7 +186,7 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
             configs.put(key, definition.config());
             var body = definition.parts().getFirst().source();
             if (body.format() == ModelSource.Format.IR_OBJ) irVehicles.add(key);
-            else if (decalOffset && body.rendererPath() == null) decalVehicles.add(key);
+            if (decalOffset && body.rendererPath() == null && body.cullFaces()) decalVehicles.add(key);
             if (definition.rollsign() != null) rollsignVehicles.add(key);
         }
         for (var definition : RailCatalog.all()) {
@@ -209,26 +198,6 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
         var preparedEntries = new LinkedHashMap<Key, Entry>();
         var images = new HashMap<Key, NativeImage>();
         try {
-            try {
-                String source = com.unrealtrainmod.client.track.NativeTurnoutModels.fingerprint(resources);
-                for (var id : NativeTurnoutCatalog.all()) {
-                    var key = new Key(Kind.RAIL, id);
-                    String layout = com.unrealtrainmod.track.model.NativeTurnoutCatalog.DOUBLE_SLIP_R11.equals(id)
-                            ? com.unrealtrainmod.client.track.NativeDoubleSlipRenderState.THUMBNAIL_RECIPE
-                            : com.unrealtrainmod.track.model.NativeTurnoutCatalog.SINGLE_CROSSOVER_R11.equals(id)
-                            ? com.unrealtrainmod.client.track.NativeCrossoverModels.SINGLE_RECIPE : com.unrealtrainmod.track.model.NativeTurnoutCatalog.SCISSORS_R11.equals(id)
-                            ? com.unrealtrainmod.client.track.NativeCrossoverModels.RECIPE : com.unrealtrainmod.track.model.NativeTurnoutCatalog.DIAMOND_R11.equals(id)
-                            ? com.unrealtrainmod.client.track.NativeDiamondModels.RECIPE : "native-turnout-balanced-switch-links-3";
-                    String digest = ResourceIds.hash(RECIPE + RAIL_CAPTURE_RECIPE + "\n" + id + "\n" + layout + "\n" + source);
-                    var entry = new Entry(ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "thumbnail/" + digest),
-                            directory.resolve(digest + ".png"));
-                    preparedEntries.put(key, entry);
-                    var image = read(entry.file(), sampleScale(Kind.RAIL));
-                    if (image != null) images.put(key, image);
-                }
-            } catch (IOException exception) {
-                LOGGER.warn("Cannot prepare native turnout thumbnail: {}", exception.getMessage());
-            }
             for (var config : configs.entrySet()) {
                 String fingerprint = fingerprint(config.getKey(), config.getValue().archive(), fingerprints);
                 if (fingerprint == null) continue;
@@ -239,24 +208,28 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
                     if (eliminateContactFaces) recipe += ":" + GpuMemory.textureSize();
                 } else if (config.getKey().kind() == Kind.VEHICLE) {
                     recipe += ":mqo-v" + MqoParser.VEHICLE_IMPORT_VERSION;
-                    if (decalVehicles.contains(config.getKey())) recipe += ":decals-1:" + GpuMemory.textureSize();
                 }
+                if (decalVehicles.contains(config.getKey())) recipe += ":decals-2:" + GpuMemory.textureSize();
                 if (config.getKey().kind() == Kind.VEHICLE) recipe += ModelMesh.VEHICLE_SLICE_RECIPE;
                 if (rollsignVehicles.contains(config.getKey())) recipe += ":rollsign-v1";
                 String digest = ResourceIds.hash(recipe + ":sample-scale=" + sampleScale + "\n"
                         + config.getKey().kind() + "\n" + config.getKey().id() + "\n"
                         + config.getValue().entry() + "\n" + fingerprint);
-                var entry = new Entry(ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "thumbnail/" + digest),
-                        directory.resolve(digest + ".png"));
-                preparedEntries.put(config.getKey(), entry);
-                var image = read(entry.file(), sampleScale);
-                if (image != null) images.put(config.getKey(), image);
+                prepareEntry(config.getKey(), digest, preparedEntries, images);
             }
             return new Prepared(current, Map.copyOf(preparedEntries), images);
         } catch (RuntimeException | Error exception) {
             images.values().forEach(NativeImage::close);
             throw exception;
         }
+    }
+
+    private void prepareEntry(Key key, String digest, Map<Key, Entry> entries, Map<Key, NativeImage> images) {
+        var entry = new Entry(ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "thumbnail/" + digest),
+                directory.resolve(digest + ".png"));
+        entries.put(key, entry);
+        var image = read(entry.file(), sampleScale(key.kind()));
+        if (image != null) images.put(key, image);
     }
 
     private static String fingerprint(Key key, Path archive, Map<Path, String> fingerprints) {
@@ -353,9 +326,7 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
     private static ListEntryImage upload(Key key, ResourceLocation id, NativeImage pixels) {
         float guiPixelsPerBlock = key.kind() == Kind.VEHICLE ? VEHICLE_GUI_PIXELS_PER_BLOCK * 0.85f : RAIL_GUI_PIXELS_PER_BLOCK;
         float scale = guiPixelsPerBlock / (PreviewRenderer.THUMBNAIL_PIXELS_PER_BLOCK * sampleScale(key.kind()));
-        var image = key.kind() == Kind.RAIL && NativeTurnoutCatalog.contains(key.id())
-                ? new ListEntryImage(id, pixels.getWidth(), pixels.getHeight())
-                : new ListEntryImage(id, pixels.getWidth(), pixels.getHeight(), scale);
+        var image = new ListEntryImage(id, pixels.getWidth(), pixels.getHeight(), scale);
         try (var state = new TextureUploadState()) {
             DynamicTexture texture;
             try { texture = new DynamicTexture(pixels); }

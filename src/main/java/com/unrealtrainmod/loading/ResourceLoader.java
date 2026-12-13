@@ -7,7 +7,6 @@ package com.unrealtrainmod.loading;
 import com.unrealtrainmod.compat.ir.IrPackageReader;
 import com.unrealtrainmod.compat.rtm.RtmPackageReader;
 import com.unrealtrainmod.resource.LoadReport;
-import com.unrealtrainmod.resource.PackageArchive;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.cache.ModelCache;
 import com.unrealtrainmod.track.model.RailCatalog;
@@ -32,8 +31,9 @@ public final class ResourceLoader {
     private ResourceLoader() {}
 
     public static void load(Path modsDirectory, Path configDirectory) {
-        try (var cache = new ModelCache("startup")) {
+        try (var cache = ModelCache.startup()) {
             load(modsDirectory, configDirectory, cache);
+            cache.publishStartupDigests();
         }
     }
 
@@ -46,10 +46,10 @@ public final class ResourceLoader {
         var wiring = new LinkedHashMap<ResourceLocation, com.unrealtrainmod.wiring.WiringDefinition>();
         var rtm = new RtmPackageReader(vehicles, rails, wiring, report, cache);
         var ir = new IrPackageReader(vehicles, rails, report, cache);
-        rtm.read(archives(rtmDirectory, report, true));
+        rtm.read(archives(rtmDirectory, report, true), cache.packages());
         for (var path : archives(irDirectory, report, false)) {
-            try (var archive = new PackageArchive(path)) {
-                ir.read(archive);
+            try {
+                ir.read(cache.packages().get(path));
             } catch (IOException | RuntimeException exception) {
                 report.archiveFailed(false, path, exception);
             }

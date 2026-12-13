@@ -7,6 +7,7 @@ package com.unrealtrainmod.client.compat.iris;
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.renderer.RenderBatch;
+import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.model.ModelLightLayer;
@@ -145,6 +146,15 @@ final class IrisBatch {
     }
 
     RenderType translucentType(int triangle) { return translucentType(triangle, 0); }
+
+    // A light batch has no mixed-material split. Its two slots hold the fill and original maps.
+    RenderType readyLightType(int temporal, boolean fill) {
+        if (!fill) return MaterialTexture.ready(batch.texture()) ? translucentType(false, temporal) : null;
+        if (!IrisMaterials.ready(batch.texture(), IrisMaterials.Mask.FILL)) return null;
+        if (blendTypes[temporal] == null) blendTypes[temporal] = IrisRenderTypes.get(
+                IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.FILL), batch.doubleSided(), true, false, temporal, true);
+        return blendTypes[temporal];
+    }
 
     RenderType translucentType(int triangle, int temporal) {
         return translucentType(split.get(triangle), temporal);

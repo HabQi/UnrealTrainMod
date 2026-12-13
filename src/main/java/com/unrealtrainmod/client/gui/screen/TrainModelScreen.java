@@ -9,8 +9,10 @@ import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.ClientModelManager;
 import com.unrealtrainmod.client.ClientThumbnailManager;
+import com.unrealtrainmod.client.VehicleInteriorBrightness;
 import com.unrealtrainmod.client.gui.base.BaseTrainScreen;
 import com.unrealtrainmod.client.gui.theme.GuiTheme;
+import com.unrealtrainmod.client.gui.widget.InteriorBrightnessSlider;
 import com.unrealtrainmod.client.gui.widget.TrainIconButton;
 import com.unrealtrainmod.client.gui.widget.TrainButton;
 import com.unrealtrainmod.compat.ir.IrTextureVariant;
@@ -54,6 +56,8 @@ public final class TrainModelScreen extends BaseTrainScreen {
     private EditBox search;
     private TrainListWidget<VehicleDefinition> list;
     private TrainPreviewWidget preview;
+    private InteriorBrightnessSlider brightness;
+    private TrainIconButton resetBrightness;
     private Button previousLivery, liveryButton, nextLivery;
     private List<IrTextureVariant> variants = List.of();
     private int liveryIndex;
@@ -103,6 +107,8 @@ public final class TrainModelScreen extends BaseTrainScreen {
         list.setRectangle(listWidth, Math.max(35, panelHeight - 112), left + gap, top + 56);
         preview.setRectangle(rightWidth, Math.max(30, panelHeight - (expanded ? 144 : 112)), rightX, top + 32);
         reset.setRectangle(24, 20, preview.getRight() - 28, preview.getY() + 4);
+        brightness.setRectangle(Math.min(InteriorBrightnessSlider.WIDTH, rightWidth - 58), 20, rightX + 4, preview.getY() + 4);
+        resetBrightness.setRectangle(20, 20, brightness.getRight() + 2, brightness.getY());
         int barWidth = Math.min(230, rightWidth - 8);
         int barX = rightX + (rightWidth - barWidth) / 2, barY = preview.getBottom() - 24;
         previousLivery.setRectangle(24, 20, barX, barY);
@@ -114,11 +120,15 @@ public final class TrainModelScreen extends BaseTrainScreen {
         addRenderableWidget(list);
         // Handle the overlay button before the preview, but draw it above the preview.
         addWidget(reset);
+        addWidget(brightness);
+        addWidget(resetBrightness);
         addWidget(previousLivery);
         addWidget(liveryButton);
         addWidget(nextLivery);
         addRenderableWidget(preview);
         addRenderableOnly(reset);
+        addRenderableOnly(brightness);
+        addRenderableOnly(resetBrightness);
         addRenderableOnly(previousLivery);
         addRenderableOnly(liveryButton);
         addRenderableOnly(nextLivery);
@@ -139,6 +149,9 @@ public final class TrainModelScreen extends BaseTrainScreen {
         search.setHint(Component.translatable("gui.unrealtrainmod.models.search"));
         search.setResponder(query -> { list.filter(query); updateApplyButton(); });
         preview = new TrainPreviewWidget(camera);
+        brightness = new InteriorBrightnessSlider();
+        resetBrightness = new TrainIconButton(0, 0, 20, Component.translatable("gui.unrealtrainmod.models.brightness_reset"),
+                TrainIconButton.Icon.RESET, brightness::reset);
         previousLivery = Button.builder(Component.literal("<"), button -> cycleLivery(-1))
                 .tooltip(Tooltip.create(Component.translatable("gui.unrealtrainmod.models.livery_previous"))).build(TrainButton::new);
         nextLivery = Button.builder(Component.literal(">"), button -> cycleLivery(1))
@@ -197,7 +210,14 @@ public final class TrainModelScreen extends BaseTrainScreen {
                 .append("   " + (liveryIndex + 1) + " / " + (variants.size() + 1));
         liveryButton.setMessage(label);
         liveryButton.setTooltip(Tooltip.create(label));
-        preview.setModel(selected == null ? null : selected.id(), liveryKey(), !variants.isEmpty());
+        var model = preview.setModel(selected == null ? null : selected.id(), liveryKey(), !variants.isEmpty());
+        brightness.visible = resetBrightness.visible = model != null;
+        if (model != null) {
+            boolean supported = model.instances().stream().flatMap(part -> part.model().batches().stream())
+                    .anyMatch(batch -> batch.lightLayer().emissive() && batch.opaqueLightCount() > 0);
+            brightness.select(selected.id(), supported);
+            resetBrightness.active = supported;
+        }
     }
 
     private void updateApplyButton() {
@@ -295,6 +315,7 @@ public final class TrainModelScreen extends BaseTrainScreen {
 
     @Override
     public void removed() {
+        VehicleInteriorBrightness.save();
         if (preview != null) preview.close();
         super.removed();
     }

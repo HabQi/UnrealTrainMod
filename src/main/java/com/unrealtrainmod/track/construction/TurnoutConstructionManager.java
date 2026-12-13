@@ -77,6 +77,11 @@ public final class TurnoutConstructionManager {
 
     public static boolean hasDraft(ServerPlayer player) { return SESSIONS.containsKey(player.getUUID()); }
 
+    public static TrackConstructionType draftType(ServerPlayer player) {
+        var session = SESSIONS.get(player.getUUID());
+        return session != null && session.matches(player) ? session.kind : null;
+    }
+
     public static void cancel(ServerPlayer player) { clear(player, Feedback.CANCELLED); }
 
     public static void openSettings(ServerPlayer player) {
@@ -239,7 +244,7 @@ public final class TurnoutConstructionManager {
             if (s.points.size() < s.kind.pointCount()) return s.validation = Feedback.TURNOUT_POINTS;
             if (s.modelId == null) return s.validation = Feedback.SELECT_MODEL;
             if (!RailCatalog.contains(s.modelId)) return s.validation = Feedback.MISSING_MODEL;
-            if (!RailCatalog.supportsTurnout(s.modelId, s.kind)) return s.validation = Feedback.TURNOUT_MODEL_MISMATCH;
+            if (!RailCatalog.selectable(s.modelId, false, s.kind)) return s.validation = Feedback.TURNOUT_MODEL_MISMATCH;
 
             var input = s.points.stream().map(selected -> {
                 var point = selected.endpoint();

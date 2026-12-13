@@ -13,6 +13,8 @@ import java.util.zip.ZipFile;
 /** An exact, case-sensitive entry in its owning package. No files are extracted. */
 public record PackageAsset(Path archive, String entry) {
     public InputStream open() throws IOException {
+        var session = PackageArchive.active();
+        if (session != null) return session.get(archive).open(entry);
         var zip = new ZipFile(archive.toFile());
         try {
             var file = zip.getEntry(entry);

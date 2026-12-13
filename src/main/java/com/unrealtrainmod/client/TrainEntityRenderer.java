@@ -85,6 +85,10 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
         super.render(entity, yaw, partialTick, pose, buffers, light);
     }
 
+    public static double reducedReturnDistance(double scale) {
+        return 64 * scale - ClientConfig.LOD_HYSTERESIS_BLOCKS;
+    }
+
     private Detail detail(TrainEntity entity, LoadedModel model) {
         if (TrainModelRenderer.forceFullDetail(entity)) {
             distant.remove(entity);
@@ -95,9 +99,8 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
         var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
         double distanceSquared = entity.getBoundingBox().distanceToSqr(camera.getPosition());
         double scale = GpuMemory.lod(false);
-        double reduced = 64 * scale;
+        double reduced = previous == Detail.REDUCED ? reducedReturnDistance(scale) : 64 * scale;
         double rigid = 32 * scale;
-        if (previous == Detail.REDUCED) reduced -= ClientConfig.LOD_HYSTERESIS_BLOCKS;
         if (previous != Detail.FULL) rigid -= ClientConfig.LOD_HYSTERESIS_BLOCKS;
         var detail = distanceSquared >= reduced * reduced ? Detail.REDUCED
                 : distanceSquared >= rigid * rigid ? Detail.RIGID : Detail.FULL;

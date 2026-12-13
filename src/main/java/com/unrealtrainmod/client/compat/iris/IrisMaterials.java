@@ -14,7 +14,7 @@ import net.minecraft.resources.ResourceLocation;
 
 /** Lazily derived alpha masks. The original package pixels and native backend are unchanged. */
 public final class IrisMaterials {
-    public enum Mask { OPAQUE, SOLID, BLEND, CLIPPED }
+    public enum Mask { OPAQUE, SOLID, BLEND, CLIPPED, FILL }
     private record Key(ResourceLocation texture, Mask mask) {}
     private static final Map<Key, ResourceLocation> TEXTURES = new HashMap<>();
     private static final java.util.Set<Key> FAILED = new java.util.HashSet<>();
@@ -61,15 +61,17 @@ public final class IrisMaterials {
     private static NativeImage masked(NativeImage source, Mask mask) {
         var pixels = new NativeImage(source.getWidth(), source.getHeight(), false);
         try {
+            var fill = mask == Mask.FILL ? new IrisLightFill(source) : null;
             for (int y = 0; y < source.getHeight(); y++) for (int x = 0; x < source.getWidth(); x++) {
                 int pixel = source.getPixelRGBA(x, y), alpha = pixel >>> 24;
                 int result = switch (mask) {
-                    case OPAQUE -> 255;
-                    case SOLID -> alpha == 255 ? 255 : 0;
-                    case BLEND -> alpha >= 26 && alpha < 255 ? alpha : 0;
-                    case CLIPPED -> alpha >= 26 ? alpha : 0;
+                    case OPAQUE -> pixel | 0xff000000;
+                    case SOLID -> alpha == 255 ? pixel : pixel & 0xffffff;
+                    case BLEND -> alpha >= 26 && alpha < 255 ? pixel : pixel & 0xffffff;
+                    case CLIPPED -> alpha >= 26 ? pixel : pixel & 0xffffff;
+                    case FILL -> fill.encode(pixel, x, y);
                 };
-                pixels.setPixelRGBA(x, y, (pixel & 0xffffff) | result << 24);
+                pixels.setPixelRGBA(x, y, result);
             }
             return pixels;
         } catch (RuntimeException | Error exception) { pixels.close(); throw exception; }

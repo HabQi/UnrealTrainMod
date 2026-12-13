@@ -47,6 +47,26 @@ public final class VehicleGeometryPool {
     private long sharedVertexBytes, sharedIndexBytes;
     private VehicleGeometryPool nativeCopies;
 
+    /** Frozen after base preparation, before LOD workers can extend the live pool. */
+    public static final class Index {
+        private final Map<Vertices, Map<Indices, IndexedMesh>> vertices = new HashMap<>();
+        private final Map<IndexedMesh, IndexedMesh> aliases;
+
+        private Index(VehicleGeometryPool pool) {
+            pool.vertices.forEach((key, variants) -> vertices.put(key, Map.copyOf(variants)));
+            aliases = Map.copyOf(pool.aliases);
+        }
+
+        VehicleGeometryPool newPool() {
+            var pool = new VehicleGeometryPool();
+            vertices.forEach((key, variants) -> pool.vertices.put(key, new HashMap<>(variants)));
+            pool.aliases.putAll(aliases);
+            return pool;
+        }
+    }
+
+    Index index() { return new Index(this); }
+
     // Exact-range fallback copies are discarded when the world or rendering backend changes.
     VehicleGeometryPool nativeCopies() {
         if (nativeCopies == null) nativeCopies = new VehicleGeometryPool();
@@ -56,8 +76,17 @@ public final class VehicleGeometryPool {
 
     public IndexedMesh canonical(IndexedMesh mesh) { return aliases.getOrDefault(mesh, mesh); }
 
+    // The same base batches already have canonical identities. Only upload blocks and ranges need rebuilding.
+    Layout restore(List<RenderBatch> batches) {
+        return layout(batches, false, true);
+    }
+
     // Reload preparation and LOD workers build layouts. Only the render thread touches upload state.
     synchronized Layout prepare(List<RenderBatch> batches, boolean nativeOnly) {
+        return layout(batches, nativeOnly, false);
+    }
+
+    private Layout layout(List<RenderBatch> batches, boolean nativeOnly, boolean indexed) {
         var sources = new LinkedHashMap<VertexSource, List<RenderBatch>>();
         for (var batch : batches) {
             var mesh = batch.mesh();
@@ -67,18 +96,18 @@ public final class VehicleGeometryPool {
         var ranges = new IdentityHashMap<RenderBatch, Range>();
         for (var source : sources.values()) {
             var original = source.getFirst().mesh();
-            var variants = vertices.computeIfAbsent(new Vertices(original), unused -> new HashMap<>());
+            var variants = indexed ? null : vertices.computeIfAbsent(new Vertices(original), unused -> new HashMap<>());
             var resolved = new IdentityHashMap<IndexedMesh, IndexedMesh>();
             var representatives = new LinkedHashMap<IndexedMesh, RenderBatch>();
             for (var batch : source) {
                 var mesh = batch.mesh();
                 if (resolved.containsKey(mesh)) continue;
-                var shared = variants.computeIfAbsent(new Indices(mesh.indices()), unused -> mesh);
+                var shared = indexed ? canonical(mesh) : variants.computeIfAbsent(new Indices(mesh.indices()), unused -> mesh);
                 resolved.put(mesh, shared);
                 meshes++;
                 if (shared != mesh) {
                     repeated++;
-                    if (!nativeOnly) aliases.put(mesh, shared);
+                    if (!indexed && !nativeOnly) aliases.put(mesh, shared);
                 }
                 representatives.putIfAbsent(shared, batch);
             }
@@ -138,6 +167,7 @@ public final class VehicleGeometryPool {
         private boolean previewOnly, full;
         private int owners;
         private ModelUploads.Task previewTask;
+        private long previewFrame;
         private ModelPreparation.Ticket<GpuModel.Prepared> pending;
         private GpuModel.Upload upload;
         private long generation;
@@ -152,6 +182,7 @@ public final class VehicleGeometryPool {
 
         void request(boolean preview, boolean source) {
             full |= source;
+            if (preview) previewFrame = ModelUploads.frame();
             if (!preview && previewOnly) {
                 if (previewTask != null) ModelUploads.promote(previewTask);
                 previewTask = null;
@@ -170,6 +201,10 @@ public final class VehicleGeometryPool {
                 long version = generation;
                 ModelUploads.Task task = () -> {
                     if (version != generation) return true;
+                    if (previewOnly && previewFrame < ModelUploads.frame() - 1) {
+                        releaseStorage();
+                        return true;
+                    }
                     if (!pending.ready()) return false;
                     try {
                         if (upload == null) upload = new GpuModel.Upload(pending.value());

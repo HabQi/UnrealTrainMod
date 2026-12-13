@@ -41,5 +41,10 @@ public final class VertexBufferBinding implements AutoCloseable {
             GlStateManager._glBindVertexArray(vao);
         }
         GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, array);
+        if (RenderDiagnostics.sampling()) {
+            RenderDiagnostics.check("vao", owner != null && owner.isInvalid() ? 0 : vao,
+                    GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING));
+            RenderDiagnostics.check("arrayBuffer", array, GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING));
+        }
     }
 }

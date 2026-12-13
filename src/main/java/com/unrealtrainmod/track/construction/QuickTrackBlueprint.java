@@ -19,7 +19,6 @@ import com.unrealtrainmod.track.block.TrackBlockManager;
 import com.unrealtrainmod.track.geometry.ParallelTrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackPose;
-import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.model.RailCatalog;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -85,7 +84,7 @@ final class QuickTrackBlueprint {
         var graph = blocks.graph();
         for (int index = 0; index < definition.tracks().size(); index++) {
             var ref = definition.tracks().get(index);
-            if (ref.railModel() == null || NativeTurnoutCatalog.contains(ref.railModel()) || RailCatalog.find(ref.railModel()) == null) {
+            if (!RailCatalog.ordinary(ref.railModel())) {
                 return failed("line_model@" + index, lines);
             }
             for (var line : lines) {

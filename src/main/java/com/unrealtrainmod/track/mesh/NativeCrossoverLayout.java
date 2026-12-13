@@ -1,7 +1,9 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.track.mesh;
 
+import com.unrealtrainmod.track.AssemblyPlacementGeometry;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
+import com.unrealtrainmod.track.construction.TrackConstructionType;
 import com.unrealtrainmod.track.geometry.*;
 import java.util.*;
 import net.minecraft.world.level.ChunkPos;
@@ -204,11 +206,10 @@ public record NativeCrossoverLayout(Kind kind, TrackVector origin, double scale,
     }
     public static NativeCrossoverLayout example() { return example(Kind.SCISSORS); }
     public static NativeCrossoverLayout example(Kind kind) {
-        var names = kind.paths;
-        var paths = new LinkedHashMap<String,List<TrackGeometry>>();
-        double[][][] points = {{{0,0},{0,32},{0,64},{0,96}},{{12,0},{12,32},{12,64},{12,96}},{{0,0},{0,32},{12,64},{12,96}},{{12,0},{12,32},{0,64},{0,96}}};
-        for (int i = 0; i < names.size(); i++) { var p = points[i]; paths.put(names.get(i),List.of(new BezierTrackGeometry(
-                new TrackPoint(p[0][0],p[0][1]),new TrackPoint(p[1][0],p[1][1]),new TrackPoint(p[2][0],p[2][1]),new TrackPoint(p[3][0],p[3][1]),new LinearGrade(0,0),1.435))); }
-        return build(new TrackAssemblyDefinition.Geometry(Map.of(),paths),1.435);
+        double length = 45, spacing = 5;
+        var points = List.of(new TrackVector(0, 0, 0), new TrackVector(0, 0, length),
+                new TrackVector(spacing, 0, 0), new TrackVector(spacing, 0, length));
+        var type = kind == Kind.SINGLE ? TrackConstructionType.SINGLE_CROSSOVER : TrackConstructionType.SCISSORS_CROSSOVER;
+        return build(AssemblyPlacementGeometry.create(type, points, 1.435, Collections.nCopies(4, null), 0), 1.435);
     }
 }

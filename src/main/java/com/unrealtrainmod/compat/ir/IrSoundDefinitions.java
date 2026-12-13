@@ -31,9 +31,9 @@ final class IrSoundDefinitions {
         String label = archive.path() + " " + GsonHelper.getAsString(json, "name");
         float ridingVolume = 0.75f;
         try {
-            ridingVolume = GsonHelper.getAsFloat(json, "sound_dampening_percentage", ridingVolume);
-            if (!Float.isFinite(ridingVolume) || ridingVolume < 0 || ridingVolume > 1) {
-                throw new IllegalArgumentException("expected a finite value within 0..1");
+            ridingVolume = IrVehicleAdapter.readFiniteFloat(json, "sound_dampening_percentage", ridingVolume);
+            if (ridingVolume < 0 || ridingVolume > 1) {
+                throw new IllegalArgumentException("expected a value within 0..1");
             }
         } catch (RuntimeException exception) {
             LOGGER.warn("IR {} sound_dampening_percentage: {}; using 0.75", label, exception.getMessage());
@@ -62,7 +62,8 @@ final class IrSoundDefinitions {
         } catch (RuntimeException exception) {
             LOGGER.warn("IR {} sounds.engine_pitch_range: {}; using 0.25", label, exception.getMessage());
         }
-        return new IrVehicleSounds(read(sounds.get("wheels"), archive, prefix, label + " sounds.wheels", 32),
+        String wheelField = sounds.has("wheels") ? "wheels" : "clack";
+        return new IrVehicleSounds(read(sounds.get(wheelField), archive, prefix, label + " sounds." + wheelField, 32),
                 read(sounds.get("idle"), archive, prefix, label + " sounds.idle", 80),
                 read(sounds.get("running"), archive, prefix, label + " sounds.running", 80),
                 read(sounds.get("horn"), archive, prefix, label + " sounds.horn", 128),

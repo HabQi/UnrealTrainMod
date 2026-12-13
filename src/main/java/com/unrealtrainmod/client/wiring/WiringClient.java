@@ -4,6 +4,8 @@ package com.unrealtrainmod.client.wiring;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
+import com.unrealtrainmod.client.compat.iris.IrisGeometryCache;
+import com.unrealtrainmod.compat.rtm.script.ConnectorScriptRuntime;
 import com.unrealtrainmod.compat.rtm.script.RtmScriptCache;
 import com.unrealtrainmod.compat.rtm.script.WireScriptRuntime;
 import com.unrealtrainmod.entity.ConnectorEntity;
@@ -43,6 +45,50 @@ public final class WiringClient {
         final Map<UUID, ConnectorData> nodes = new HashMap<>();
         final Map<UUID, WireData> wires = new HashMap<>();
     }
+    private static final class Connector implements AutoCloseable {
+        final WiringModelManager.Model model;
+        ConnectorScriptRuntime runtime;
+        ConnectorData pose;
+        long frame = -1;
+        List<WiringGeometry.Draw> draws;
+
+        Connector(WiringModelManager.Model model, ConnectorData node, boolean live) {
+            this.model = model;
+            try {
+                runtime = new ConnectorScriptRuntime(SCRIPTS, model, node, live);
+            } catch (Exception | LinkageError e) {
+                LoggerFactory.getLogger(WiringClient.class).warn("Unable to initialise connector script {} for {}: {}",
+                        model.definition().renderer(), model.definition().name(), e.getMessage());
+            }
+        }
+
+        List<WiringGeometry.Draw> render(ConnectorData node, long tick, float partial) {
+            if (runtime == null) {
+                WiringRenderStats.fallback("connector_script_failed");
+                return model.draws();
+            }
+            // Main and shadow passes must use the same callback result, even for stateful scripts.
+            long current = IrisGeometryCache.frame();
+            if (current == frame && java.util.Objects.equals(pose, node)) return draws;
+            frame = current;
+            pose = node;
+            var result = runtime.render(node, tick, partial);
+            WiringRenderStats.connectorScripts++;
+            if (result == null) {
+                close();
+                WiringRenderStats.fallback("connector_script_failed");
+                return model.draws();
+            }
+            draws = result;
+            return draws;
+        }
+
+        @Override public void close() {
+            if (runtime != null) runtime.close();
+            runtime = null;
+            draws = null;
+        }
+    }
     private static final class Span {
         WireScriptRuntime script;
         boolean attempted, failedGeometry;
@@ -54,7 +100,7 @@ public final class WiringClient {
         void close() { releaseShape(); if (script != null) script.close(); }
         void releaseShape() {
             if (shape == null) return;
-            var shared = SHAPES.get(shape); shared.references--; shared.lastUsed = com.unrealtrainmod.client.compat.iris.IrisGeometryCache.frame();
+            var shared = SHAPES.get(shape); shared.references--; shared.lastUsed = IrisGeometryCache.frame();
             shape = null;
         }
     }
@@ -62,7 +108,7 @@ public final class WiringClient {
     private static final class SharedShape {
         final List<WiringGeometry.Draw> draws;
         int references = 1;
-        long lastUsed = com.unrealtrainmod.client.compat.iris.IrisGeometryCache.frame();
+        long lastUsed = IrisGeometryCache.frame();
         SharedShape(List<WiringGeometry.Draw> draws) { this.draws = draws; }
     }
     private static final Map<ShapeKey, SharedShape> SHAPES = new HashMap<>();
@@ -71,6 +117,7 @@ public final class WiringClient {
     private static final Map<UUID, ConnectorData> NODES = new HashMap<>();
     private static final Map<UUID, WireData> WIRES = new HashMap<>();
     private static final Map<UUID, Span> SPANS = new HashMap<>();
+    private static final Map<UUID, Connector> CONNECTORS = new HashMap<>();
     private static final RtmScriptCache SCRIPTS = new RtmScriptCache();
     private static ConnectorData preview;
     private WiringClient() {}
@@ -126,11 +173,15 @@ public final class WiringClient {
                 CHUNKS.put(key, chunk); PENDING_CHUNKS.remove(key);
             }
             var previousWires = new HashSet<>(WIRES.keySet());
+            var previousNodes = new HashSet<>(CONNECTORS.keySet());
+            previousNodes.retainAll(NODES.keySet());
             NODES.clear(); WIRES.clear();
             for (var chunk : CHUNKS.values()) {
                 chunk.nodes.forEach((id, value) -> NODES.merge(id, value, (a, b) -> a.revision() >= b.revision() ? a : b));
                 WIRES.putAll(chunk.wires);
             }
+            previousNodes.removeAll(NODES.keySet());
+            previousNodes.forEach(WiringClient::releaseConnector);
             SPANS.entrySet().removeIf(e -> {
                 if (!previousWires.contains(e.getKey()) || WIRES.containsKey(e.getKey())) return false;
                 e.getValue().close(); return true;
@@ -161,6 +212,18 @@ public final class WiringClient {
         }
     }
 
+    public static List<WiringGeometry.Draw> connectorDraws(UUID id, WiringModelManager.Model model,
+            ConnectorData node, boolean live, long tick, float partial) {
+        if (model.definition().renderer() == null) return model.draws();
+        var connector = CONNECTORS.get(id);
+        if (connector == null || connector.model != model) {
+            if (connector != null) connector.close();
+            connector = new Connector(model, node, live);
+            CONNECTORS.put(id, connector);
+        }
+        return connector.render(node, tick, partial);
+    }
+
     public static List<WiringGeometry.Draw> wireDraws(UUID id, WiringModelManager.Model model,
             ConnectorData first, ConnectorData second, long tick, float partialTick) {
         var span = SPANS.computeIfAbsent(id, key -> new Span());
@@ -170,7 +233,7 @@ public final class WiringClient {
             if (shape.equals(span.shape)) return SHAPES.get(shape).draws;
             span.releaseShape();
             var cached = SHAPES.get(shape);
-            if (cached != null) { cached.references++; cached.lastUsed = com.unrealtrainmod.client.compat.iris.IrisGeometryCache.frame(); span.shape = shape; return cached.draws; }
+            if (cached != null) { cached.references++; cached.lastUsed = IrisGeometryCache.frame(); span.shape = shape; return cached.draws; }
         }
         if (!span.attempted) {
             span.attempted = true;
@@ -253,7 +316,14 @@ public final class WiringClient {
         out.addVertex(m, (float)target.x, (float)target.y, (float)target.z).setColor(0xFFFF00FF).setNormal((float)d.x, (float)d.y, (float)d.z);
     }
     static void trimShapes(long frame) { SHAPES.values().removeIf(shape -> shape.references == 0 && shape.lastUsed < frame - 120); }
-    public static void clearRuntimes() { SPANS.values().forEach(Span::close); SPANS.clear(); SHAPES.clear(); SCRIPTS.clear(); }
+    public static void clearRuntimes() {
+        CONNECTORS.values().forEach(Connector::close); CONNECTORS.clear();
+        SPANS.values().forEach(Span::close); SPANS.clear(); SHAPES.clear(); SCRIPTS.clear();
+    }
+    public static void releaseConnector(UUID id) {
+        var connector = CONNECTORS.remove(id);
+        if (connector != null) connector.close();
+    }
     public static void release(UUID id) { var span = SPANS.remove(id); if (span != null) span.close(); }
     public static void clear() { clearRuntimes(); WiringRenderCache.clear(); CHUNKS.clear(); PENDING_CHUNKS.clear(); NODES.clear(); WIRES.clear(); preview = null; }
     private static void unload(LevelEvent.Unload e) { if (e.getLevel().isClientSide()) clear(); }
