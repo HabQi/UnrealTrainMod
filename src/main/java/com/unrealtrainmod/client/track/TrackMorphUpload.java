@@ -108,7 +108,8 @@ final class TrackMorphUpload implements AutoCloseable {
                 : Math.min(8192, data.colors.length - offset) * 4;
         if (iris && phase == 0) size = Math.min(data.colors.length - offset / stride, ModelUploads.SLICE_BYTES / stride / 3 * 3) * stride;
         int amount = size;
-        return ModelUploads.run(amount, () -> {
+        if (buffer == null) allocation = (long)data.colors.length * (stride + 4) + (iris ? 0 : data.indices.capacity());
+        return ModelUploads.run(amount, buffer == null ? allocation : 0, () -> {
             try (var binding = new VertexBufferBinding()) {
                 if (buffer == null) initialize(data, stride);
                 if (phase == 0) {
@@ -138,7 +139,6 @@ final class TrackMorphUpload implements AutoCloseable {
         }) && phase == 3;
     }
     private void initialize(Prepared data, int stride) {
-        allocation = (long)data.colors.length * (stride + 4) + (iris ? 0 : data.indices.capacity());
         reservation = new GpuResidency.Reservation(allocation, false);
         buffer = new TrackPageBuffer(iris, data.colors.length);
         try (var bytes = new ByteBufferBuilder(stride * 3)) {

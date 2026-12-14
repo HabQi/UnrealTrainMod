@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.compat.iris;
 
 import com.mojang.blaze3d.systems.RenderSystem;
+import com.unrealtrainmod.client.RenderDiagnostics;
 import com.unrealtrainmod.client.VehicleInteriorBrightness;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -14,13 +15,15 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.resources.ResourceLocation;
 import org.joml.Matrix4f;
 import org.lwjgl.opengl.GL;
+import org.slf4j.LoggerFactory;
 
-/** Draw cached vehicle transparency after Iris has copied opaque depth and finished deferred lighting. */
+/** Replay cached vehicle surfaces in the pack's entity stage, before or after deferred lighting. */
 public final class IrisTranslucentQueue {
     private static final class Draw {
         private IrisGeometryCache.Mesh mesh;
         private RenderType type;
         private IrisBatch lamp;
+        private boolean emissive;
         private int temporal;
         private Matrix4f view;
         private int light, opaqueLightCount;
@@ -53,6 +56,9 @@ public final class IrisTranslucentQueue {
         private final List<List<Draw>> materialLists = new ArrayList<>();
         private final List<Draw> lights = new ArrayList<>();
         private final List<Draw> backgroundLights = new ArrayList<>();
+        private Batch windows;
+        private int glassGroups;
+        private boolean separateGlass;
         private int drawCount, materialCount, remainingLights;
         private float brightness;
 
@@ -68,14 +74,17 @@ public final class IrisTranslucentQueue {
             return draw;
         }
 
-        void add(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f view, int light) {
+        void add(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f view, int light, boolean emissive) {
             var group = materials.get(type);
             if (group == null) {
                 if (materialCount == materialLists.size()) materialLists.add(new ArrayList<>());
                 group = materialLists.get(materialCount++);
                 materials.put(type, group);
+                if (!emissive) glassGroups++;
             }
-            group.add(next(mesh, type, view, light));
+            var draw = next(mesh, type, view, light);
+            draw.emissive = emissive;
+            group.add(draw);
         }
 
         void addLight(IrisGeometryCache.Mesh mesh, IrisBatch lamp, int temporal, Matrix4f view, int light) {
@@ -89,14 +98,15 @@ public final class IrisTranslucentQueue {
             if (opaqueLightCount != 0) {
                 backgroundLights.add(draw);
                 hasBackgroundLights = true;
+                if (windows != null) hasLitWindows = true;
             }
         }
 
         private void drawBackgroundLights(IrisEmissivePass.Background mode) {
             if (backgroundLights.isEmpty()) return;
-            if (mode.usesFill() && brightness == 0) return;
+            if (brightness == 0 && (mode.usesModelBrightness() || mode.usesFill())) return;
             float blendGain = 1;
-            if (mode == IrisEmissivePass.Background.MODEL_FILL) {
+            if (mode.usesModelBrightness()) {
                 IrisEmissivePass.setInteriorBrightness(brightness);
             } else if (mode == IrisEmissivePass.Background.FILL && brightness != 1 && GL.getCapabilities().OpenGL40) {
                 // Legacy shaders can add at most one more pass with a blend factor in [0, 1].
@@ -104,29 +114,53 @@ public final class IrisTranslucentQueue {
             }
             for (var draw : backgroundLights) draw.prepareLight(mode.usesFill());
             IrisCompat.restoreTrackIdentity(identity);
-            try (var metrics = IrisRenderStats.beginTranslucentDraw(); var scope = IrisDrawScope.backgroundLight(blendGain)) {
+            // Packs without a background pass use their native entity targets and the original lamp map.
+            boolean nativeLight = mode == IrisEmissivePass.Background.NONE;
+            try (var metrics = IrisRenderStats.beginTranslucentDraw();
+                 var scope = nativeLight ? IrisDrawScope.entity() : IrisDrawScope.backgroundLight(blendGain)) {
                 for (var draw : backgroundLights) {
                     if (draw.type == null) continue;
                     scope.drawCachedRange(draw.mesh, draw.mesh.firstVertex, draw.opaqueLightCount,
                             draw.type, draw.view, projection, draw.light);
-                    IrisRenderStats.lightGpu(draw.opaqueLightCount / 3);
+                    if (nativeLight || scope.hasBackgroundTarget()) IrisRenderStats.lightGpu(draw.opaqueLightCount / 3);
+                    if (nativeLight) windows.separateGlass = true;
+                }
+            }
+        }
+
+        private void drawGlass() {
+            IrisCompat.restoreTrackIdentity(identity);
+            try (var metrics = IrisRenderStats.beginTranslucentDraw(); var scope = IrisDrawScope.entity()) {
+                drawMaterials(scope, true);
+            }
+        }
+
+        private void drawMaterials(IrisDrawScope scope, boolean glassPass) {
+            for (var material : materials.values()) {
+                // Emissive and ordinary surfaces have distinct RenderTypes.
+                boolean glass = separateGlass && !material.getFirst().emissive;
+                if (glass != glassPass) continue;
+                for (var draw : material) {
+                    scope.drawCached(draw.mesh, draw.type, draw.view, projection, draw.light);
+                    IrisRenderStats.gpu(draw.mesh.vertices / 3);
                 }
             }
         }
 
         private void draw(boolean background) {
-            if (materials.isEmpty() && (background ? remainingLights == 0 : lights.isEmpty())) return;
+            boolean split = background || windows != null;
+            boolean noMaterials = separateGlass ? glassGroups == materialCount : materials.isEmpty();
+            if (noMaterials && (split ? remainingLights == 0 : lights.isEmpty())) return;
             for (var draw : lights) {
-                if (!background || draw.opaqueLightCount < draw.mesh.vertices) draw.prepareLight(false);
+                // The early native draw already prepared the same texture for both ranges.
+                if (!background && split && draw.opaqueLightCount != 0) continue;
+                if (!split || draw.opaqueLightCount < draw.mesh.vertices) draw.prepareLight(false);
             }
             IrisCompat.restoreTrackIdentity(identity);
             try (var metrics = IrisRenderStats.beginTranslucentDraw(); var scope = IrisDrawScope.entity()) {
-                for (var material : materials.values()) for (var draw : material) {
-                    scope.drawCached(draw.mesh, draw.type, draw.view, projection, draw.light);
-                    IrisRenderStats.gpu(draw.mesh.vertices / 3);
-                }
+                drawMaterials(scope, false);
                 for (var draw : lights) {
-                    int skipped = background ? draw.opaqueLightCount : 0;
+                    int skipped = split ? draw.opaqueLightCount : 0;
                     int vertices = draw.mesh.vertices - skipped;
                     if (vertices == 0 || draw.type == null) continue;
                     scope.drawCachedRange(draw.mesh, draw.mesh.firstVertex + skipped, vertices,
@@ -142,14 +176,17 @@ public final class IrisTranslucentQueue {
             lights.clear();
             backgroundLights.clear();
             for (int i = 0; i < drawCount; i++) draws.get(i).clear();
-            drawCount = materialCount = remainingLights = 0;
+            windows = null;
+            separateGlass = false;
+            drawCount = materialCount = glassGroups = remainingLights = 0;
         }
     }
 
     private static final ArrayList<Batch> BATCHES = new ArrayList<>();
     private static final int[] DRAW_IDENTITY = new int[3];
     private static int batchCount;
-    private static boolean hasBackgroundLights;
+    private static boolean hasBackgroundLights, hasLitWindows;
+    private static Boolean separateEntityDraws;
     // The entity shader may differ during opaque and shadow passes. Only sample it here.
     private static IrisEmissivePass.Background lastBackground = IrisEmissivePass.Background.NONE;
 
@@ -157,15 +194,48 @@ public final class IrisTranslucentQueue {
 
     private IrisTranslucentQueue() {}
 
-    static Batch begin() { return begin(null); }
+    static Batch begin() { return begin(null, null); }
 
-    static Batch begin(ResourceLocation modelId) {
+    static Batch begin(ResourceLocation modelId, Batch windows) {
         if (batchCount == BATCHES.size()) BATCHES.add(new Batch());
         var batch = BATCHES.get(batchCount);
+        batch.windows = windows != null && windows.glassGroups > 0 ? windows : null;
         batch.brightness = modelId == null ? 1 : VehicleInteriorBrightness.percent(modelId) / 100f;
         batch.capture();
         batchCount++;
         return batch;
+    }
+
+    private static void drawNativeLightsAndGlass() {
+        boolean ready = false;
+        for (int i = 0; i < batchCount; i++) {
+            var batch = BATCHES.get(i);
+            if (batch.windows == null || batch.backgroundLights.isEmpty()) continue;
+            batch.drawBackgroundLights(IrisEmissivePass.Background.NONE);
+            ready |= batch.windows.separateGlass;
+        }
+        if (!ready) return;
+        for (int i = 0; i < batchCount; i++) {
+            var batch = BATCHES.get(i);
+            if (batch.separateGlass) batch.drawGlass();
+        }
+    }
+
+    // Match Iris's own entity batching. A pack with no separate translucent program needs
+    // the vehicle in its G-buffer before the opaque depth copy and deferred lighting.
+    public static boolean separateEntityDraws() {
+        if (separateEntityDraws == null) {
+            try {
+                var settings = Class.forName("net.irisshaders.iris.shaderpack.materialmap.WorldRenderingSettings");
+                var instance = settings.getField("INSTANCE").get(null);
+                separateEntityDraws = (boolean) settings.getMethod("shouldSeparateEntityDraws").invoke(instance);
+            } catch (ReflectiveOperationException exception) {
+                separateEntityDraws = true;
+                LoggerFactory.getLogger(IrisTranslucentQueue.class).warn(
+                        "Cannot read Iris entity staging, drawing after deferred lighting", exception);
+            }
+        }
+        return separateEntityDraws;
     }
 
     public static void draw() {
@@ -175,15 +245,24 @@ public final class IrisTranslucentQueue {
             try {
                 var mode = hasBackgroundLights ? IrisEmissivePass.background(
                         GameRenderer.getRendertypeEntityTranslucentEmissiveShader()) : IrisEmissivePass.Background.NONE;
-                if (hasBackgroundLights) lastBackground = mode;
+                if (hasBackgroundLights && lastBackground != mode) {
+                    if (RenderDiagnostics.enabled()) LoggerFactory.getLogger(IrisTranslucentQueue.class).info(
+                            "Iris background lights: mode={} separateEntityDraws={}", mode, separateEntityDraws());
+                    lastBackground = mode;
+                }
                 boolean background = mode != IrisEmissivePass.Background.NONE;
                 if (background) {
+                    RenderDiagnostics.mark("backgroundLights");
                     try {
                         for (int i = 0; i < batchCount; i++) BATCHES.get(i).drawBackgroundLights(mode);
                     } finally {
                         IrisEmissivePass.setInteriorBrightness(1);
                     }
+                } else if (hasLitWindows) {
+                    RenderDiagnostics.mark("nativeLightsAndGlass");
+                    drawNativeLightsAndGlass();
                 }
+                RenderDiagnostics.mark("translucentMaterials");
                 for (int i = 0; i < batchCount; i++) BATCHES.get(i).draw(background);
             } finally {
                 IrisCompat.restoreTrackIdentity(DRAW_IDENTITY);
@@ -197,13 +276,14 @@ public final class IrisTranslucentQueue {
     static void clear() {
         for (int i = 0; i < batchCount; i++) BATCHES.get(i).clear();
         batchCount = 0;
-        hasBackgroundLights = false;
+        hasBackgroundLights = hasLitWindows = false;
     }
 
     /** World and pipeline teardown also release the pooled workspace. Geometry belongs to its cache. */
     static void release() {
         clear();
         lastBackground = IrisEmissivePass.Background.NONE;
+        separateEntityDraws = null;
         IrisEmissivePass.clearBackgroundSupport();
         BATCHES.clear();
         BATCHES.trimToSize();

@@ -443,6 +443,7 @@ public final class IrisModelRenderer {
                     OpaqueCommand previous = null;
                     for (var draw : draws) {
                         var mesh = draw.solidGpu();
+                        mesh.markDraw();
                         if (previous != null && previous.draw.solidGpu().storage == mesh.storage
                                 && (long) previous.first + previous.vertices == mesh.firstVertex) {
                             previous.vertices += mesh.vertices;
@@ -1029,8 +1030,8 @@ public final class IrisModelRenderer {
         IrisRenderStats.submit(start);
         if (shadow) return;
         if (GpuMemory.transparency() == ClientConfig.TranslucentRenderMode.PERFORMANCE) {
-            drawStaticTranslucent(snapshot, buffers, temporal);
-            drawLightLayers(snapshot, buffers, temporal);
+            var windows = drawStaticTranslucent(snapshot, buffers, temporal);
+            drawLightLayers(snapshot, buffers, temporal, windows);
             return;
         }
         start = IrisRenderStats.clock();
@@ -1059,11 +1060,11 @@ public final class IrisModelRenderer {
         }
         IrisRenderStats.buffered(sorted.count);
         IrisRenderStats.submit(start);
-        drawLightLayers(snapshot, buffers, temporal);
+        drawLightLayers(snapshot, buffers, temporal, null);
     }
 
-    /** Shared local vertices are replayed in Iris's translucent phase; mixed alpha masks remain separate. */
-    private static void drawStaticTranslucent(Snapshot snapshot, MultiBufferSource buffers, int temporal) {
+    /** Replay shared local vertices in the pack's entity stage, keeping mixed alpha masks separate. */
+    private static IrisTranslucentQueue.Batch drawStaticTranslucent(Snapshot snapshot, MultiBufferSource buffers, int temporal) {
         long start = IrisRenderStats.clock();
         IrisTranslucentQueue.Batch queued = null;
         var writer = new IrisVertices();
@@ -1074,7 +1075,7 @@ public final class IrisModelRenderer {
                 var type = material.translucentType(true, temporal);
                 if (draw.solidGpu() != null) {
                     if (queued == null) queued = IrisTranslucentQueue.begin();
-                    queued.add(draw.solidGpu(), type, draw.view(), draw.light());
+                    queued.add(draw.solidGpu(), type, draw.view(), draw.light(), material.emissive);
                 } else {
                     var target = buffers.getBuffer(type);
                     for (int i = material.firstSolid; i < material.firstSolid + material.solidCount; i++) {
@@ -1087,7 +1088,7 @@ public final class IrisModelRenderer {
                 var type = material.translucentType(false, temporal);
                 if (draw.clippedGpu() != null) {
                     if (queued == null) queued = IrisTranslucentQueue.begin();
-                    queued.add(draw.clippedGpu(), type, draw.view(), draw.light());
+                    queued.add(draw.clippedGpu(), type, draw.view(), draw.light(), material.emissive);
                 } else {
                     var target = buffers.getBuffer(type);
                     for (int i = material.firstClipped; i < material.firstClipped + material.clippedCount; i++) {
@@ -1098,10 +1099,12 @@ public final class IrisModelRenderer {
             }
         }
         IrisRenderStats.submit(start);
+        return queued;
     }
 
     /** RTM light overlays use stable submission order; ordinary translucent triangles remain sorted above. */
-    private static void drawLightLayers(Snapshot snapshot, MultiBufferSource buffers, int temporal) {
+    private static void drawLightLayers(Snapshot snapshot, MultiBufferSource buffers, int temporal,
+                                        IrisTranslucentQueue.Batch windows) {
         long start = IrisRenderStats.clock();
         var writer = new IrisVertices();
         IrisTranslucentQueue.Batch queued = null;
@@ -1110,13 +1113,13 @@ public final class IrisModelRenderer {
             var batch = material.batch;
             if (!batch.isLightLayer()) continue;
             if (draw.lightGpu() != null) {
-                if (queued == null) queued = IrisTranslucentQueue.begin(snapshot.modelId);
+                if (queued == null) queued = IrisTranslucentQueue.begin(snapshot.modelId, windows);
                 queued.addLight(draw.lightGpu(), material, temporal, draw.view(), draw.light());
                 continue;
             }
             var target = buffers.getBuffer(material.translucentType(0, temporal));
             for (int i = batch.firstIndex(); i < batch.firstIndex() + batch.indexCount(); i++) {
-                writer.lightVertex(target, batch.mesh(), batch.mesh().indices()[i], draw.pose(), draw.light());
+                writer.vertex(target, batch.mesh(), batch.mesh().indices()[i], draw.pose(), draw.light(), false);
             }
             IrisRenderStats.lightBuffered(batch.indexCount() / 3);
         }

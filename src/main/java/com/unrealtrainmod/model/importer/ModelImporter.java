@@ -7,6 +7,7 @@ package com.unrealtrainmod.model.importer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.unrealtrainmod.compat.rtm.RtmBogieModel;
 import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.model.ModelTexture;
 import com.unrealtrainmod.model.ContactFaceEliminator;
@@ -110,7 +111,7 @@ public final class ModelImporter {
                 if (binding == null && !ir) binding = bindings.get("default");
                 if (binding != null) {
                     textures.put(material, binding);
-                } else if (!ir && warned.add(material.name())) {
+                } else if (source.format() == ModelSource.Format.MQO && warned.add(material.name())) {
                     LOGGER.warn("RTM {}: no texture for material '{}'; using white", source.model(), material.name());
                 }
             }
@@ -127,6 +128,8 @@ public final class ModelImporter {
             var imported = IrModelLoader.load(cache.packages().get(source.model().archive()), source.model());
             model = imported.model();
             bindings = imported.textures();
+        } else if (source.format() == ModelSource.Format.RTM_BOGIE) {
+            model = RtmBogieModel.build();
         } else {
             try (var input = MqoModelInput.open(source.model().open(), source.model().entry())) {
                 model = MqoParser.parseVehicle(input, StandardCharsets.UTF_8);

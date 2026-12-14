@@ -81,6 +81,8 @@ public sealed interface PbrSource permits PbrSource.Files, PbrSource.Resources, 
     }
 
     final class Files implements PbrSource {
+        // NativeImage stores RGBA as ABGR integers. Leave the height byte untouched.
+        private static final int FLAT_NORMAL_RGB = 0x00ff8080;
         private final FileKey key;
         private final EnumSet<Channel> failed = EnumSet.noneOf(Channel.class);
 
@@ -102,6 +104,7 @@ public sealed interface PbrSource permits PbrSource.Files, PbrSource.Resources, 
                     LoggerFactory.getLogger(PbrSource.class).info("Resized PBR texture {}: {}x{} -> {}x{} (nearest sampling)",
                             asset, width, height, key.width(), key.height());
                 }
+                if (channel == Channel.NORMAL) repairBlackNormals(image);
                 PbrStats.decoded();
                 return image;
             } catch (IOException | RuntimeException exception) {
@@ -113,6 +116,24 @@ public sealed interface PbrSource permits PbrSource.Files, PbrSource.Resources, 
             } catch (Error error) {
                 if (image != null) image.close();
                 throw error;
+            }
+        }
+
+        // Some exports leave whole triangles black next to flat tangent-space normals.
+        // Check each source before atlas padding or another material can supply the flat pixels.
+        private static void repairBlackNormals(NativeImage image) {
+            boolean black = false, flat = false;
+            int width = image.getWidth(), height = image.getHeight();
+            for (int y = 0; y < height; y++) {
+                for (int x = 0; x < width; x++) {
+                    int rgb = image.getPixelRGBA(x, y) & 0x00ffffff;
+                    if (rgb == 0) black = true;
+                    else if (rgb == FLAT_NORMAL_RGB) flat = true;
+                    if (black && flat) {
+                        image.applyToAllPixels(pixel -> (pixel & 0x00ffffff) == 0 ? pixel | FLAT_NORMAL_RGB : pixel);
+                        return;
+                    }
+                }
             }
         }
     }

@@ -38,6 +38,8 @@ import com.unrealtrainmod.client.track.ClientTurnoutConstruction;
 import com.unrealtrainmod.client.track.TurnoutConstructionRenderer;
 import com.unrealtrainmod.client.track.TrackWorldRenderer;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
+import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.GameShuttingDownEvent;
 import net.neoforged.api.distmarker.Dist;
@@ -48,6 +50,7 @@ import net.neoforged.fml.common.Mod;
 import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RegisterShadersEvent;
@@ -56,6 +59,8 @@ import net.neoforged.neoforge.client.event.RegisterKeyMappingsEvent;
 import net.neoforged.neoforge.client.event.ModelEvent;
 import net.neoforged.neoforge.client.extensions.common.IClientItemExtensions;
 import net.neoforged.neoforge.client.extensions.common.RegisterClientExtensionsEvent;
+
+import java.lang.management.ManagementFactory;
 
 // This class will not load on dedicated servers. Accessing client side code from here is safe.
 @Mod(value = UnrealTrainMod.MODID, dist = Dist.CLIENT)
@@ -144,6 +149,7 @@ public class UnrealTrainModClient {
         // Expose the client configuration in the Mods screen.
         container.registerExtensionPoint(IConfigScreenFactory.class, ModConfigScreen::new);
         NeoForge.EVENT_BUS.addListener(UnrealTrainModClient::onGameShuttingDown);
+        NeoForge.EVENT_BUS.addListener(UnrealTrainModClient::onLogin);
         NeoForge.EVENT_BUS.addListener(com.unrealtrainmod.client.track.NativeScissorsExport::register);
         NeoForge.EVENT_BUS.addListener(ActivationWarningOverlay::render);
         NeoForge.EVENT_BUS.addListener(TrainDebugOverlay::render);
@@ -241,6 +247,17 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(ClientTurnoutConstruction.INSTANCE::onLogout);
         NeoForge.EVENT_BUS.addListener(ClientTurnoutConstruction.INSTANCE::onClone);
         NeoForge.EVENT_BUS.addListener(TurnoutConstructionRenderer::render);
+    }
+
+    private static void onLogin(ClientPlayerNetworkEvent.LoggingIn event) {
+        boolean usingG1 = false;
+        for (var collector : ManagementFactory.getGarbageCollectorMXBeans()) {
+            String name = collector.getName();
+            if (name.startsWith("ZGC")) return;
+            if (name.startsWith("G1 ")) usingG1 = true;
+        }
+        String key = usingG1 ? "chat.unrealtrainmod.gc.g1" : "chat.unrealtrainmod.gc.other";
+        event.getPlayer().displayClientMessage(Component.translatable(key).withStyle(ChatFormatting.YELLOW), false);
     }
 
     private static void onGameShuttingDown(GameShuttingDownEvent event) {

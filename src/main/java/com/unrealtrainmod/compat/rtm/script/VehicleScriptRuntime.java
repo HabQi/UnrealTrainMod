@@ -104,9 +104,10 @@ public final class VehicleScriptRuntime implements AutoCloseable {
     public boolean render(ModelDrawSink queue, TrainEntity entity, VehiclePose vehiclePose,
                           float partialTick, PoseStack pose, int light) {
         if (failed) return false;
+        if (vehiclePose == null && entity != null) vehiclePose = entity.renderPose(partialTick);
         updateWheel(entity, vehiclePose, partialTick);
         var context = new ScriptDrawContext(renderer.parts(), pose);
-        var vehicleView = adapter.sample(entity, partialTick, wheelDegrees(), light);
+        var vehicleView = adapter.sample(entity, vehiclePose, partialTick, wheelDegrees(), light);
         boolean completed = false;
         try {
             if (singlePass) {
@@ -170,10 +171,8 @@ public final class VehicleScriptRuntime implements AutoCloseable {
         }
     }
 
-    private void updateWheel(Object entity, VehiclePose vehiclePose, float partialTick) {
-        if (!(entity instanceof TrainEntity train)) return;
-        var pose = vehiclePose != null ? vehiclePose : train.renderPose(partialTick);
-        if (pose == null || train.level() == null) return;
+    private void updateWheel(TrainEntity train, VehiclePose pose, float partialTick) {
+        if (train == null || pose == null || train.level() == null) return;
         long revision = train.poseRevision();
         if (revision != lastPoseRevision) {
             lastPoseRevision = revision;

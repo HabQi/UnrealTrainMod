@@ -21,12 +21,10 @@ public final class VehicleLivery {
         this.replacements = definition.replacements();
     }
 
-    public boolean ready() { return ready(false); }
-
-    public boolean ready(boolean preview) {
+    public boolean ready() {
         if (this == DEFAULT) return true;
         boolean ready = true;
-        for (var id : replacements.values()) ready &= MaterialTexture.ready(id, preview);
+        for (var id : replacements.values()) ready &= MaterialTexture.ready(id);
         return ready;
     }
 

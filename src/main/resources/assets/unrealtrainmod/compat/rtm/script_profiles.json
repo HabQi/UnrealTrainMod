@@ -1,6 +1,11 @@
 {
   "vehicles": [
     {
+      "models": ["SS7C-0025.mqo", "SS7C-0029.mqo", "SS7C-0171.mqo"],
+      "scripts": ["Render7c.js"],
+      "profile": "WHOLE_MODEL"
+    },
+    {
       "models": ["zhuanxiangjia1.mqo"],
       "scripts": ["chelun1.js"],
       "profile": "WHOLE_MODEL"

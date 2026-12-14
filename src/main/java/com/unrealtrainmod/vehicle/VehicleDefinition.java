@@ -40,7 +40,7 @@ public record VehicleDefinition(ResourceLocation id, String name, PackageAsset c
 
         /** RTM mounts the same bogie model facing opposite directions at the two ends. */
         public boolean reversedBogie() {
-            return source.format() == ModelSource.Format.MQO && role == VehiclePartRole.REAR_BOGIE;
+            return source.format() != ModelSource.Format.IR_OBJ && role == VehiclePartRole.REAR_BOGIE;
         }
 
         /** Rail sampling supplies longitudinal placement instead of the static assembly's Z offset. */

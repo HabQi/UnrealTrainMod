@@ -6,6 +6,9 @@ package com.unrealtrainmod.client.compat.iris;
 
 import com.unrealtrainmod.client.GpuMemory;
 import com.unrealtrainmod.client.RenderDiagnostics;
+import com.unrealtrainmod.client.renderer.TrainModelRenderer;
+import com.unrealtrainmod.client.renderer.VehicleFlareRenderer;
+import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.client.track.ClientTrackCache;
 import com.unrealtrainmod.client.track.TrackWorldRenderer;
 import com.mojang.blaze3d.vertex.VertexFormat;
@@ -33,7 +36,7 @@ public final class IrisCompat {
     private static Class<?> bufferWrapper;
     private static final IdentityHashMap<RenderType, RenderType> ENTITY_TYPES = new IdentityHashMap<>();
     private static final MethodHandle[] getIdentity = new MethodHandle[3], setIdentity = new MethodHandle[3];
-    private static boolean initialized, active;
+    private static boolean initialized, active, pipelineResetPending;
     private static VertexFormat entityFormat;
 
     private IrisCompat() {}
@@ -173,6 +176,19 @@ public final class IrisCompat {
         catch (Throwable exception) { throw new IllegalStateException("Cannot read Iris shadow state", exception); }
     }
 
+    /** Iris destroys one pipeline per dimension. Detach program references before destroyShaders(),
+     * then retire shared UTM buffers once, before the next frame publishes any uploads. */
+    public static void onPipelineDestroy() {
+        RenderDiagnostics.mark("pipelineDestroy");
+        IrisEmissivePass.detachPipeline();
+        IrisVehicleReprojection.reset();
+        IrisTranslucentQueue.release();
+        VehicleFlareRenderer.clear();
+        IrisRenderTypes.clear();
+        if (!pipelineResetPending) MaterialTexture.invalidatePbr();
+        pipelineResetPending = true;
+    }
+
     public static void onFramePre(RenderFrameEvent.Pre event) {
         com.unrealtrainmod.client.GpuResidency.beginFrame();
         if (!initialized) initialize();
@@ -182,19 +198,28 @@ public final class IrisCompat {
             catch (Throwable exception) { throw new IllegalStateException("Cannot read Iris shader state", exception); }
         }
         RenderDiagnostics.beginFrame(Minecraft.getInstance().level != null, next);
-        if (next != active) {
-            RenderDiagnostics.mark("switchBackend");
-            if (!next) {
-                com.unrealtrainmod.client.texture.MaterialTexture.releasePbr();
-                IrisMaterials.clear();
-            } else com.unrealtrainmod.client.texture.MaterialTexture.invalidatePbr();
-            com.unrealtrainmod.client.wiring.WiringRenderCache.clear();
-            active = next;
+        boolean switching = next != active;
+        if (switching || pipelineResetPending) {
+            RenderDiagnostics.mark(switching ? "switchBackend" : "switchPipeline");
+            if (RenderDiagnostics.enabled()) {
+                LoggerFactory.getLogger(IrisCompat.class).info(
+                        "Iris cache reset: oldActive={} newActive={} pipelineDestroyed={} geometryBytes={} pendingUploads={}",
+                        active, next, pipelineResetPending, IrisGeometryCache.bytes(), IrisGeometryCache.pending());
+            }
+            if (switching) {
+                com.unrealtrainmod.client.wiring.WiringRenderCache.clear();
+                TrainModelRenderer.clearWorld();
+                TrainModelRenderer.resetStatistics();
+            }
             ClientTrackCache.INSTANCE.invalidateGpuBuffers();
-            com.unrealtrainmod.client.renderer.TrainModelRenderer.clearWorld();
-            com.unrealtrainmod.client.renderer.TrainModelRenderer.resetStatistics();
             IrisModelRenderer.clear();
-            LoggerFactory.getLogger(IrisCompat.class).info("World rendering backend: {}", active ? "Iris" : "native");
+            if (!next) {
+                IrisMaterials.clear();
+                MaterialTexture.releasePbr();
+            } else if (!pipelineResetPending) MaterialTexture.invalidatePbr();
+            active = next;
+            pipelineResetPending = false;
+            if (switching) LoggerFactory.getLogger(IrisCompat.class).info("World rendering backend: {}", active ? "Iris" : "native");
         }
         IrisVehicleReprojection.beginFrame();
         IrisGeometryCache.beginFrame();
@@ -214,8 +239,12 @@ public final class IrisCompat {
     public static void onFramePost(RenderFrameEvent.Post event) {
         RenderDiagnostics.mark("frameCleanup");
         IrisShadowStats.endFrame();
-        if (active) IrisModelRenderer.endFrame();
-        com.unrealtrainmod.client.ModelUploads.endFrame();
+        // A pack may be replaced from the options screen in the middle of this frame.
+        // Do not build another slice with the outgoing pipeline's vertex format.
+        if (!pipelineResetPending) {
+            if (active) IrisModelRenderer.endFrame();
+            com.unrealtrainmod.client.ModelUploads.endFrame();
+        }
         if (Minecraft.getInstance().level != null) {
             if (active) IrisGeometryCache.endFrame();
             TrackWorldRenderer.endFrame();

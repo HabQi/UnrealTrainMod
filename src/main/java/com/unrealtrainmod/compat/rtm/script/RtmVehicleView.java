@@ -8,9 +8,12 @@ import com.unrealtrainmod.compat.rtm.E353Pantograph;
 import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.State9Mode;
 import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.State10Mode;
 import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.VehicleOptions;
+import com.unrealtrainmod.vehicle.VehiclePose;
 import java.util.HashMap;
 import java.util.Map;
 import net.minecraft.nbt.CompoundTag;
+import net.minecraft.util.Mth;
+import org.joml.Vector3f;
 
 /** Per-runtime render snapshot. Never retains a native entity or its world. */
 public final class RtmVehicleView {
@@ -20,6 +23,8 @@ public final class RtmVehicleView {
     public final int seatRotation = 0;
     public int pantograph_B = E353Pantograph.STEPS;
 
+    private final Bogie front = new Bogie(false), rear = new Bogie(true);
+    private VehiclePose pose;
     private final VehicleOptions options;
     private final ResourceState resourceState = new ResourceState();
     private final Formation formation = new Formation(this);
@@ -49,6 +54,50 @@ public final class RtmVehicleView {
         this.doorLeft = doorLeft;
         this.doorRight = doorRight;
         formation.update(formationIndex, formationSize);
+    }
+
+    void setPose(VehiclePose pose) { this.pose = pose; }
+
+    // RTM applies +yaw around Y and -pitch around X. Expose the exact frame used for this draw.
+    public float getField_70177_z() { return pose == null ? 0 : -pose.body().yaw(); }
+    public float getField_70125_A() { return pose == null ? 0 : -pose.body().pitch(); }
+
+    public Bogie getBogie(int index) {
+        return index == 0 ? front : index == 1 ? rear : null;
+    }
+
+    /** Read-only views. The native rear frame points forward, while RTM turns the rear entity around. */
+    public final class Bogie {
+        private final boolean reversed;
+        private VehiclePose sampled;
+        private float yaw, pitch;
+
+        private Bogie(boolean reversed) {
+            this.reversed = reversed;
+            yaw = reversed ? 180 : 0;
+        }
+
+        private void sample() {
+            if (sampled == pose) return;
+            sampled = pose;
+            if (pose == null) {
+                yaw = reversed ? 180 : 0;
+                pitch = 0;
+                return;
+            }
+            var body = pose.body();
+            var relative = reversed ? pose.rearBogie() : pose.frontBogie();
+            var world = body.rotation().mul(relative.qx(), relative.qy(), relative.qz(), relative.qw());
+            var forward = world.transformPositiveZ(new Vector3f());
+            float heading = (float)Math.toDegrees(Math.atan2(forward.x, forward.z));
+            float slope = (float)Math.toDegrees(Math.atan2(forward.y, Math.hypot(forward.x, forward.z)));
+            // Keep both headings close to the body across the +/-180 seam before scripts subtract them.
+            yaw = -body.yaw() + Mth.wrapDegrees(heading + body.yaw()) + (reversed ? 180 : 0);
+            pitch = reversed ? -slope : slope;
+        }
+
+        public float getField_70177_z() { sample(); return yaw; }
+        public float getField_70125_A() { sample(); return pitch; }
     }
 
     int tick() { return tick; }

@@ -19,17 +19,20 @@ public final class IrisEmissivePass {
     private static final String BRIGHTNESS = "rtmInteriorBrightness";
     private static MethodHandle register, registerBrightness;
     private static Object notifier;
+    private static Object lightLayerNotifier;
     private static Object backgroundNotifier;
     private static Object brightnessNotifier;
     private static Runnable listener;
+    private static Runnable lightLayerListener;
     private static Runnable backgroundListener;
     private static Runnable brightnessListener;
-    private static boolean drawing, backgroundDrawing;
+    private static boolean drawing, lightLayer, backgroundDrawing;
     private static float brightness = 1;
     enum Background {
-        NONE, OVERLAY, FILL, MODEL_FILL;
+        NONE, OVERLAY, MODEL_OVERLAY, FILL, MODEL_FILL;
 
         boolean usesFill() { return this == FILL || this == MODEL_FILL; }
+        boolean usesModelBrightness() { return this == MODEL_OVERLAY || this == MODEL_FILL; }
     }
     private static final IdentityHashMap<ShaderInstance, Background> BACKGROUND_SUPPORT = new IdentityHashMap<>();
 
@@ -39,6 +42,13 @@ public final class IrisEmissivePass {
         if (drawing == value) return;
         drawing = value;
         if (listener != null) listener.run();
+    }
+
+    // Texture overlays include the lights-off map, but exclude script emissives and flares.
+    static void setLightLayer(boolean value) {
+        if (lightLayer == value) return;
+        lightLayer = value;
+        if (lightLayerListener != null) lightLayerListener.run();
     }
 
     static void setBackgroundDrawing(boolean value) {
@@ -58,9 +68,12 @@ public final class IrisEmissivePass {
         return BACKGROUND_SUPPORT.computeIfAbsent(shader, program -> {
             int id = program.getId();
             if (GL20.glGetUniformLocation(id, "rtmBackgroundLightPass") < 0) return Background.NONE;
-            // The albedo sampler distinguishes additive material fill from source-over lamps.
-            if (GL20.glGetUniformLocation(id, "colortex8") < 0) return Background.OVERLAY;
-            return GL20.glGetUniformLocation(id, BRIGHTNESS) >= 0 ? Background.MODEL_FILL : Background.FILL;
+            // A pack can scale direct emission without sampling the surface albedo.
+            boolean modelBrightness = GL20.glGetUniformLocation(id, BRIGHTNESS) >= 0;
+            if (GL20.glGetUniformLocation(id, "colortex8") < 0) {
+                return modelBrightness ? Background.MODEL_OVERLAY : Background.OVERLAY;
+            }
+            return modelBrightness ? Background.MODEL_FILL : Background.FILL;
         });
     }
 
@@ -68,8 +81,23 @@ public final class IrisEmissivePass {
         return background(shader) != Background.NONE;
     }
 
+    static void disableBackground(ShaderInstance shader, int framebuffer) {
+        if (BACKGROUND_SUPPORT.put(shader, Background.NONE) != Background.NONE) {
+            org.slf4j.LoggerFactory.getLogger(IrisEmissivePass.class).warn(
+                    "Skipping background light draw, no output 3 on framebuffer {} for program {}. Using standard lighting from next pass.",
+                    framebuffer, shader.getId());
+        }
+    }
+
     static void clearBackgroundSupport() {
         BACKGROUND_SUPPORT.clear();
+    }
+
+    static void detachPipeline() {
+        // These callbacks belong to the outgoing Iris programs. Do not notify them during teardown.
+        listener = lightLayerListener = backgroundListener = brightnessListener = null;
+        drawing = lightLayer = backgroundDrawing = false;
+        brightness = 1;
     }
 
     public static void registerUniforms(Object holder) {
@@ -79,6 +107,7 @@ public final class IrisEmissivePass {
                 var holderClass = Class.forName("net.irisshaders.iris.gl.uniform.DynamicUniformHolder");
                 var notifierClass = Class.forName("net.irisshaders.iris.gl.state.ValueUpdateNotifier");
                 notifier = notifier(notifierClass, "setListener");
+                lightLayerNotifier = notifier(notifierClass, "setLightLayerListener");
                 backgroundNotifier = notifier(notifierClass, "setBackgroundListener");
                 brightnessNotifier = notifier(notifierClass, "setBrightnessListener");
                 registerBrightness = lookup.unreflect(holderClass.getMethod("uniform1f",
@@ -87,6 +116,7 @@ public final class IrisEmissivePass {
                         String.class, IntSupplier.class, notifierClass));
             }
             register.invoke(holder, "rtmEmissivePass", (IntSupplier) () -> drawing ? 1 : 0, notifier);
+            register.invoke(holder, "rtmLightLayer", (IntSupplier) () -> lightLayer ? 1 : 0, lightLayerNotifier);
             register.invoke(holder, "rtmBackgroundLightPass", (IntSupplier) () -> backgroundDrawing ? 1 : 0, backgroundNotifier);
             registerBrightness.invoke(holder, BRIGHTNESS, (DoubleSupplier) () -> brightness, brightnessNotifier);
         } catch (Throwable exception) {
@@ -102,6 +132,9 @@ public final class IrisEmissivePass {
     // Iris invokes these through the notifier method handles created in registerUniforms.
     @SuppressWarnings("unused")
     private static void setListener(Runnable value) { listener = value; }
+
+    @SuppressWarnings("unused")
+    private static void setLightLayerListener(Runnable value) { lightLayerListener = value; }
 
     @SuppressWarnings("unused")
     private static void setBackgroundListener(Runnable value) { backgroundListener = value; }

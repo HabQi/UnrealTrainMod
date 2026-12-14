@@ -1,4 +1,6 @@
 {
+  "chat.unrealtrainmod.gc.g1": "[UTM] 当前客户端使用 G1GC，建议在启动器中切换到 ZGC。",
+  "chat.unrealtrainmod.gc.other": "[UTM] 当前客户端未使用 ZGC，建议在启动器中启用 ZGC。",
   "item.unrealtrainmod.blueprint": "工程蓝图",
   "item.unrealtrainmod.blueprint_placer": "蓝图铺设器",
   "blueprint.placer.title": "蓝图施工设置",
@@ -296,7 +298,7 @@
   "unrealtrainmod.configuration.logRenderDiagnostics": "记录渲染崩溃诊断",
   "unrealtrainmod.configuration.logRenderDiagnostics.tooltip": "进入世界后记录长帧调用栈、画面输出阶段与显存统计，抽查 OpenGL 状态并检查 Iris 缓冲范围。发现越界时记录并跳过该次提交。仅排查时开启，有额外开销。",
   "unrealtrainmod.configuration.logGpuMemoryStats": "记录显存统计",
-  "unrealtrainmod.configuration.logGpuMemoryStats.tooltip": "约每五秒记录显卡、档位、驻留、预留、峰值、回收、重传和区域合批。分别统计原始基色与 Iris 派生纹理，区分预算超限与物理显存不足。统计不含游戏和光影渲染目标。",
+  "unrealtrainmod.configuration.logGpuMemoryStats.tooltip": "约每五秒记录显卡、档位、驻留、上传预留与限额、回收、重传和区域合批。区分预算超限与物理显存不足，分别统计原始基色与 Iris 派生纹理。开启光影时额外记录 Iris 几何重复驻留与共享页利用率。统计不含游戏和光影渲染目标。",
   "unrealtrainmod.configuration.baseTextureCacheMiB": "基色 GPU 缓存容量（MiB）",
   "unrealtrainmod.configuration.baseTextureCacheMiB.tooltip": "仅自定义档生效。软预算范围 64～4096 MiB，默认 512。资源包基色及 Iris Alpha 派生贴图首次使用时上传，车辆 CPU 像素有独立预算。不包含原版纹理、GUI 图标及 PBR。使用中和保留期内的贴图可超预算，修改后无需重载。",
   "unrealtrainmod.configuration.nativeGeometryCacheMiB": "原生车辆 GPU 缓存容量（MiB）",

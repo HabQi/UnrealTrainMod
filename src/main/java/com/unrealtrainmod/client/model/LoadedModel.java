@@ -51,7 +51,7 @@ public final class LoadedModel {
         private final VehicleGeometryPool.Layout layout;
         private final List<net.minecraft.resources.ResourceLocation> textures;
         private long texturesFrame = -1, requestFrame = -1;
-        private boolean texturesReady, previewTextures, retained, previewRequest, ready;
+        private boolean texturesReady, retained, previewRequest, ready;
 
         Geometry(List<RenderBatch> batches, VehicleGeometryPool.Layout layout) {
             this.batches = List.copyOf(batches);
@@ -72,13 +72,11 @@ public final class LoadedModel {
             for (var texture : textures) if (MaterialTexture.failed(texture)) return true;
             return false;
         }
-        public boolean texturesReady() { return texturesReady(false); }
-        public boolean texturesReady(boolean preview) {
-            if (texturesFrame != ModelUploads.frame() || !preview && previewTextures) {
+        public boolean texturesReady() {
+            if (texturesFrame != ModelUploads.frame()) {
                 texturesFrame = ModelUploads.frame();
-                previewTextures = preview;
                 texturesReady = true;
-                for (var texture : textures) texturesReady &= MaterialTexture.ready(texture, preview);
+                for (var texture : textures) texturesReady &= MaterialTexture.ready(texture);
             }
             return texturesReady;
         }

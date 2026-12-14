@@ -18,7 +18,7 @@ public record ModelSource(PackageAsset model, Map<String, ModelTexture> textures
                           Format format, float scale, PackageAsset rendererPath, VehicleOptions scriptOptions,
                           List<IrTextureVariant> variants) {
     public static final float MQO_SCALE = 0.01f;
-    public enum Format { MQO, IR_OBJ }
+    public enum Format { MQO, IR_OBJ, RTM_BOGIE }
 
     public static ModelSource ir(PackageAsset model, boolean cullFaces, float scale, List<IrTextureVariant> variants) {
         return new ModelSource(model, Map.of(), Map.of("default", MaterialRenderMode.AUTO), false, cullFaces,

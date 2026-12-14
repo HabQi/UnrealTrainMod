@@ -81,7 +81,7 @@ final class RtmVehicleAdapter {
             boolean cullFaces = GsonHelper.getAsBoolean(json, "doCulling", true);
             var actions = readActions(json, name);
             var parts = new ArrayList<VehicleDefinition.Instance>();
-            var body = readSource(json.getAsJsonObject("trainModel2"), archive, prefix, smoothing, cullFaces);
+            var body = readSource(json.getAsJsonObject("trainModel2"), archive, prefix, smoothing, cullFaces, false);
             addPart(parts, body, new ModelData.Position(0, 0, 0), VehiclePartRole.BODY, archive, actions);
             List<ModelData.Position> bogiePositions;
             try {
@@ -107,17 +107,20 @@ final class RtmVehicleAdapter {
                     if (!bogies.get(i).isJsonObject()) throw configError(name, field, "must be a model object");
                     var position = bogiePositions.get(i);
                     try {
-                        var bogie = readSource(bogies.get(i).getAsJsonObject(), archive, prefix, smoothing, cullFaces);
+                        var bogie = readSource(bogies.get(i).getAsJsonObject(), archive, prefix, smoothing, cullFaces, true);
+                        if (bogie == null) continue;
                         addPart(parts, bogie, position, bogieRole(i, front, rear), archive, VehicleActions.NONE);
                     } catch (IOException | RuntimeException exception) {
                         throw new IOException(name + " " + field + ": " + exception.getMessage(), exception);
                     }
                 }
             } else if (json.has("bogieModel2")) {
-                var bogie = readSource(json.getAsJsonObject("bogieModel2"), archive, prefix, smoothing, cullFaces);
+                var bogie = readSource(json.getAsJsonObject("bogieModel2"), archive, prefix, smoothing, cullFaces, true);
                 if (bogiePositions.isEmpty()) throw new IOException("bogieModel2 requires bogiePos");
-                for (int i = 0; i < bogiePositions.size(); i++) {
-                    addPart(parts, bogie, bogiePositions.get(i), bogieRole(i, front, rear), archive, VehicleActions.NONE);
+                if (bogie != null) {
+                    for (int i = 0; i < bogiePositions.size(); i++) {
+                        addPart(parts, bogie, bogiePositions.get(i), bogieRole(i, front, rear), archive, VehicleActions.NONE);
+                    }
                 }
             }
             var combined = new ModelBounds.Builder();
@@ -176,6 +179,10 @@ final class RtmVehicleAdapter {
 
     private void addPart(List<VehicleDefinition.Instance> parts, ModelSource source, ModelData.Position offset,
                          VehiclePartRole role, PackageArchive archive, VehicleActions actions) throws IOException {
+        if (source.format() == ModelSource.Format.RTM_BOGIE) {
+            parts.add(new VehicleDefinition.Instance(source, offset, role, new TrackVector(0, 0, 0), RtmBogieModel.BOUNDS, actions));
+            return;
+        }
         var asset = source.model();
         var bounds = boundsCache.get(asset);
         if (bounds == null) {
@@ -398,14 +405,18 @@ final class RtmVehicleAdapter {
                 halfLength > 0 ? -halfLength : base.rearCouplerOffset(), frontBogie, rearBogie, 0);
     }
 
+    /** Only the transparent built-in bogie has no visual instance. Its bogiePos stays in the motion spec. */
     private ModelSource readSource(JsonObject json, PackageArchive archive, String prefix,
-                                   boolean smoothing, boolean cullFaces) throws IOException {
+                                   boolean smoothing, boolean cullFaces, boolean bogie) throws IOException {
         if (json == null) throw new IOException("Missing model source");
         String model = GsonHelper.getAsString(json, "modelFile");
-        if (!MqoModelInput.isSupported(model)) {
+        boolean builtin = bogie && RtmBogieModel.KEY.equals(model);
+        if (!builtin && !MqoModelInput.isSupported(model)) {
             throw new IOException("Only text MQO or MQOZ models are supported: " + model);
         }
-        var asset = resources.resolve(archive, prefix, "minecraft:models/" + model, null);
+        // A versioned geometry key scoped to the owning package. No class file is opened or executed.
+        var asset = builtin ? new PackageAsset(archive.path(), RtmBogieModel.CACHE_KEY)
+                : resources.resolve(archive, prefix, "minecraft:models/" + model, null);
         PackageAsset renderer = null;
         if (json.has("rendererPath")) {
             String path = GsonHelper.getAsString(json, "rendererPath");
@@ -413,6 +424,12 @@ final class RtmVehicleAdapter {
             renderer = archive.resolve(prefix, "minecraft:" + path);
         }
         var scriptOptions = RtmScriptProfiles.vehicle(prefix, model, renderer, json);
+        if (builtin) {
+            if (transparentBogie(json, archive, prefix, asset)) return null;
+            // The external image controls visibility only. White backing preserves the built-in vertex colours.
+            return new ModelSource(asset, Map.of(), Map.of(), smoothing, cullFaces,
+                    ModelSource.Format.RTM_BOGIE, 1.0f, renderer, scriptOptions, List.of());
+        }
         var textures = new HashMap<String, ModelTexture>();
         for (var element : GsonHelper.getAsJsonArray(json, "textures")) {
             var texture = element.getAsJsonArray();
@@ -446,6 +463,23 @@ final class RtmVehicleAdapter {
         }
         return new ModelSource(asset, textures, readMaterialRenderModes(json, model), smoothing, cullFaces,
                 ModelSource.Format.MQO, ModelSource.MQO_SCALE, renderer, scriptOptions, List.of());
+    }
+
+    private boolean transparentBogie(JsonObject json, PackageArchive archive, String prefix, PackageAsset model)
+            throws IOException {
+        if (!json.has("textures")) return false;
+        for (var element : GsonHelper.getAsJsonArray(json, "textures")) {
+            var texture = element.getAsJsonArray();
+            if (texture.size() < 2) throw new IOException("Expected material name and texture path");
+            if (!"default".equals(texture.get(0).getAsString())) continue;
+            String path = texture.get(1).getAsString();
+            try {
+                return resources.fullyTransparent(resources.resolve(archive, prefix, path, model));
+            } catch (FileNotFoundException absent) {
+                return resources.transparentDefault(PackageArchive.resourceEntry("", path));
+            }
+        }
+        return false;
     }
 
     private PackageAsset resolveTexture(PackageArchive archive, String prefix, String path,

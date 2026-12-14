@@ -60,13 +60,11 @@ final class TrackStaticBuffers implements AutoCloseable {
         final long order = sequence++;
         final long chunk;
         final boolean regional;
-        final GpuResidency.Reservation reservation;
         final int source, structure, vertexBytes, indexBytes;
         final TrackStaticMesh.PageDomain domain;
         long requested;
         Page(Group group, int vertexBytes, int indexBytes,
-             TrackPageBuffer buffer, TrackLightBuffer light, GpuResidency.Reservation reservation) {
-            this.reservation = reservation;
+             TrackPageBuffer buffer, TrackLightBuffer light) {
             regional = group.regional;
             this.buffer = buffer;
             this.light = light;
@@ -81,7 +79,6 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
         long byteSize() { return (long)vertexBytes + indexBytes + light.byteSize(); }
         @Override public void close() {
-            reservation.close();
             try { light.close(); }
             finally { buffer.close(); }
         }
@@ -236,6 +233,11 @@ final class TrackStaticBuffers implements AutoCloseable {
         private static byte normal(float value) { return (byte)(Math.clamp(value, -1f, 1f) * 127f); }
         long bytes() { return (long)vertices.length * 4 + (long)colors.length * 4 + (long)samples.length * 8
                 + (nativeVertices == null ? 0 : nativeVertices.capacity() + (long)indices.capacity()); }
+        long allocation() {
+            return (long)colors.length * 4 + (nativeVertices == null
+                    ? (long)colors.length * IrisCompat.entityVertexSize()
+                    : (long)nativeVertices.capacity() + indices.capacity());
+        }
         @Override public void close() { MemoryUtil.memFree(nativeVertices); MemoryUtil.memFree(indices); }
     }
 
@@ -247,11 +249,10 @@ final class TrackStaticBuffers implements AutoCloseable {
         TrackLightBuffer light;
         int phase, offset, vertexBytes;
         boolean transferred;
-        GpuResidency.Reservation reservation;
         PageUpload(PreparedPage prepared, Group group, boolean iris, boolean fullBright) {
             this.prepared = prepared; this.group = group; this.iris = iris; this.fullBright = fullBright;
         }
-        boolean step(ClientLevel level, TrackRenderStats stats) {
+        boolean step(ClientLevel level, TrackRenderStats stats, Build build) {
             if (phase == 3) return false;
             int stride = iris ? IrisCompat.entityVertexSize() : prepared.nativeVertices.capacity() / prepared.colors.length;
             int remaining = phase == 0 ? prepared.colors.length * stride - offset : phase == 1 ? prepared.indices.capacity() - offset : 0;
@@ -260,7 +261,9 @@ final class TrackStaticBuffers implements AutoCloseable {
                     ModelUploads.SLICE_BYTES / stride / 3 * 3) * stride;
             if (phase == 2) amount = Math.min(8192, prepared.colors.length - offset) * 4;
             final int size = amount;
-            return ModelUploads.run(size, () -> {
+            return ModelUploads.run(size, build.reservation == null ? build.allocation : 0, () -> {
+                if (build.reservation == null)
+                    build.reservation = new GpuResidency.Reservation(build.allocation, !group.pages.isEmpty());
                 try (var binding = new VertexBufferBinding()) {
                     if (buffer == null) initialize(stride);
                     if (phase == 0) {
@@ -292,8 +295,6 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
         private void initialize(int stride) {
             vertexBytes = Math.multiplyExact(prepared.colors.length, stride);
-            reservation = new GpuResidency.Reservation((long)vertexBytes + (iris ? 0 : prepared.indices.capacity())
-                    + (long)prepared.colors.length * 4, !group.pages.isEmpty());
             buffer = new TrackPageBuffer(iris);
             if (iris) {
                 int[] identity = IrisCompat.currentIdentity();
@@ -330,11 +331,10 @@ final class TrackStaticBuffers implements AutoCloseable {
             if (stats != null) { stats.uploaded(vertexBytes, indexBytes, vertexBytes + indexBytes); stats.pageDomainUpload(group.key.domain(), vertexBytes + indexBytes); }
             if (iris) IrisRenderStats.upload(vertexBytes);
             if (stats != null) stats.sharedPageBuilt(!group.pages.isEmpty());
-            return new Page(group, vertexBytes, indexBytes, buffer, light, reservation);
+            return new Page(group, vertexBytes, indexBytes, buffer, light);
         }
         @Override public void close() {
             if (!transferred) {
-                if (reservation != null) reservation.close();
                 if (light != null) light.close();
                 if (buffer != null) buffer.close();
             }
@@ -346,39 +346,63 @@ final class TrackStaticBuffers implements AutoCloseable {
         final List<Part> parts;
         final List<Page> pages = new ArrayList<>();
         final IdentityHashMap<Part, List<Range>> ranges = new IdentityHashMap<>();
-        ModelPreparation.Ticket<PreparedPage> pending;
+        ModelPreparation.Ticket<List<PreparedPage>> pending;
         PageUpload upload;
-        int partIndex, reference;
+        GpuResidency.Reservation reservation;
+        long allocation;
         boolean committing;
         Build(Group group) { parts = List.copyOf(group.parts); }
-        boolean complete() { return partIndex == parts.size() && pending == null; }
+        // All pages publish together. Never wait for another staging ticket or reservation
+        // while holding GPU space for an earlier page of the same replacement.
+        private List<PreparedPage> prepare(Group group, boolean iris) {
+            var result = new ArrayList<PreparedPage>();
+            try {
+                int part = 0, reference = 0;
+                while (part < parts.size()) {
+                    var page = new PreparedPage(parts, part, reference, iris,
+                            group.key.source() != TrackRenderStats.NATIVE, group.origin);
+                    result.add(page);
+                    part = page.nextPart;
+                    reference = page.nextReference;
+                }
+                return result;
+            } catch (RuntimeException | Error error) {
+                result.forEach(PreparedPage::close);
+                throw error;
+            }
+        }
+        boolean complete() { return !pages.isEmpty() && pending == null; }
         boolean page(Group group, boolean iris, boolean fullBright, ClientLevel level, TrackRenderStats stats) {
             if (pending == null) {
-                int firstPart = partIndex, firstReference = reference;
-                pending = ModelPreparation.track(() -> new PreparedPage(parts, firstPart, firstReference, iris,
-                        group.key.source() != TrackRenderStats.NATIVE, group.origin), PreparedPage::bytes, PreparedPage::close);
+                pending = ModelPreparation.track(() -> prepare(group, iris),
+                        list -> list.stream().mapToLong(PreparedPage::bytes).sum(), list -> list.forEach(PreparedPage::close));
             }
             if (pending == null || !pending.ready()) return false;
-            var data = pending.value();
-            if (upload == null) upload = new PageUpload(data, group, iris, fullBright);
-            if (!upload.step(level, stats)) return false;
+            var prepared = pending.value();
+            var data = prepared.get(pages.size());
+            if (upload == null) {
+                if (pages.isEmpty()) for (var page : prepared) allocation += page.allocation();
+                upload = new PageUpload(data, group, iris, fullBright);
+            }
+            if (!upload.step(level, stats, this)) return false;
             if (upload.phase == 3) {
                 var page = upload.finish(stats); pages.add(page); upload.close(); upload = null;
                 for (var fragment : data.fragments) ranges.computeIfAbsent(fragment.part(), ignored -> new ArrayList<>())
                         .add(new Range(page, fragment.first(), fragment.count(), fragment.stored(), fragment.part().sourceChunk));
-                partIndex = data.nextPart; reference = data.nextReference;
-                pending.close(); pending = null;
+                if (pages.size() == prepared.size()) { pending.close(); pending = null; }
             }
             return true;
         }
         void commit(Group group) {
             for (var part : parts) part.ranges = List.copyOf(ranges.get(part));
             var old = group.pages; group.pages = List.copyOf(pages); pages.clear(); old.forEach(Page::close);
+            reservation.close();
         }
         @Override public void close() {
             if (pending != null) { pending.close(); pending = null; }
             if (upload != null) { upload.close(); upload = null; }
             pages.forEach(Page::close); pages.clear();
+            if (reservation != null) reservation.close();
         }
     }
     private record Fragment(Part part, int first, int count, int stored) {}
@@ -482,7 +506,6 @@ final class TrackStaticBuffers implements AutoCloseable {
         group.dirty = false;
         long size = 0;
         for (var page : group.pages) {
-            page.reservation.close();
             size += page.byteSize();
             if (replacement) GpuResidency.rebuilt(page.byteSize());
         }

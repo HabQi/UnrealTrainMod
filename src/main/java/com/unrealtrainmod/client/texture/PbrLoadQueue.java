@@ -5,6 +5,7 @@
 package com.unrealtrainmod.client.texture;
 
 import com.unrealtrainmod.client.GpuMemory;
+import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.platform.NativeImage;
 import java.util.ArrayDeque;
 import net.minecraft.Util;
@@ -68,7 +69,9 @@ public final class PbrLoadQueue {
         }
 
         private synchronized boolean discarded() { return discarded; }
-        private synchronized boolean done() { return done; }
+        private synchronized boolean readyToUpload() {
+            return done && (image == null || GpuResidency.canStartUpload(PreparedTexture.bytes(image)));
+        }
         private synchronized NativeImage take() {
             var result = image;
             image = null;
@@ -86,7 +89,7 @@ public final class PbrLoadQueue {
     public static void beginFrame(boolean enabled) {
         if (enabled && GpuMemory.critical()) return;
         if (active != null) {
-            if (!active.done()) return;
+            if (!active.readyToUpload()) return;
             var job = active;
             active = null;
             try (var image = job.take()) {

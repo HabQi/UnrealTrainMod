@@ -94,12 +94,13 @@ final class TextureAlpha {
 
     private boolean covered(double ax, double ay, double bx, double by, double cx, double cy) {
         return mask(Math.min(ax, Math.min(bx, cx)), Math.min(ay, Math.min(by, cy)),
-                Math.max(ax, Math.max(bx, cx)), Math.max(ay, Math.max(by, cy)), false) != 0;
+                Math.max(ax, Math.max(bx, cx)), Math.max(ay, Math.max(by, cy)), 1, false) != 0;
     }
 
-    /** A paired table marks light texels where the corresponding base texel cannot write opaque depth. */
+    /** Ignore the culling border when pairing nearest-filtered lamps with their base.
+     * A translucent neighbor outside the UV bounds cannot affect the lamp's depth test. */
     boolean lightHasOpaqueBacking(float[] vertices, int a, int b, int c) {
-        return triangleMask(vertices, a, b, c) == 0;
+        return triangleMask(vertices, a, b, c, 0, false) == 0;
     }
 
     enum Lettering { EMPTY, BINARY, MIXED, INVALID }
@@ -139,28 +140,28 @@ final class TextureAlpha {
     }
 
     boolean fullyOpaque(float[] vertices, int a, int b, int c) {
-        return triangleMask(vertices, a, b, c, true) == OPAQUE;
+        return triangleMask(vertices, a, b, c, 1, true) == OPAQUE;
     }
 
     private int triangleMask(float[] vertices, int a, int b, int c) {
-        return triangleMask(vertices, a, b, c, false);
+        return triangleMask(vertices, a, b, c, 1, false);
     }
 
-    private int triangleMask(float[] vertices, int a, int b, int c, boolean requireFull) {
+    private int triangleMask(float[] vertices, int a, int b, int c, int border, boolean requireFull) {
         if (constantMask >= 0) return constantMask;
         float minU = Math.min(vertices[a * 8 + 3], Math.min(vertices[b * 8 + 3], vertices[c * 8 + 3]));
         float maxU = Math.max(vertices[a * 8 + 3], Math.max(vertices[b * 8 + 3], vertices[c * 8 + 3]));
         float minV = Math.min(vertices[a * 8 + 4], Math.min(vertices[b * 8 + 4], vertices[c * 8 + 4]));
         float maxV = Math.max(vertices[a * 8 + 4], Math.max(vertices[b * 8 + 4], vertices[c * 8 + 4]));
-        return mask(minU, minV, maxU, maxV, requireFull);
+        return mask(minU, minV, maxU, maxV, border, requireFull);
     }
 
-    private int mask(double minU, double minV, double maxU, double maxV, boolean requireFull) {
-        // Inclusive texel bounds, expanded by one texel on each side. Long/double arithmetic avoids UV overflow.
-        double x0 = Math.floor(minU * width) - 1;
-        double y0 = Math.floor(minV * height) - 1;
-        double xLength = Math.floor(maxU * width) + 2 - x0;
-        double yLength = Math.floor(maxV * height) + 2 - y0;
+    private int mask(double minU, double minV, double maxU, double maxV, int border, boolean requireFull) {
+        // Both endpoint texels are included, even for a single constant UV.
+        double x0 = Math.floor(minU * width) - border;
+        double y0 = Math.floor(minV * height) - border;
+        double xLength = Math.floor(maxU * width) + 1 + border - x0;
+        double yLength = Math.floor(maxV * height) + 1 + border - y0;
         // At extreme UV magnitudes a double cannot resolve individual texels. Query the full axis instead.
         if (Math.max(Math.abs(minU * width), Math.abs(maxU * width)) >= 0x1p50) xLength = width;
         if (Math.max(Math.abs(minV * height), Math.abs(maxV * height)) >= 0x1p50) yLength = height;

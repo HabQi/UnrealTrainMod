@@ -209,7 +209,7 @@ public final class TrainModelRenderer {
 
     public static void submit(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose,
                                TrainEntity entity, float partialTick, PoseStack pose, int light) {
-        if (queue instanceof ModelRenderQueue && !ready(model, false)) return;
+        if (queue instanceof ModelRenderQueue && !worldReady(model)) return;
         submitReady(queue, model, vehiclePose, entity, partialTick, pose, light);
     }
 
@@ -296,16 +296,20 @@ public final class TrainModelRenderer {
     }
 
     public static boolean ready(LoadedModel model) {
-        // The Iris preview requests only the batches selected by the actual script and pose.
-        return ModelRenderQueue.irisPreview() ? VehicleScriptManager.ready(model) : ready(model, true);
+        // Both preview paths request the bound textures after script, pose and light selection.
+        boolean ready = VehicleScriptManager.ready(model);
+        if (!ModelRenderQueue.irisPreview()) {
+            for (var instance : model.instances()) ready &= instance.model().previewReady();
+        }
+        return ready;
     }
 
-    private static boolean ready(LoadedModel model, boolean preview) {
+    private static boolean worldReady(LoadedModel model) {
         boolean ready = VehicleScriptManager.ready(model);
-        ready &= model.livery().ready(preview);
+        ready &= model.livery().ready();
         for (var instance : model.instances()) {
-            ready &= instance.model().texturesReady(preview);
-            ready &= preview ? instance.model().previewReady() : instance.model().nativeReady();
+            ready &= instance.model().texturesReady();
+            ready &= instance.model().nativeReady();
         }
         return ready;
     }

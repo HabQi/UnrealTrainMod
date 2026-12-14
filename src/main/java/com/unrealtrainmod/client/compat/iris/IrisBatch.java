@@ -151,8 +151,8 @@ final class IrisBatch {
     RenderType readyLightType(int temporal, boolean fill) {
         if (!fill) return MaterialTexture.ready(batch.texture()) ? translucentType(false, temporal) : null;
         if (!IrisMaterials.ready(batch.texture(), IrisMaterials.Mask.FILL)) return null;
-        if (blendTypes[temporal] == null) blendTypes[temporal] = IrisRenderTypes.get(
-                IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.FILL), batch.doubleSided(), true, false, temporal, true);
+        if (blendTypes[temporal] == null) blendTypes[temporal] = IrisRenderTypes.lamp(
+                IrisMaterials.texture(batch.texture(), IrisMaterials.Mask.FILL), batch.doubleSided(), temporal, true);
         return blendTypes[temporal];
     }
 
@@ -162,8 +162,8 @@ final class IrisBatch {
 
     RenderType translucentType(boolean blend, int temporal) {
         if (batch.lightLayer() != ModelLightLayer.BASE) {
-            if (clippedTypes[temporal] == null) clippedTypes[temporal] = IrisRenderTypes.get(
-                    batch.texture(), batch.doubleSided(), true, false, temporal, batch.lightLayer().emissive());
+            if (clippedTypes[temporal] == null) clippedTypes[temporal] = IrisRenderTypes.lamp(
+                    batch.texture(), batch.doubleSided(), temporal, batch.lightLayer().emissive());
             return clippedTypes[temporal];
         }
         if (blend) {

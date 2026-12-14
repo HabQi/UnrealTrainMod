@@ -142,11 +142,13 @@ public final class RenderDiagnostics {
         }
     }
 
-    public static void checkTargets(int[] restore) {
+    public static void checkTargets(int fbo, int[] targets, boolean restored) {
+        String phase = restored ? "emissive.restored" : "emissive.isolated";
+        check(phase + ".fbo", fbo, GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING));
         for (int i = 0; i < current.drawBuffers; i++) {
             int target = GL11.glGetInteger(GL20.GL_DRAW_BUFFER0 + i);
-            int expected = i < restore.length ? restore[i] : GL11.GL_NONE;
-            check("emissive.drawBuffer" + i, expected, target);
+            int expected = i < targets.length ? targets[i] : GL11.GL_NONE;
+            check(phase + ".drawBuffer" + i, expected, target);
         }
     }
 

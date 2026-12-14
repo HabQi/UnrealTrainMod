@@ -253,10 +253,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             // The native part table is keyed by the source batch. Iris uses the bound material.
             var bound = livery.bind(batch);
             IrisGeometryCache.Preview iris = null;
-            if (extended) {
+            if (frontLighting && vehicleScene) {
                 boolean textureReady = MaterialTexture.ready(bound.texture(), true);
-                iris = IrisGeometryCache.requestPreview(bound, sorted);
-                if (!textureReady || iris == null) { previewPending = true; continue; }
+                if (extended) iris = IrisGeometryCache.requestPreview(bound, sorted);
+                if (!textureReady || extended && iris == null) { previewPending = true; continue; }
                 if (iris == IrisGeometryCache.Preview.FAILED) iris = null;
             }
             draws.add(new Draw(bound, customShader && gpu != null ? gpu.part(batch) : null, iris, snapshot,

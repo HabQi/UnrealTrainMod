@@ -21,7 +21,7 @@ import org.slf4j.LoggerFactory;
 
 /** RTM sound assets shared by the archives in Packages_RTM. */
 final class RtmSoundResources {
-    private static final Pattern ENTRY = Pattern.compile("^(?:[^/]+/)?assets/([a-z0-9_.-]+)/(sounds\\.json|.+\\.ogg)$");
+    private static final Pattern ENTRY = Pattern.compile("^(?:[^/]+/)?assets/([a-zA-Z0-9_.-]+)/(sounds\\.json|.+\\.ogg)$");
     private final Set<PackageAsset> localClips = new HashSet<>();
     private final Map<String, PackageAsset> clips = new HashMap<>();
     private final Map<String, JsonElement> events = new HashMap<>();
@@ -73,7 +73,7 @@ final class RtmSoundResources {
     }
 
     private PackageAsset find(Path archive, String prefix, String reference) throws IOException {
-        var local = new PackageAsset(archive, PackageArchive.resourceEntry(prefix, reference));
+        var local = new PackageAsset(archive, PackageArchive.soundEntry(prefix, reference));
         if (localClips.contains(local)) return local;
         var shared = clips.get(reference);
         if (shared != null) return shared;

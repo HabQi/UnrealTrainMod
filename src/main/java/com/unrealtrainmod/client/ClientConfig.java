@@ -31,7 +31,7 @@ public final class ClientConfig {
 
     public static final ModConfigSpec.BooleanValue LOG_GPU_MEMORY_STATS = BUILDER
             .comment("Report managed GPU allocations, budget pressure, low VRAM and cache turnover every five seconds.",
-                    "Includes separate original and Iris-derived texture statistics.")
+                    "Includes upload limits, original and Iris-derived textures, duplicate geometry and shared page usage.")
             .translation("unrealtrainmod.configuration.logGpuMemoryStats")
             .define("logGpuMemoryStats", false);
 

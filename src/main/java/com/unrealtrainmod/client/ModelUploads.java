@@ -39,10 +39,12 @@ public final class ModelUploads {
         if (PREVIEWS.remove(task)) TASKS.addLast(task);
     }
     public static long frame() { return frame; }
+    static boolean worldPending() { return !TASKS.isEmpty(); }
     public static void enqueue(Task task) { TASKS.addLast(task); }
     public static void commit(Runnable commit) { COMMITS.addLast(commit); }
-    public static boolean run(int size, Runnable operation) {
+    public static boolean run(int size, long allocation, Runnable operation) {
         if (slices >= maxSlices || elapsed >= budgetNanos || size > SLICE_BYTES) return false;
+        if (allocation > 0 && !GpuResidency.canStartUpload(allocation)) return false;
         long start = System.nanoTime();
         try { operation.run(); }
         finally {

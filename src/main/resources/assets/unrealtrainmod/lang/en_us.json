@@ -1,4 +1,6 @@
 {
+  "chat.unrealtrainmod.gc.g1": "[UTM] Your client is using G1GC. We recommend switching to ZGC in your launcher.",
+  "chat.unrealtrainmod.gc.other": "[UTM] Your client is not using ZGC. We recommend enabling ZGC in your launcher.",
   "item.unrealtrainmod.blueprint": "Engineering Blueprint",
   "item.unrealtrainmod.blueprint_placer": "Blueprint Placer",
   "blueprint.placer.title": "Blueprint Placement",
@@ -296,7 +298,7 @@
   "unrealtrainmod.configuration.logRenderDiagnostics": "Log Render Crash Diagnostics",
   "unrealtrainmod.configuration.logRenderDiagnostics.tooltip": "In worlds, log long frame stacks, presentation stages and GPU residency. Sample GL state and check Iris buffer ranges. Invalid ranges are logged and skipped. Adds overhead while enabled.",
   "unrealtrainmod.configuration.logGpuMemoryStats": "Log GPU memory statistics",
-  "unrealtrainmod.configuration.logGpuMemoryStats.tooltip": "Every five seconds, log the GPU, profile, residency, reservations, peaks, evictions, reuploads and regional batching. Reports original and Iris-derived textures separately and distinguishes budget pressure from low free VRAM. Excludes game and shader targets.",
+  "unrealtrainmod.configuration.logGpuMemoryStats.tooltip": "Every five seconds, log the GPU, profile, residency, upload reservations and limits, evictions, reuploads and regional batching. Separates original and Iris-derived textures and distinguishes budget pressure from low free VRAM. With shaders active, also reports duplicate Iris geometry and shared page usage. Excludes game and shader targets.",
   "unrealtrainmod.configuration.baseTextureCacheMiB": "Base Texture GPU Cache (MiB)",
   "unrealtrainmod.configuration.baseTextureCacheMiB.tooltip": "CUSTOM only. Soft GPU budget from 64 to 4096 MiB, default 512. Package base textures and Iris alpha variants upload on first use. Decoded vehicle pixels have a separate CPU budget. Excludes vanilla textures, GUI icons and PBR. Active and recently used textures may exceed the budget. Changes apply without a reload.",
   "unrealtrainmod.configuration.nativeGeometryCacheMiB": "Native Vehicle GPU Cache (MiB)",

@@ -30,9 +30,8 @@ import org.lwjgl.system.MemoryUtil;
 
 /** Owned drawing range: continuous draws retain Iris state until the material or matrices change. */
 public final class IrisDrawScope implements AutoCloseable {
-    private static final int[] BACKGROUND_LIGHT_TARGET = {GL11.GL_NONE, GL11.GL_NONE, GL11.GL_NONE, GL30.GL_COLOR_ATTACHMENT3};
-    private static final int[] EMISSIVE_TARGETS = {GL30.GL_COLOR_ATTACHMENT0, GL30.GL_COLOR_ATTACHMENT1,
-            GL30.GL_COLOR_ATTACHMENT2, GL30.GL_COLOR_ATTACHMENT3};
+    private static final int LIGHT_OUTPUT = 3;
+    private static int maxDrawBuffers;
     private static IrisDrawScope current;
     private final IrisRenderStats.Scope metrics = IrisRenderStats.beginScope();
     private final IrisDrawScope previous = current;
@@ -48,7 +47,9 @@ public final class IrisDrawScope implements AutoCloseable {
     private final int[] identity, drawIdentity;
     private final boolean entity;
     private final int backgroundDepthFunc;
-    private int backgroundFramebuffer;
+    private int backgroundFramebuffer, capturedFramebuffer;
+    private ShaderInstance capturedShader;
+    private int[] originalTargets, lightTargets;
     private float lampGain = 1;
     private float[] previousBlendColor;
     private int srcRgb, dstRgb, srcAlpha, dstAlpha;
@@ -80,6 +81,7 @@ public final class IrisDrawScope implements AutoCloseable {
     public static IrisDrawScope hand() { return new IrisDrawScope(false, true); }
     public static IrisDrawScope current() { return current; }
     public int lastDrawAppliedProgram() { return lastDrawAppliedProgram; }
+    boolean hasBackgroundTarget() { return backgroundFramebuffer != 0; }
     long identityKey() {
         return (drawIdentity[0] & 0xffffL) << 32 | (drawIdentity[1] & 0xffffL) << 16 | (drawIdentity[2] & 0xffffL);
     }
@@ -135,7 +137,13 @@ public final class IrisDrawScope implements AutoCloseable {
             if (appliedShader != null) {
                 var shader = appliedShader;
                 appliedShader = null;
-                shader.clear();
+                try {
+                    if (backgroundFramebuffer != 0) {
+                        restoreBackgroundTargets(GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING));
+                    }
+                } finally {
+                    shader.clear();
+                }
             }
         } finally {
             if (activeType != null) {
@@ -143,6 +151,61 @@ public final class IrisDrawScope implements AutoCloseable {
                 activeType = null;
                 type.clearRenderState();
             }
+        }
+    }
+
+    // Iris binds its own FBO in apply(), and clear() binds the main target. Only own the
+    // draw-buffer mapping between those calls. Output location 3 need not be attachment 3.
+    private void selectBackgroundTarget(ShaderInstance shader) {
+        int fbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
+        if (backgroundFramebuffer != 0) {
+            if (backgroundFramebuffer == fbo) return;
+            restoreBackgroundTargets(fbo);
+        }
+        if (fbo == 0) {
+            IrisEmissivePass.disableBackground(shader, fbo);
+            return;
+        }
+        if (originalTargets == null) {
+            if (maxDrawBuffers == 0) maxDrawBuffers = GL11.glGetInteger(GL20.GL_MAX_DRAW_BUFFERS);
+            originalTargets = new int[maxDrawBuffers];
+            lightTargets = new int[LIGHT_OUTPUT + 1];
+        }
+        // Material switches in this scope reuse the same Iris target and its restored mapping.
+        if (fbo != capturedFramebuffer || shader != capturedShader) {
+            for (int i = 0; i < originalTargets.length; i++) {
+                originalTargets[i] = GL11.glGetInteger(GL20.GL_DRAW_BUFFER0 + i);
+            }
+            lightTargets[LIGHT_OUTPUT] = originalTargets[LIGHT_OUTPUT];
+            capturedFramebuffer = fbo;
+            capturedShader = shader;
+        }
+        if (lightTargets[LIGHT_OUTPUT] == GL11.GL_NONE) {
+            IrisEmissivePass.disableBackground(shader, fbo);
+            return;
+        }
+        backgroundFramebuffer = fbo;
+        GL20.glDrawBuffers(lightTargets);
+        if (RenderDiagnostics.sampling()) RenderDiagnostics.checkTargets(fbo, lightTargets, false);
+        if (lampGain != 1) {
+            if (previousBlendColor == null) previousBlendColor = new float[4];
+            GL11.glGetFloatv(EXTBlendColor.GL_BLEND_COLOR_EXT, previousBlendColor);
+            srcRgb = GL30.glGetIntegeri(GL14.GL_BLEND_SRC_RGB, LIGHT_OUTPUT);
+            dstRgb = GL30.glGetIntegeri(GL14.GL_BLEND_DST_RGB, LIGHT_OUTPUT);
+            srcAlpha = GL30.glGetIntegeri(GL14.GL_BLEND_SRC_ALPHA, LIGHT_OUTPUT);
+            dstAlpha = GL30.glGetIntegeri(GL14.GL_BLEND_DST_ALPHA, LIGHT_OUTPUT);
+        }
+    }
+
+    private void restoreBackgroundTargets(int bound) {
+        int target = backgroundFramebuffer;
+        backgroundFramebuffer = 0;
+        if (bound != target) GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, target);
+        try {
+            GL20.glDrawBuffers(originalTargets);
+            if (RenderDiagnostics.sampling()) RenderDiagnostics.checkTargets(target, originalTargets, true);
+        } finally {
+            if (bound != target) GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, bound);
         }
     }
 
@@ -164,6 +227,7 @@ public final class IrisDrawScope implements AutoCloseable {
     }
 
     public boolean drawCached(IrisGeometryCache.Mesh mesh, RenderType type, Matrix4f modelView, Matrix4f projection, int light) {
+        mesh.markDraw();
         return drawInternal(mesh.storage.buffer, mesh, mesh.firstVertex, mesh.vertices, type, modelView, projection, light, null, 0);
     }
 
@@ -226,12 +290,7 @@ public final class IrisDrawScope implements AutoCloseable {
             shader.setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, projection, Minecraft.getInstance().getWindow());
             appliedShader = shader;
             shader.apply();
-            if (backgroundDepthFunc != 0 && backgroundFramebuffer == 0) {
-                // Iris binds the current HDR attachment when it applies the emissive shader.
-                backgroundFramebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING);
-                if (RenderDiagnostics.sampling()) RenderDiagnostics.checkTargets(EMISSIVE_TARGETS);
-                GL20.glDrawBuffers(BACKGROUND_LIGHT_TARGET);
-            }
+            if (backgroundDepthFunc != 0) selectBackgroundTarget(shader);
             if (changed && RenderDiagnostics.sampling()) RenderDiagnostics.checkDrawTarget(backgroundDepthFunc != 0);
             lastDrawAppliedProgram = shader.getId();
             appliedView.set(modelView);
@@ -240,6 +299,10 @@ public final class IrisDrawScope implements AutoCloseable {
                 metrics.applies++;
                 if (matricesChanged) metrics.matrixChanges++;
             }
+        }
+        if (backgroundDepthFunc != 0 && !hasBackgroundTarget()) {
+            IrisRenderStats.lightBatchSkipped();
+            return changed;
         }
         if (lampGain != 1) {
             drawScaledLamp(firstVertex, vertices);
@@ -267,15 +330,7 @@ public final class IrisDrawScope implements AutoCloseable {
     /** Scale the premultiplied HDR contribution after Iris applies the material. Only the
      * first pass attenuates the background, even when adding up to one extra lamp's worth. */
     private void drawScaledLamp(int first, int count) {
-        final int target = 3;
-        if (previousBlendColor == null) {
-            previousBlendColor = new float[4];
-            GL11.glGetFloatv(EXTBlendColor.GL_BLEND_COLOR_EXT, previousBlendColor);
-            srcRgb = GL30.glGetIntegeri(GL14.GL_BLEND_SRC_RGB, target);
-            dstRgb = GL30.glGetIntegeri(GL14.GL_BLEND_DST_RGB, target);
-            srcAlpha = GL30.glGetIntegeri(GL14.GL_BLEND_SRC_ALPHA, target);
-            dstAlpha = GL30.glGetIntegeri(GL14.GL_BLEND_DST_ALPHA, target);
-        }
+        final int target = LIGHT_OUTPUT;
         boolean extra = lampGain > 1;
         if (extra) {
             GL11.glDrawArrays(GL11.GL_TRIANGLES, first, count);
@@ -306,10 +361,6 @@ public final class IrisDrawScope implements AutoCloseable {
 
     private void restore() {
         try {
-            if (backgroundFramebuffer != 0) {
-                GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, backgroundFramebuffer);
-                GL20.glDrawBuffers(EMISSIVE_TARGETS);
-            }
             endBatch();
         }
         finally {
@@ -328,8 +379,12 @@ public final class IrisDrawScope implements AutoCloseable {
             RenderSystem.activeTexture(activeTexture);
             RenderSystem.setShader(() -> shader);
             GlStateManager._glUseProgram(program);
-            GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, readTarget);
-            GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, drawTarget);
+            if (readTarget == drawTarget) {
+                GlStateManager._glBindFramebuffer(GL30.GL_FRAMEBUFFER, drawTarget);
+            } else {
+                GlStateManager._glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER, readTarget);
+                GlStateManager._glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER, drawTarget);
+            }
             RenderSystem.viewport(viewport[0], viewport[1], viewport[2], viewport[3]);
             RenderSystem.setShaderColor(color[0], color[1], color[2], color[3]);
             RenderSystem.restoreGlState(state);

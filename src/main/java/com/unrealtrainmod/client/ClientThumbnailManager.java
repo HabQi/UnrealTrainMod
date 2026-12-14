@@ -75,6 +75,7 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
     private final Path directory = FMLPaths.GAMEDIR.get().resolve("cache/unrealtrainmod/thumbnails/v1");
     private final Map<Key, ListEntryImage> textures = new HashMap<>();
     private final Set<Key> visible = new LinkedHashSet<>();
+    private Key pendingVehicle;
     private final Set<Key> failed = new HashSet<>();
     private final TrainPreviewRenderer vehicles = new TrainPreviewRenderer();
     private final RailPreviewRenderer rails = new RailPreviewRenderer();
@@ -126,6 +127,8 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
     public void onFramePre(RenderFrameEvent.Pre event) { visible.clear(); }
 
     public void onFramePost(RenderFrameEvent.Post event) {
+        var pending = pendingVehicle;
+        pendingVehicle = null;
         long current = generation;
         var minecraft = Minecraft.getInstance();
         if (!ready || visible.isEmpty() || minecraft.getOverlay() != null || GpuMemory.critical()) return;
@@ -134,16 +137,20 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
             if (train.previewPreparing()) return;
             // A displayed default livery already has the exact geometry and textures needed for capture.
             var id = train.defaultPreviewId();
-            if (id != null) {
-                var selected = new Key(Kind.VEHICLE, id);
-                if (visible.contains(selected)) key = selected;
-            }
+            var selected = id == null ? null : new Key(Kind.VEHICLE, id);
+            if (selected != null && visible.contains(selected)) key = selected;
+            // Finish a visible capture across frames so its partially uploaded resources don't expire.
+            else if (pending != null && visible.contains(pending)) key = pending;
+            else if (!GpuResidency.canStartVehicleThumbnail()) return;
         } else if (!(minecraft.screen instanceof RailModelScreen rail) || rail.previewPreparing()) return;
         var entry = entries.get(key);
         try {
             var pixels = key.kind() == Kind.VEHICLE ? vehicles.capture(ClientModelManager.INSTANCE.model(key.id()))
                     : rails.capture(key.id());
-            if (pixels == null) return;
+            if (pixels == null) {
+                if (key.kind() == Kind.VEHICLE) pendingVehicle = key;
+                return;
+            }
             if (!ready || generation != current) {
                 pixels.close();
                 return;
@@ -235,14 +242,15 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
     private static String fingerprint(Key key, Path archive, Map<Path, String> fingerprints) {
         var dependencies = new TreeSet<Path>();
         dependencies.add(archive);
+        var result = new StringBuilder();
         if (key.kind() == Kind.VEHICLE) {
             for (var part : VehicleCatalog.find(key.id()).parts()) {
                 var source = part.source();
                 dependencies.add(source.model().archive());
+                if (source.format() == ModelSource.Format.RTM_BOGIE) result.append(source.model().entry()).append('|');
                 source.textureAssets().map(PackageAsset::archive).forEach(dependencies::add);
             }
         }
-        var result = new StringBuilder();
         for (var path : dependencies) {
             if (!fingerprints.containsKey(path)) fingerprints.put(path, fingerprint(path));
             String dependency = fingerprints.get(path);
@@ -388,6 +396,7 @@ public final class ClientThumbnailManager extends SimplePreparableReloadListener
         var manager = Minecraft.getInstance().getTextureManager();
         textures.values().forEach(texture -> manager.release(texture.id()));
         textures.clear();
+        pendingVehicle = null;
         visible.clear();
         failed.clear();
         entries = Map.of();

@@ -8,6 +8,7 @@ import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.VehicleOptions;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehicleDoor;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
+import com.unrealtrainmod.vehicle.VehiclePose;
 
 /** Samples native state into one script slot's view without retaining native game objects. */
 final class RtmVehicleAdapter {
@@ -19,7 +20,7 @@ final class RtmVehicleAdapter {
         this.role = role;
     }
 
-    RtmVehicleView sample(TrainEntity entity, float partialTick, float wheelRotation, int light) {
+    RtmVehicleView sample(TrainEntity entity, VehiclePose pose, float partialTick, float wheelRotation, int light) {
         if (entity == null) return null;
         var state = entity.runtimeState();
         int notch = RtmTrainState.notch(state);
@@ -34,6 +35,7 @@ final class RtmVehicleAdapter {
                 body ? entity.doorMovement(VehicleDoor.LEFT, partialTick) : 0,
                 body ? entity.doorMovement(VehicleDoor.RIGHT, partialTick) : 0,
                 state.formationIndex(), state.formationSize());
+        view.setPose(pose);
         view.setPantographStep(entity.pantographStep(partialTick));
         view.setControls(entity.rtmInteriorLight(), entity.rtmControlValues());
         return view;

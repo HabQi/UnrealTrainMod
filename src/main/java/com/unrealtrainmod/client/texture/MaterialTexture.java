@@ -231,7 +231,8 @@ public final class MaterialTexture extends AbstractTexture {
                 int rows = Math.min(pixels.getHeight() - uploadRow,
                         Math.max(1, ModelUploads.SLICE_BYTES / (pixels.getWidth() * 4)));
                 try {
-                    if (!ModelUploads.run(rows * pixels.getWidth() * 4, () -> uploadRows(rows))) return false;
+                    long allocation = uploadRow == 0 ? pixelBytes() : 0;
+                    if (!ModelUploads.run(rows * pixels.getWidth() * 4, allocation, () -> uploadRows(rows))) return false;
                     if (uploadRow < pixels.getHeight()) return false;
                     ModelUploads.commit(() -> {
                         if (version != generation || !OWNED.contains(this)) return;

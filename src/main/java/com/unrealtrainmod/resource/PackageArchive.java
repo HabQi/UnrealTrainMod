@@ -99,11 +99,20 @@ public final class PackageArchive implements AutoCloseable {
     }
 
     public static String resourceEntry(String prefix, String reference) throws IOException {
+        return resourceEntry(prefix, reference, "[a-z0-9_.-]+");
+    }
+
+    /** Legacy RTM sound domains are ZIP names and may contain capitals. */
+    public static String soundEntry(String prefix, String reference) throws IOException {
+        return resourceEntry(prefix, reference, "[a-zA-Z0-9_.-]+");
+    }
+
+    private static String resourceEntry(String prefix, String reference, String namespacePattern) throws IOException {
         String normalized = reference.replace('\\', '/');
         int colon = normalized.indexOf(':');
         String namespace = colon < 0 ? "minecraft" : normalized.substring(0, colon);
         String resourcePath = colon < 0 ? normalized : normalized.substring(colon + 1);
-        if (!namespace.matches("[a-z0-9_.-]+") || resourcePath.isEmpty() || resourcePath.startsWith("/")
+        if (!namespace.matches(namespacePattern) || resourcePath.isEmpty() || resourcePath.startsWith("/")
                 || resourcePath.indexOf(':') >= 0 || List.of(resourcePath.split("/", -1)).stream()
                         .anyMatch(segment -> segment.isEmpty() || segment.equals("..") || segment.equals("."))) {
             throw new IOException("Invalid package resource path: " + reference);

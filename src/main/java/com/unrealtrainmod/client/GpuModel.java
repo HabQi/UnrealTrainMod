@@ -113,21 +113,25 @@ public final class GpuModel implements AutoCloseable {
     /** Private buffers stay unpublished until every source range has been uploaded. */
     public static final class Upload implements AutoCloseable {
         private final Prepared prepared;
+        private final long allocation;
         private final List<Mesh> meshes = new ArrayList<>();
         private final Map<RenderBatch, Part> parts = new IdentityHashMap<>();
         private int group, offset, vertices, indices;
         private boolean index, transferred;
         private GpuResidency.Reservation reservation;
-        public Upload(Prepared prepared) { this.prepared = prepared; }
+        public Upload(Prepared prepared) {
+            this.prepared = prepared;
+            allocation = prepared.byteSize();
+        }
         public boolean complete() { return group == prepared.meshes.size(); }
         public boolean step() {
             if (complete()) return true;
             var source = prepared.meshes.get(group);
             var data = index ? source.indices : source.vertices;
             int count = Math.min(ModelUploads.SLICE_BYTES, data.capacity() - offset);
-            if (!ModelUploads.run(count, () -> {
+            if (!ModelUploads.run(count, reservation == null ? allocation : 0, () -> {
                 try (var binding = new VertexBufferBinding()) {
-                    if (reservation == null) reservation = new GpuResidency.Reservation(prepared.byteSize(), false);
+                    if (reservation == null) reservation = new GpuResidency.Reservation(allocation, false);
                     if (meshes.size() == group) {
                         var buffer = new RangeVertexBuffer();
                         meshes.add(new Mesh(buffer));

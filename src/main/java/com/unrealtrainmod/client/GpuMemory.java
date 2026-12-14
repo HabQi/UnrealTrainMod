@@ -16,11 +16,11 @@ public final class GpuMemory {
     // NVX reports usable dedicated storage. Firmware may reserve part of the nominal size.
     private static final int CAPACITY_TOLERANCE_MIB = 256;
     private static final long SECOND = 1_000_000_000L;
-    private record Tier(int[] budgets, int retention, double lod) {}
-    private static final Tier LOW = new Tier(new int[]{384, 64, 64, 768, 128, 128}, 5, 0.75);
-    private static final Tier MEDIUM = new Tier(new int[]{512, 256, 128, 896, 128, 128}, 8, 0.875);
-    private static final Tier LARGE = new Tier(new int[]{768, 384, 192, 1024, 192, 192}, 10, 1);
-    private static final Tier HIGH = new Tier(new int[]{1024, 512, 256, 1280, 256, 256}, 15, 1);
+    private record Tier(int[] budgets, int uploadMiB, int retention, double lod) {}
+    private static final Tier LOW = new Tier(new int[]{640, 64, 64, 896, 128, 128}, 128, 5, 0.75);
+    private static final Tier MEDIUM = new Tier(new int[]{832, 256, 128, 1088, 128, 128}, 192, 8, 0.875);
+    private static final Tier LARGE = new Tier(new int[]{1152, 384, 192, 1216, 192, 192}, 256, 10, 1);
+    private static final Tier HIGH = new Tier(new int[]{1536, 512, 256, 1536, 256, 256}, 384, 15, 1);
     private static volatile MemoryProfile detected = MemoryProfile.VRAM_6GB;
     static String renderer = "unknown", source = "fallback", reason = "normal";
     static long capacityMiB, availableMiB = -1, recoveries;
@@ -87,11 +87,13 @@ public final class GpuMemory {
     }
 
     public static boolean low() { return profile() == MemoryProfile.VRAM_6GB; }
-    // CUSTOM changes cache policy only. Automatic LOD still uses the detected hardware.
-    private static Tier lodTier() {
+    // CUSTOM keeps its own cache sizes. LOD and upload concurrency follow detected hardware.
+    private static Tier hardwareTier() {
         var selected = profile();
         return tier(selected == MemoryProfile.CUSTOM ? detected : selected);
     }
+
+    static long uploadLimit() { return hardwareTier().uploadMiB * MIB; }
 
     public static int textureSize() {
         return ClientConfig.MAX_PACKAGE_TEXTURE_SIZE.getAsInt();
@@ -113,7 +115,7 @@ public final class GpuMemory {
     public static double lod(boolean track) {
         double value = (track ? ClientConfig.TRACK_LOD_DISTANCE_SCALE : ClientConfig.VEHICLE_LOD_DISTANCE_SCALE).getAsDouble();
         if (value > 0) return Math.max(0.25, value);
-        return critical() ? 0.5 : lodTier().lod;
+        return critical() ? 0.5 : hardwareTier().lod;
     }
 
     static void logResourceQuality() {
