@@ -164,10 +164,9 @@ public final class VehicleGeometryPool {
         final List<RenderBatch> batches;
         GpuModel gpu;
         boolean uploadFailed;
-        private boolean previewOnly, full;
+        private boolean full;
         private int owners;
-        private ModelUploads.Task previewTask;
-        private long previewFrame;
+        private final ModelUploads.Request request = new ModelUploads.Request();
         private ModelPreparation.Ticket<GpuModel.Prepared> pending;
         private GpuModel.Upload upload;
         private long generation;
@@ -182,26 +181,15 @@ public final class VehicleGeometryPool {
 
         void request(boolean preview, boolean source) {
             full |= source;
-            if (preview) previewFrame = ModelUploads.frame();
-            if (!preview && previewOnly) {
-                if (previewTask != null) ModelUploads.promote(previewTask);
-                previewTask = null;
-                previewOnly = false;
-            }
-            if (gpu != null) {
-                if (preview) GpuResidency.used(this);
-                else GpuResidency.worldUse(this, !full);
-                return;
-            }
-            if (uploadFailed || pending != null) return;
-            previewOnly = preview;
+            request.touch(this, preview, !full);
+            if (gpu != null || uploadFailed || pending != null) return;
             pending = ModelPreparation.geometry(() -> GpuModel.prepare(batches),
                     GpuModel.Prepared::byteSize, GpuModel.Prepared::close);
             if (pending != null) {
                 long version = generation;
-                ModelUploads.Task task = () -> {
+                request.enqueue(() -> {
                     if (version != generation) return true;
-                    if (previewOnly && previewFrame < ModelUploads.frame() - 1) {
+                    if (request.abandoned()) {
                         releaseStorage();
                         return true;
                     }
@@ -211,28 +199,26 @@ public final class VehicleGeometryPool {
                         if (!upload.step()) return false;
                         ModelUploads.commit(() -> {
                             if (version != generation) return;
-                            previewTask = null;
+                            request.finished();
                             gpu = upload.finish(); upload.close(); upload = null;
                             pending.close(); pending = null;
                             GpuResidency.uploaded(this, GpuResidency.Kind.NATIVE_GEOMETRY, gpu.byteSize(), this::releaseStorage, null,
-                                    previewOnly ? 0 : full ? 3 : 2);
+                                    request.previewOnly() ? 0 : full ? 3 : 2);
                         });
                     } catch (RuntimeException exception) {
                         if (upload != null) { upload.close(); upload = null; }
                         pending.close(); pending = null;
-                        previewTask = null;
+                        request.finished();
                         uploadFailed = true;
                         LoggerFactory.getLogger(VehicleGeometryPool.class).warn("Cannot upload native vehicle geometry; keeping buffered submission", exception);
                     }
                     return true;
-                };
-                if (previewOnly) { previewTask = task; ModelUploads.enqueuePreview(task); }
-                else ModelUploads.enqueue(task);
+                });
             }
         }
 
         private void releaseStorage() {
-            previewTask = null;
+            request.reset();
             generation++;
             if (upload != null) { upload.close(); upload = null; }
             if (pending != null) { pending.close(); pending = null; }

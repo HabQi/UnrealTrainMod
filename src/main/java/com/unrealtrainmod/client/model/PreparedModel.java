@@ -16,7 +16,7 @@ import java.util.Set;
 /** CPU geometry and selections awaiting render-thread upload. */
 public record PreparedModel(List<ModelPart> parts, PartSelection visibleParts,
                             Map<Set<String>, PartSelection> bodyParts,
-                            Map<VehicleAction, ActionSelection> actionSelections,
+                            Map<VehicleAction, ActionSelection> actionSelections, List<PartSelection> pantographParts,
                             Map<String, PartSelection> partsByName, Map<IrVehicleDefinition, IrModelBinding> irBindings,
                             Map<RtmRollsign, List<RollsignFrame>> rollsigns, List<RenderBatch> batches,
                             Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles,

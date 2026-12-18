@@ -79,11 +79,17 @@ final class NativeTurnoutMeshes {
         return build(layout, selected, chunk, movement);
     }
     static RailTrackMeshData build(NativeTurnoutLayout layout, List<PreparedPart> parts, Long chunk, float movement) {
+        return build(layout, parts, chunk, movement, null);
+    }
+    static RailTrackMeshData build(NativeTurnoutLayout layout, List<PreparedPart> parts, Long chunk, float movement,
+                                   TurnoutParts rigid) {
         var origin = origin(layout, chunk); var output = new RailMeshAccumulator(origin);
         var position = new Vector3f(); var normal = new Vector3f();
         for (var prepared : parts) {
             var part = prepared.part(); var transform = part.transform(origin, layout.scale(), movement);
             for (var source : prepared.sources()) {
+                if (rigid != null && !part.moving() && part.railBend() == null && part.bladeLength() == 0
+                        && part.visibleLength() == 0 && rigid.capture(source, transform)) continue;
                 var mesh = part.railBend() == null && !part.moving() && part.visibleLength() > 0
                         ? trim(source.mesh(), (float)(-part.visibleLength()/2-0.0005), (float)(part.visibleLength()/2+0.0005)) : source.mesh();
                 if (chunk != null && fixedRail(part)) appendRailChunk(output,source,mesh,transform,position,normal);
@@ -139,6 +145,14 @@ final class NativeTurnoutMeshes {
         var bounds = meshBounds(origin,transform,sources,limit);
         return ChunkPos.asLong((int)Math.floor((bounds.minX()+bounds.maxX())/32),
                 (int)Math.floor((bounds.minZ()+bounds.maxZ())/32));
+    }
+
+    /** Whole rigid crossover parts have no rail segment length limit. Never enumerate a wide span. */
+    static Long singleChunk(TrackVector origin, Matrix4f transform, Source source) {
+        var bounds = meshBounds(origin, transform, List.of(source), Double.POSITIVE_INFINITY);
+        int x = (int)Math.floor(bounds.minX()/16), z = (int)Math.floor(bounds.minZ()/16);
+        return x == Math.floor(bounds.maxX()/16) && z == Math.floor(bounds.maxZ()/16)
+                ? ChunkPos.asLong(x,z) : null;
     }
 
     private record MeshBounds(double minX, double minZ, double maxX, double maxZ) {}

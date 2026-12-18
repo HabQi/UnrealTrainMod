@@ -18,12 +18,13 @@ public final class TrainMapData {
     public sealed interface Entry permits Track, Removed, Train, TrainFragment, Occupancy, Turnout, Path {}
     public record Track(TrackSegmentData segment) implements Entry {}
     public record Removed(UUID segmentId) implements Entry {}
-    public enum PositionSource { LIVE, SAVED, MISSING_ANCHOR, MISSING_TRACK, INVALID_ANCHOR }
+    public enum PositionSource { LIVE, SAVED, MISSING_ANCHOR, MISSING_TRACK, INVALID_ANCHOR, VIRTUAL }
     public record Car(UUID id, ResourceLocation model, boolean loaded, PositionSource source,
                       TrackVector position, double directionX, double directionZ) {}
     public record Train(UUID id, boolean running, TrainConsist.StopReason reason, boolean restored,
                         double configuredSpeed, double actualSpeed, List<Car> cars) implements Entry {
         public Train { cars = List.copyOf(cars); }
+        public boolean virtual() { return cars.stream().anyMatch(car -> car.source() == PositionSource.VIRTUAL); }
     }
     /** A byte-budgeted contiguous slice; only complete trains are exposed to the screen. */
     public record TrainFragment(Train train, int totalCars, int firstCar) implements Entry {

@@ -30,6 +30,12 @@ import java.util.function.Consumer;
 /** A single dimension's graph. All access and mutation belong to its owning server thread. */
 public final class TrackGraph {
     private final Map<UUID, TrackNode> nodes = new LinkedHashMap<>();
+    private static final class NodeChunk {
+        final Set<UUID> ids = new LinkedHashSet<>();
+        long revision;
+    }
+    private final Map<Long, NodeChunk> nodeChunks = new HashMap<>();
+    private long topologyRevision;
     private final Map<UUID, TrackSegment> segments = new LinkedHashMap<>();
     private final Map<UUID, List<TrackConnection>> connections = new HashMap<>();
     private final Map<Long, Set<UUID>> chunks = new HashMap<>();
@@ -70,6 +76,34 @@ public final class TrackGraph {
     private void insertNode(TrackNode node) {
         nodes.put(node.id(), node);
         connections.put(node.id(), new ArrayList<>());
+        var chunk = nodeChunks.computeIfAbsent(nodeChunk(node), ignored -> new NodeChunk());
+        chunk.ids.add(node.id());
+        chunk.revision = ++topologyRevision;
+    }
+
+    private static long nodeChunk(TrackNode node) {
+        return TrackChunkBounds.key((int)Math.floor(node.position().x() / 16), (int)Math.floor(node.position().z() / 16));
+    }
+
+    private void unindexNode(UUID id) {
+        long chunk = nodeChunk(nodes.remove(id));
+        connections.remove(id);
+        var indexed = nodeChunks.get(chunk);
+        indexed.ids.remove(id);
+        indexed.revision = ++topologyRevision;
+        if (indexed.ids.isEmpty()) nodeChunks.remove(chunk);
+    }
+
+    public long topologyRevision() { return topologyRevision; }
+
+    public long nodeRevision(long key) {
+        var chunk = nodeChunks.get(key);
+        return chunk == null ? 0 : chunk.revision;
+    }
+
+    public void forEachNodeInChunk(long key, Consumer<TrackNode> action) {
+        var indexed = nodeChunks.get(key);
+        if (indexed != null) for (var id : indexed.ids) action.accept(nodes.get(id));
     }
 
     public TrackSegment addStraight(UUID id, UUID startNodeId, UUID endNodeId) {
@@ -110,6 +144,18 @@ public final class TrackGraph {
                                      boolean startEdited, boolean endEdited,
                                      TrackVerticalCurveParameters startVertical, TrackVerticalCurveParameters endVertical,
                                      boolean startVerticalEdited, boolean endVerticalEdited, boolean startDirected, boolean endDirected) {
+        return addPlacement(id, start, end, gauge, modelId, startCurve, endCurve, startEdited, endEdited,
+                startVertical, endVertical, startVerticalEdited, endVerticalEdited, startDirected, endDirected,
+                startCurve, endCurve);
+    }
+
+    /** Fit the segment with resolved controls, saving only explicit node preferences. */
+    public TrackSegment addPlacement(UUID id, TrackPlacementEndpoint start, TrackPlacementEndpoint end, double gauge,
+                                     String modelId, TrackCurveParameters startCurve, TrackCurveParameters endCurve,
+                                     boolean startEdited, boolean endEdited,
+                                     TrackVerticalCurveParameters startVertical, TrackVerticalCurveParameters endVertical,
+                                     boolean startVerticalEdited, boolean endVerticalEdited, boolean startDirected, boolean endDirected,
+                                     TrackCurveParameters startManual, TrackCurveParameters endManual) {
         TrackNode a = placementNode(start, gauge), b = placementNode(end, gauge);
         if ((start.nodeId() == null && nodes.containsKey(a.id()))
                 || (end.nodeId() == null && nodes.containsKey(b.id()))) {
@@ -127,10 +173,10 @@ public final class TrackGraph {
         validateExternalSegment(segment);
         segmentValidator.accept(List.of(segment));
         TrackNode updatedA = new TrackNode(a.id(), a.position(), gauge,
-                start.nodeId() == null || startEdited ? startCurve : a.curve(),
+                start.nodeId() == null || startEdited ? startManual : a.curve(),
                 start.nodeId() == null || startVerticalEdited ? startVertical : a.verticalCurve());
         TrackNode updatedB = new TrackNode(b.id(), b.position(), gauge,
-                end.nodeId() == null || endEdited ? endCurve : b.curve(),
+                end.nodeId() == null || endEdited ? endManual : b.curve(),
                 end.nodeId() == null || endVerticalEdited ? endVertical : b.verticalCurve());
         if (start.nodeId() == null) insertNode(updatedA);
         else if (startEdited || startVerticalEdited) nodes.put(a.id(), updatedA);
@@ -189,10 +235,7 @@ public final class TrackGraph {
             installFootprint.run();
         } catch (RuntimeException exception) {
             for (var segment : route.segments()) unindexSegment(segment, false);
-            for (var node : route.newNodes()) {
-                nodes.remove(node.id());
-                connections.remove(node.id());
-            }
+            for (var node : route.newNodes()) unindexNode(node.id());
             throw exception;
         }
         onChange.run();
@@ -285,7 +328,14 @@ public final class TrackGraph {
         return segment;
     }
 
+    private void connectionsChanged(TrackSegment segment) {
+        long revision = ++topologyRevision;
+        nodeChunks.get(nodeChunk(nodes.get(segment.startNodeId()))).revision = revision;
+        nodeChunks.get(nodeChunk(nodes.get(segment.endNodeId()))).revision = revision;
+    }
+
     private void indexSegment(TrackSegment segment) {
+        connectionsChanged(segment);
         UUID id = segment.id();
         segments.put(id, segment);
         connections.get(segment.startNodeId()).add(new TrackConnection(id, true));
@@ -307,15 +357,13 @@ public final class TrackGraph {
     }
 
     private void unindexSegment(TrackSegment segment, boolean pruneNodes) {
+        connectionsChanged(segment);
         UUID id = segment.id();
         segments.remove(id);
         connections.get(segment.startNodeId()).removeIf(connection -> connection.segmentId().equals(id));
         connections.get(segment.endNodeId()).removeIf(connection -> connection.segmentId().equals(id));
         for (UUID nodeId : List.of(segment.startNodeId(), segment.endNodeId())) {
-            if (pruneNodes && connections.get(nodeId).isEmpty()) {
-                nodes.remove(nodeId);
-                connections.remove(nodeId);
-            }
+            if (pruneNodes && connections.get(nodeId).isEmpty()) unindexNode(nodeId);
         }
         segment.chunkBounds().forEachChunk(key -> {
             Set<UUID> indexed = chunks.get(key);
@@ -572,8 +620,7 @@ public final class TrackGraph {
     public void removeNode(UUID id) {
         node(id);
         if (!connections.get(id).isEmpty()) throw new TrackGraphException(TrackGraphException.Reason.NODE_CONNECTED);
-        nodes.remove(id);
-        connections.remove(id);
+        unindexNode(id);
         onChange.run();
     }
 

@@ -21,7 +21,6 @@ import com.unrealtrainmod.model.ModelMesh;
 import com.unrealtrainmod.model.VehicleMeshSlicer;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.resource.cache.ModelCache;
-import it.unimi.dsi.fastutil.floats.FloatArrayList;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
 import it.unimi.dsi.fastutil.ints.IntArrayList;
 import java.io.BufferedOutputStream;
@@ -55,7 +54,7 @@ public final class VehicleLod {
         boolean interior() { return lighting != null && lighting.interior(); }
     }
 
-    private record Draw(Group group, PartSelection selection, boolean replaced) {}
+    record Draw(Group group, PartSelection selection, boolean replaced) {}
     private record Piece(ResourceLocation texture, IndexedMesh mesh) {}
     private record Replacement(int[] indices, List<Piece> pieces, int planarRemoved, int partialEdgeRemoved,
                                int partialEdgeVerticesRemoved, int interiorRemoved, int detailRemoved, int sliceAdded, float error) {
@@ -222,6 +221,7 @@ public final class VehicleLod {
     public static final class Result {
         private final List<Draw> draws;
         private final long[] savedByLights;
+        private final long[] shadowSavings;
         private final LoadedModel.Geometry changed;
         private final Map<LoadedModel.Geometry, NativeFallback> nativeFallbacks;
         private final PackageAsset asset;
@@ -232,12 +232,31 @@ public final class VehicleLod {
                        Map<LoadedModel.Geometry, NativeFallback> nativeFallbacks, PackageAsset asset, String slot, long bytes) {
             this.draws = List.copyOf(draws);
             this.savedByLights = savedByLights;
+            this.shadowSavings = null;
             this.changed = changed;
             this.nativeFallbacks = Map.copyOf(nativeFallbacks);
             this.asset = asset;
             this.slot = slot;
             this.bytes = bytes;
         }
+
+        // Iris consumes the selections directly. No native storage or native upload leases for shadow meshes.
+        Result(List<Draw> draws, Result baseline, long[] savings, long bytes) {
+            this.draws = List.copyOf(draws);
+            savedByLights = savings.clone();
+            if (baseline != null) {
+                for (int i = 0; i < savings.length; i++) savedByLights[i] += baseline.savedByLights[i];
+            }
+            shadowSavings = baseline == null ? new long[4] : savings;
+            changed = null;
+            nativeFallbacks = Map.of();
+            asset = null;
+            slot = null;
+            this.bytes = bytes;
+        }
+
+        public boolean dedicatedShadow() { return shadowSavings != null; }
+        public long savedVsLod2(int lights) { return shadowSavings[lights & 3]; }
 
         /** Opaque triangles removed from the rigid snapshot, including fully culled ranges. */
         public long savedVsRigid(int lights) { return savedByLights[lights & 3]; }
@@ -338,12 +357,16 @@ public final class VehicleLod {
     private final Map<IndexedMesh, List<OpaqueBatchMerger.TileRange>> tiles;
     private final Collection<List<PreparedModel.RollsignFrame>> rollsigns;
     private final List<PartSelection> distantParts;
-    private final boolean voxel, bogie, inferInterior, markedInterior;
+    private final boolean voxel, body, bogie, inferInterior, markedInterior;
     private final float errorLimit;
     private ModelPreparation.Ticket<Candidate> pending;
     private ModelPreparation.Ticket<Result> packing;
     private Candidate candidate;
     private Result result;
+    private ModelPreparation.Ticket<Result> shadowPending;
+    private Result shadowResult;
+    private boolean shadowUnavailable;
+    private String reductionKey;
     private long reductionRequested;
     private boolean delayed, unavailable;
 
@@ -361,6 +384,7 @@ public final class VehicleLod {
         this.rollsigns = rollsigns;
         this.distantParts = distantParts;
         this.voxel = voxel;
+        this.body = body;
         bogie = !voxel && !body;
         errorLimit = body ? .18f : .24f;
         markedInterior = !voxel && body && groups.stream().anyMatch(Group::interior);
@@ -370,6 +394,42 @@ public final class VehicleLod {
 
     public Result result() { return result; }
     public boolean unavailable() { return unavailable; }
+
+    public boolean shadowUnavailable() { return shadowUnavailable; }
+    public boolean shadowPreparing() { return shadowResult == null && !shadowUnavailable; }
+
+    public Result requestShadow() {
+        if (shadowResult != null || shadowUnavailable || shadowPending != null || (result == null && !unavailable))
+            return shadowResult;
+        shadowPending = ModelPreparation.reduction(this::prepareShadow,
+                value -> value == null ? 0 : value.bytes);
+        if (shadowPending != null) shadowPending.whenReady(this::publishShadow);
+        return null;
+    }
+
+    private Result prepareShadow() {
+        var baseline = result == null ? groups.stream().map(group -> new Draw(group, group.selection, false)).toList()
+                : result.draws;
+        try {
+            var key = reductionKey != null ? reductionKey : slot + ":" + fingerprint(true);
+            return VehicleShadowLod.prepare(asset, packageDigest, slot, key, baseline, result, body);
+        } catch (IOException exception) {
+            throw new IllegalStateException("Cannot prepare cached vehicle shadow geometry", exception);
+        }
+    }
+
+    private void publishShadow() {
+        try {
+            shadowResult = shadowPending.take();
+            shadowUnavailable = shadowResult == null;
+        } catch (RuntimeException exception) {
+            shadowUnavailable = true;
+            LOGGER.warn("Vehicle shadow LOD preparation failed for {} {}; keeping regular geometry", asset, slot, exception);
+        } finally {
+            shadowPending.close();
+            shadowPending = null;
+        }
+    }
 
     /** Once started, keep the rigid fallback available while the reduced mesh uploads. */
     public boolean reductionDelayed() {
@@ -420,6 +480,7 @@ public final class VehicleLod {
         delayed = false;
         if (pending != null) { pending.close(); pending = null; }
         if (packing != null) { packing.close(); packing = null; }
+        if (shadowPending != null) { shadowPending.close(); shadowPending = null; }
         if (result != null) result.releaseGpu();
     }
 
@@ -455,6 +516,7 @@ public final class VehicleLod {
             boolean decals = protectedTriangles > 0 || batches.stream().anyMatch(RenderBatch::decal);
             if (decals) recipe += "-decals-2";
             String key = recipe + ModelMesh.VEHICLE_SLICE_RECIPE + ":" + slot + ":" + fingerprint(decals);
+            reductionKey = key;
             long keyNanos = System.nanoTime() - keyStart;
             var timing = new Timings();
             var bogieStats = bogie ? new VehicleBogieLod.Stats() : null;
@@ -826,7 +888,7 @@ public final class VehicleLod {
         return uy * vz != uz * vy || uz * vx != ux * vz || ux * vy != uy * vx;
     }
 
-    private static long bytes(IndexedMesh mesh) {
+    static long bytes(IndexedMesh mesh) {
         return ((long)mesh.vertices().length + mesh.colors().length + mesh.indices().length) * Integer.BYTES;
     }
 
@@ -859,16 +921,22 @@ public final class VehicleLod {
         void add(IndexedMesh mesh) { meshes.add(mesh); }
         IndexedMesh build() {
             if (meshes.size() == 1) return meshes.getFirst();
-            var vertices = new FloatArrayList();
-            var colors = new IntArrayList();
-            var indices = new IntArrayList();
+            int vertexCount = 0, indexCount = 0;
             for (var mesh : meshes) {
-                int start = colors.size();
-                vertices.addElements(vertices.size(), mesh.vertices());
-                colors.addElements(colors.size(), mesh.colors());
-                for (int index : mesh.indices()) indices.add(start + index);
+                vertexCount += mesh.colors().length;
+                indexCount += mesh.indices().length;
             }
-            return new IndexedMesh(vertices.toFloatArray(), colors.toIntArray(), indices.toIntArray());
+            var vertices = new float[vertexCount * 8];
+            var colors = new int[vertexCount];
+            var indices = new int[indexCount];
+            int start = 0, cursor = 0;
+            for (var mesh : meshes) {
+                System.arraycopy(mesh.vertices(), 0, vertices, start * 8, mesh.vertices().length);
+                System.arraycopy(mesh.colors(), 0, colors, start, mesh.colors().length);
+                for (int index : mesh.indices()) indices[cursor++] = start + index;
+                start += mesh.colors().length;
+            }
+            return new IndexedMesh(vertices, colors, indices);
         }
     }
 
@@ -1031,14 +1099,14 @@ public final class VehicleLod {
         return indices;
     }
 
-    private static void writeMesh(DataOutputStream out, IndexedMesh mesh) throws IOException {
+    static void writeMesh(DataOutputStream out, IndexedMesh mesh) throws IOException {
         out.writeInt(mesh.colors().length);
         for (float value : mesh.vertices()) out.writeFloat(value);
         for (int color : mesh.colors()) out.writeInt(color);
         writeIndices(out, mesh.indices());
     }
 
-    private static IndexedMesh readMesh(ModelCache.Reader input) throws IOException {
+    static IndexedMesh readMesh(ModelCache.Reader input) throws IOException {
         int count = input.count(9 * Integer.BYTES);
         float[] vertices = new float[count * 8];
         int[] colors = new int[count];

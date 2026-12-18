@@ -22,6 +22,8 @@ public final class StaticModelShader {
     // AlphaPass values shared with static_model.fsh.
     public static final int LEGACY_CUTOUT = 0, MIXED_OPAQUE = 1, BLENDED = 2;
     public static final int FORCE_OPAQUE = 3, FORCE_CUTOUT = 4, FORCE_TRANSLUCENT = 5;
+    // DirectionalLighting in static_model.vsh and instanced_model.vsh (0 off, 1 entity, 2 rail).
+    public static final int RAIL_LIGHTING = 2;
     // XYZ (12) + RGBA (4) + UV (8) + signed-byte normal and padding (4) = 28 bytes.
     public static final VertexFormat FORMAT = VertexFormat.builder()
             .add("Position", VertexFormatElement.POSITION)
@@ -70,19 +72,22 @@ public final class StaticModelShader {
 
     public record State(ShaderInstance shader, Uniform modelMatrix, Uniform normalMatrix,
                         Uniform light, Uniform overlay, Uniform alphaPass, Uniform directionalLighting, Uniform renderOrigin, Uniform emission) {
-        /** Uses the AlphaPass constants above for both GPU and buffered rendering. */
-        public void prepare(PoseStack.Pose pose, int packedLight, int pass, boolean directional) {
-            prepare(pose, packedLight, pass, directional, 0);
+        public void prepareRail(PoseStack.Pose pose, int packedLight) {
+            prepare(pose, packedLight, LEGACY_CUTOUT, RAIL_LIGHTING, 0);
         }
 
         public void prepare(PoseStack.Pose pose, int packedLight, int pass, boolean directional, float strength) {
+            prepare(pose, packedLight, pass, directional ? 1 : 0, strength);
+        }
+
+        private void prepare(PoseStack.Pose pose, int packedLight, int pass, int lighting, float strength) {
             emission.set(strength);
             modelMatrix.set(pose.pose());
             normalMatrix.set(pose.normal());
             light.set(packedLight & 0xffff, packedLight >>> 16 & 0xffff);
             overlay.set(OverlayTexture.NO_OVERLAY & 0xffff, OverlayTexture.NO_OVERLAY >>> 16 & 0xffff);
             alphaPass.set(pass);
-            directionalLighting.set(directional ? 1 : 0);
+            directionalLighting.set(lighting);
             renderOrigin.set(0f, 0f, 0f);
         }
     }

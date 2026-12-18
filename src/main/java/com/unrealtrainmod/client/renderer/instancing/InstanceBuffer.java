@@ -67,6 +67,7 @@ public final class InstanceBuffer implements AutoCloseable {
     }
 
     public int handle() { return handle; }
+    public int size() { return count; }
     public int uploadedBytes() { return uploadedBytes; }
     public long offsetOf(int instance) { return (long)instance * STRIDE; }
 

@@ -8,6 +8,7 @@ import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.Arrays;
+import java.util.List;
 import java.util.TreeSet;
 import com.unrealtrainmod.track.assembly.TrackAssemblyInstance;
 
@@ -29,24 +30,37 @@ public final class TrackMeshBuilder {
     private final long railCount;
     private final Builder mesh;
 
-    private TrackMeshBuilder(TrackGeometry geometry, int chunkX, int chunkZ) {
+    private TrackMeshBuilder(TrackGeometry geometry, int chunkX, int chunkZ, Builder mesh) {
         this.geometry = geometry;
         this.chunkX = chunkX;
         this.chunkZ = chunkZ;
         length = geometry.getLength();
         if (length / RAIL_STEP >= Long.MAX_VALUE) throw new IllegalArgumentException("Track is too long to mesh");
         railCount = (long)Math.ceil(length / RAIL_STEP);
-        mesh = new Builder((double)chunkX * 16, (double)chunkZ * 16);
+        this.mesh = mesh;
     }
 
-    public static TrackMeshData build(TrackGeometry geometry, int chunkX, int chunkZ) {
-        TrackMeshBuilder builder = new TrackMeshBuilder(geometry, chunkX, chunkZ);
-        builder.rails(0, builder.railCount);
-        if (builder.length > FIRST_TIE) {
-            long ties = (long)Math.ceil((builder.length - FIRST_TIE) / TIE_SPACING);
-            builder.ties(0, ties);
+    public static TrackMeshData build(TrackGeometry geometry, int chunkX, int chunkZ, boolean ordinary) {
+        var mesh = new Builder((double)chunkX * 16, (double)chunkZ * 16);
+        new TrackMeshBuilder(geometry, chunkX, chunkZ, mesh).append(ordinary);
+        return mesh.finish();
+    }
+
+    /** All routes must be available together while the four-point script is being prepared. */
+    public static TrackMeshData buildAssembly(List<TrackGeometry> routes, int chunkX, int chunkZ) {
+        var mesh = new Builder((double)chunkX * 16, (double)chunkZ * 16);
+        for (var route : routes) new TrackMeshBuilder(route, chunkX, chunkZ, mesh).append(false);
+        return mesh.finish();
+    }
+
+    private void append(boolean ordinary) {
+        rails(0, railCount);
+        if (length > FIRST_TIE) {
+            // Keep assembly paths on their common entrance grid.
+            long ties = ordinary ? Math.round(length / TIE_SPACING)
+                    : (long)Math.ceil((length - FIRST_TIE) / TIE_SPACING);
+            ties(0, ties, ordinary ? length / ties : TIE_SPACING);
         }
-        return builder.mesh.finish();
     }
 
     /** Fixed rails or both leaves, with identical leaf topology at every movement value. */
@@ -153,14 +167,14 @@ public final class TrackMeshBuilder {
         }
     }
 
-    private void ties(long first, long end) {
-        double a = FIRST_TIE + first * TIE_SPACING, b = FIRST_TIE + (end - 1) * TIE_SPACING;
+    private void ties(long first, long end, double spacing) {
+        double a = spacing / 2 + first * spacing, b = spacing / 2 + (end - 1) * spacing;
         TrackPose middle = geometry.sample(a + (b - a) / 2);
         if (!mayReachChunk(middle.position(), (b - a) / 2)) return;
         if (end - first > 1) {
             long split = first + (end - first) / 2;
-            ties(first, split);
-            ties(split, end);
+            ties(first, split, spacing);
+            ties(split, end, spacing);
             return;
         }
         if (a >= length || !owns(middle.position())) return;

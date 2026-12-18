@@ -3,10 +3,12 @@ package com.unrealtrainmod.client.compat.iris;
 
 import com.unrealtrainmod.client.GpuMemory;
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.GpuTimeSpan;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.LoadedModel.Detail;
 import com.unrealtrainmod.client.model.VehicleLod;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer.PartStatus;
+import com.unrealtrainmod.client.renderer.TrainModelRenderer.ShadowLevel;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
 import java.util.Collections;
@@ -24,6 +26,7 @@ public final class IrisShadowStats {
     private static IrisShadowStats current;
     private final IrisShadowTimer timer = new IrisShadowTimer();
     private final boolean independentLod = GpuMemory.shadowLod();
+    private final boolean shadow2 = GpuMemory.shadowLod2();
     private final Set<TrainEntity> main = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<TrainEntity> shadows = Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<TrainEntity> simplified = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -36,17 +39,41 @@ public final class IrisShadowStats {
         private final long[] parts = new long[VehiclePartRole.values().length];
         private final long[] selected = new long[Detail.values().length];
         private long total, saved, beforeSubmission;
+        private long dedicatedTriangles, dedicatedParts, savedVsLod2;
+        private long dedicatedBogies, bogieSavedVsLod2;
+        private long shadowPending, shadowUnavailable, shadowUploadPending, shadowUploadFailed;
         private String name;
         private long unsupportedScript, lodPending, lodUnavailable, uploadPending, uploadFailed;
 
-        void triangles(LoadedModel.Instance part, Detail detail, int count) {
+        void triangles(LoadedModel.Instance part, Detail detail, boolean dedicated, int count) {
             if (name == null) name = part.modelName();
             total += count;
-            lod[detail.ordinal()] += count;
+            if (dedicated) dedicatedTriangles += count;
+            else lod[detail.ordinal()] += count;
             parts[part.definition().role().ordinal()] += count;
         }
 
-        void attempt(LoadedModel.Instance part, Detail detail, VehicleLod.Result reduced, int lights, PartStatus status) {
+        void attempt(LoadedModel.Instance part, Detail detail, VehicleLod.Result reduced, int lights, PartStatus status,
+                     ShadowLevel level) {
+            if (reduced != null && reduced.dedicatedShadow()) {
+                if (status == PartStatus.DRAWN) {
+                    dedicatedParts++;
+                    saved += reduced.savedVsRigid(lights);
+                    savedVsLod2 += reduced.savedVsLod2(lights);
+                    if (part.definition().role() != VehiclePartRole.BODY) {
+                        dedicatedBogies++;
+                        bogieSavedVsLod2 += reduced.savedVsLod2(lights);
+                    }
+                } else if (status == PartStatus.PENDING) shadowUploadPending++;
+                else if (status == PartStatus.FAILED) shadowUploadFailed++;
+                return;
+            }
+            if (level == ShadowLevel.DEDICATED
+                    && (detail == Detail.REDUCED || detail == Detail.RIGID && part.lod().result() == null)) {
+                var lod = part.lod();
+                if (lod.shadowUnavailable()) shadowUnavailable++;
+                else if (lod.shadowPreparing()) shadowPending++;
+            }
             if (status == PartStatus.DRAWN) {
                 selected[detail.ordinal()]++;
                 if (reduced != null) saved += reduced.savedVsRigid(lights);
@@ -70,6 +97,15 @@ public final class IrisShadowStats {
             for (int i = 0; i < parts.length; i++) parts[i] += other.parts[i];
             total += other.total;
             saved += other.saved;
+            dedicatedTriangles += other.dedicatedTriangles;
+            dedicatedParts += other.dedicatedParts;
+            savedVsLod2 += other.savedVsLod2;
+            dedicatedBogies += other.dedicatedBogies;
+            bogieSavedVsLod2 += other.bogieSavedVsLod2;
+            shadowPending += other.shadowPending;
+            shadowUnavailable += other.shadowUnavailable;
+            shadowUploadPending += other.shadowUploadPending;
+            shadowUploadFailed += other.shadowUploadFailed;
             for (int i = 0; i < selected.length; i++) selected[i] += other.selected[i];
             unsupportedScript += other.unsupportedScript;
             lodPending += other.lodPending;
@@ -79,14 +115,19 @@ public final class IrisShadowStats {
         }
 
         private String breakdown() {
-            return "triangles=" + total + " shadowTrianglesByLod[full/rigid/reduced]="
+            return "triangles=" + total + " shadowTrianglesByLod[full/rigid/reduced/dedicated]="
                     + lod[Detail.FULL.ordinal()] + "/" + lod[Detail.RIGID.ordinal()] + "/" + lod[Detail.REDUCED.ordinal()]
+                    + "/" + dedicatedTriangles
                     + " shadowPartTriangles[body/front/rear/additional]=" + parts[VehiclePartRole.BODY.ordinal()] + "/"
                     + parts[VehiclePartRole.FRONT_BOGIE.ordinal()] + "/" + parts[VehiclePartRole.REAR_BOGIE.ordinal()]
                     + "/" + parts[VehiclePartRole.ADDITIONAL_BOGIE.ordinal()]
-                    + " independentParts[reduced/rigid/full]=" + selected[Detail.REDUCED.ordinal()] + "/"
-                    + selected[Detail.RIGID.ordinal()] + "/" + selected[Detail.FULL.ordinal()]
-                    + " shadowSavedVsRigid=" + saved
+                    + " independentParts[reduced/rigid/full/dedicated]=" + selected[Detail.REDUCED.ordinal()] + "/"
+                    + selected[Detail.RIGID.ordinal()] + "/" + selected[Detail.FULL.ordinal()] + "/" + dedicatedParts
+                    + " shadowSavedVsRigid=" + saved + " shadowSavedVsLod2=" + savedVsLod2
+                    + " shadowDedicatedParts[body/bogies]=" + (dedicatedParts - dedicatedBogies) + "/" + dedicatedBogies
+                    + " shadowSavedVsLod2ByPart[body/bogies]=" + (savedVsLod2 - bogieSavedVsLod2) + "/" + bogieSavedVsLod2
+                    + " shadowDedicatedFallbacks[preparing/unavailable/uploadPending/uploadFailed]="
+                    + shadowPending + "/" + shadowUnavailable + "/" + shadowUploadPending + "/" + shadowUploadFailed
                     + " | shadowFallbacks[unsupportedScript/lodPending/lodUnavailable/uploadPending/uploadFailed]="
                     + unsupportedScript + "/" + lodPending + "/" + lodUnavailable + "/" + uploadPending + "/" + uploadFailed;
         }
@@ -97,7 +138,8 @@ public final class IrisShadowStats {
             clear();
             return;
         }
-        if (current != null && current.independentLod != GpuMemory.shadowLod()) clear();
+        if (current != null && (current.independentLod != GpuMemory.shadowLod()
+                || current.shadow2 != GpuMemory.shadowLod2())) clear();
         if (current == null) current = new IrisShadowStats();
         current.timer.poll();
         current.main.clear();
@@ -115,8 +157,8 @@ public final class IrisShadowStats {
         if (current != null) current.timer.end();
     }
 
-    static IrisShadowTimer.Span timeTrack() { return current == null ? null : current.timer.track(); }
-    static IrisShadowTimer.Span timeVehicle() { return current == null ? null : current.timer.vehicle(); }
+    static GpuTimeSpan timeTrack() { return current == null ? null : current.timer.track(); }
+    static GpuTimeSpan timeVehicle() { return current == null ? null : current.timer.vehicle(); }
 
     static Model shadowModel(TrainEntity train) {
         if (current == null || train == null) return null;
@@ -147,9 +189,9 @@ public final class IrisShadowStats {
         if (now - stats.start < 5_000_000_000L) return;
         var total = new Model();
         stats.models.values().forEach(total::add);
-        LOGGER.info("Iris shadow windowMs={} frames={} passes={} independentLod={} shadowVehicles={} shadowOnlyVehicles={} shadowOnlySimplified={} | {} | {}",
+        LOGGER.info("Iris shadow windowMs={} frames={} passes={} independentLod={} shadow2={} shadowVehicles={} shadowOnlyVehicles={} shadowOnlySimplified={} | {} | {}",
                 (now - stats.start) / 1_000_000L, stats.frames, stats.passes,
-                stats.independentLod, stats.shadowVehicles, stats.shadowOnly, stats.shadowOnlySimplified,
+                stats.independentLod, stats.shadow2, stats.shadowVehicles, stats.shadowOnly, stats.shadowOnlySimplified,
                 total.breakdown(), stats.timer.finishWindow());
         stats.models.entrySet().stream().filter(entry -> entry.getValue().total > 0)
                 .sorted(Map.Entry.comparingByValue(Comparator.comparingLong((Model model) -> model.total).reversed()))

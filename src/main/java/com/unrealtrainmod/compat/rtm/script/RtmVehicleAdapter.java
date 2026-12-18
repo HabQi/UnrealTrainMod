@@ -36,7 +36,7 @@ final class RtmVehicleAdapter {
                 body ? entity.doorMovement(VehicleDoor.RIGHT, partialTick) : 0,
                 state.formationIndex(), state.formationSize());
         view.setPose(pose);
-        view.setPantographStep(entity.pantographStep(partialTick));
+        view.setPantographMovement(entity.pantographMovement(partialTick));
         view.setControls(entity.rtmInteriorLight(), entity.rtmControlValues());
         return view;
     }

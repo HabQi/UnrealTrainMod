@@ -9,6 +9,7 @@ import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.model.ModelMesh;
 import com.unrealtrainmod.model.ObjParser;
+import com.unrealtrainmod.track.mesh.RailModuleLayout;
 import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder.Source;
 import com.unrealtrainmod.track.model.RailDefinition;
 import java.io.IOException;
@@ -34,8 +35,8 @@ public final class NativeRailResources {
         return id.withPath("textures/" + id.getPath() + ".png");
     }
 
-    static ResourceLocation lodId(ResourceLocation id) {
-        return id.withPath("native_track/lod1/" + id.getPath().substring(id.getPath().lastIndexOf('/') + 1));
+    static ResourceLocation lodId(ResourceLocation id, int tier) {
+        return id.withPath("native_track/lod" + tier + "/" + id.getPath().substring(id.getPath().lastIndexOf('/') + 1));
     }
 
     private static IndexedMesh mesh(ResourceManager resources, ResourceLocation id) throws IOException {
@@ -62,7 +63,9 @@ public final class NativeRailResources {
 
     static ClientRailModelManager.Model load(ResourceManager resources, ResourceLocation id) throws IOException {
         var full = mesh(resources, id);
-        var farId = lodId(id);
+        var farId = lodId(id, 1);
+        var distantId = lodId(id, 2);
+        var distant = new Source(TRACK, textureId(distantId), false, mesh(resources, distantId));
         var far = new Source(TRACK, textureId(farId), false, mesh(resources, farId));
         var bounds = new ModelBounds.Builder();
         double padding = 0;
@@ -72,8 +75,11 @@ public final class NativeRailResources {
             padding = Math.max(padding, Math.hypot(v[i], v[i + 1]) + Math.abs(v[i + 2]));
         }
         var batch = new ClientRailModelManager.Batch(full, textureId(id), false);
+        // Common envelope of the concrete and timber sleepers, in reference-gauge metres.
+        var module = new RailModuleLayout.Module(3, 0, .222, 1.185, 1.6);
         return new ClientRailModelManager.Model(List.of(batch), List.of(), padding + PERIOD, bounds.build(),
-                RailDefinition.Format.NATIVE_OBJ, PERIOD, false, null).withNativeLod(Map.of(TRACK, List.of(far)));
+                RailDefinition.Format.NATIVE_OBJ, PERIOD, false, null, new PackRailProxy.Fits(module, null))
+                .withNativeLod(Map.of(TRACK, List.of(far, distant)));
     }
 
     /** Ordinary tracks only need PNG dimensions at reload. Decode on the shared rail pixel cache's first request. */

@@ -4,8 +4,6 @@
  */
 package com.unrealtrainmod.client.track;
 
-import static com.unrealtrainmod.client.track.TrackConstructionLines.WHITE;
-
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.unrealtrainmod.network.payload.QuickTrackDraftPayload;
@@ -18,15 +16,11 @@ import com.unrealtrainmod.track.construction.QuickTrackGeometry.Side;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
-import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
@@ -38,17 +32,17 @@ final class QuickTrackConstructionRenderer {
     private static final int INVALID = 0xFFFF3333;
     private static final int PENDING = 0xFFFFCC33;
     private static final int HANDLE = 0xFF55AAFF;
-    private static final double HANDLE_RADIUS = .25;
+    private static final double HANDLE_RADIUS = .20;
     static final List<Side> HANDLE_SIDES = List.of(Side.INCOMING, Side.OUTGOING);
 
     private QuickTrackConstructionRenderer() {}
 
-    record Preview(List<PreviewSpan> spans, List<PreviewSpan> blueprint, List<TrackConstructionLines.Edge> outline) {
-        static final Preview EMPTY = new Preview(List.of(), List.of(), List.of());
+    record Preview(List<PreviewSpan> spans, List<PreviewSpan> blueprint) {
+        static final Preview EMPTY = new Preview(List.of(), List.of());
     }
 
     record PreviewSpan(TrackConstructionLines.Wireframe wireframe, TrackVector startTangent, TrackVector endTangent,
-                       AABB bounds, Map<BlockPos, Integer> volume, int localColor) {
+                       AABB bounds, int localColor) {
         int color(QuickTrackDraftPayload draft, int index) {
             if (localColor != 0) return localColor;
             return draft.spans().get(index).status() == Feedback.READY ? READY : INVALID;
@@ -69,53 +63,43 @@ final class QuickTrackConstructionRenderer {
             var geometry = piece.geometry().create(piece.start(), piece.end(), piece.gauge());
             blueprint.add(prepareSpan(piece.start(), piece.end(), geometry, piece.valid() ? READY : INVALID));
         }
-        return withOutline(spans, blueprint);
+        return new Preview(List.copyOf(spans), List.copyOf(blueprint));
     }
 
-    static Preview prepareDrag(QuickTrackDraftPayload draft, Preview original, int index, Controls controls) {
+    static Preview prepareDrag(QuickTrackDraftPayload draft, Preview original, List<Controls> edited) {
         var points = draft.anchors().stream().map(anchor -> anchor.endpoint().position()).toList();
-        var edited = new ArrayList<>(draft.anchors().stream().map(QuickTrackDraftPayload.Anchor::controls).toList());
-        edited.set(index, controls);
+        QuickTrackGeometry.fit(points, edited);
         var solved = QuickTrackGeometry.solve(points, draft.gauge(), draft.startGrade(), draft.endGrade(), edited);
         var spans = new ArrayList<>(original.spans());
-        // Changing the neighboring arc lengths can also change the slopes one span farther out.
-        for (int i = Math.max(0, index - 2); i < Math.min(solved.size(), index + 2); i++) {
+        // Joint fitting may change farther spans. Rebuild only changed wireframes.
+        for (int i = 0; i < solved.size(); i++) {
             var span = solved.get(i);
             var definition = span.geometry() == null ? null : TrackGeometryDefinition.from(span.geometry());
             if (Objects.equals(definition, draft.spans().get(i).geometry())) continue;
             spans.set(i, prepareSpan(points.get(i), points.get(i + 1), span.geometry(),
                     span.tooLong() || span.geometry() == null ? INVALID : PENDING));
         }
-        return withOutline(spans, List.of());
+        return new Preview(List.copyOf(spans), List.of());
     }
 
     private static PreviewSpan prepareSpan(TrackVector a, TrackVector b, TrackGeometry geometry, int localColor) {
         AABB bounds = new AABB(vec(a), vec(b));
-        if (geometry == null) return new PreviewSpan(null, null, null, bounds.inflate(1), Map.of(), localColor);
-        Map<BlockPos, Integer> volume = new HashMap<>();
-        try {
-            for (var piece : QuickTrackGeometry.constructionPieces(geometry)) {
-                TrackBlockVolume.create(piece).forEach((pos, height) -> volume.merge(pos, height, Math::max));
+        if (geometry == null) return new PreviewSpan(null, null, null, bounds.inflate(1), localColor);
+        // Ordinary synced spans already use the server's validation result.
+        if (localColor == PENDING || localColor == READY) {
+            try {
+                for (var piece : QuickTrackGeometry.constructionPieces(geometry)) TrackBlockVolume.create(piece);
+            } catch (IllegalArgumentException exception) {
+                localColor = INVALID;
             }
-        } catch (IllegalArgumentException exception) {
-            volume.clear();
-            if (localColor != 0) localColor = INVALID;
         }
         var poses = TrackConstructionLines.sample(geometry);
         for (var pose : poses) {
             var p = vec(pose.position());
             bounds = bounds.minmax(new AABB(p, p));
         }
-        return new PreviewSpan(TrackConstructionLines.wireframe(poses, true, true), poses.getFirst().tangent(),
-                poses.getLast().tangent(), bounds.inflate(1), volume, localColor);
-    }
-
-    private static Preview withOutline(List<PreviewSpan> spans, List<PreviewSpan> blueprint) {
-        var volume = new HashMap<BlockPos, Integer>();
-        for (var span : blueprint.isEmpty() ? spans : blueprint) {
-            span.volume().forEach((pos, height) -> volume.merge(pos, height, Math::max));
-        }
-        return new Preview(List.copyOf(spans), List.copyOf(blueprint), TrackConstructionLines.outline(volume));
+        return new PreviewSpan(TrackConstructionLines.wireframe(poses), poses.getFirst().tangent(),
+                poses.getLast().tangent(), bounds.inflate(1), localColor);
     }
 
     static void render(RenderLevelStageEvent event, MultiBufferSource.BufferSource buffers,
@@ -136,12 +120,6 @@ final class QuickTrackConstructionRenderer {
                 anchors.stream().map(VisibleAnchor::station).toList(), camera, buffers);
         var lines = buffers.getBuffer(TrackRenderTypes.PREVIEW);
         for (var anchor : anchors) TotalStationRenderer.beam(anchor.station(), camera, lines, anchor.color());
-        for (var anchor : draft.anchors()) {
-            if (anchor.id().equals(draft.selected())) {
-                renderHandles(lines, camera, anchor.endpoint().position(), dragging == null ? anchor.controls() : dragging, draggedSide);
-                break;
-            }
-        }
         for (int i = 0; i < spans.size() && preview.blueprint().isEmpty(); i++) {
             var span = spans.get(i);
             if (span.bounds().distanceToSqr(camera) > DISPLAY_DISTANCE_SQUARED) continue;
@@ -156,13 +134,15 @@ final class QuickTrackConstructionRenderer {
             if (span.bounds().distanceToSqr(camera) > DISPLAY_DISTANCE_SQUARED) continue;
             span.wireframe().render(lines, camera, span.localColor(), span.localColor());
         }
-        for (var edge : preview.outline()) {
-            var start = edge.start();
-            if (camera.distanceToSqr(start.x(), start.y(), start.z()) <= DISPLAY_DISTANCE_SQUARED) {
-                edge.render(lines, camera, WHITE);
+        buffers.endBatch(TrackRenderTypes.PREVIEW);
+        for (var anchor : draft.anchors()) {
+            if (anchor.id().equals(draft.selected())) {
+                renderHandles(buffers.getBuffer(TrackRenderTypes.HANDLES), camera, anchor.endpoint().position(),
+                        dragging == null ? anchor.controls() : dragging, draggedSide);
+                buffers.endBatch(TrackRenderTypes.HANDLES);
+                break;
             }
         }
-        buffers.endBatch(TrackRenderTypes.PREVIEW);
 
         var font = Minecraft.getInstance().font;
         for (var anchor : anchors) {
@@ -180,23 +160,19 @@ final class QuickTrackConstructionRenderer {
 
     private static void renderHandles(VertexConsumer lines, Vec3 camera, TrackVector point, Controls controls, Side draggedSide) {
         if (controls == null) return;
-        var origin = new TrackVector(point.x(), point.y() + QuickTrackGeometry.HANDLE_HEIGHT, point.z());
+        var pose = new PoseStack();
         for (var side : HANDLE_SIDES) {
             if (controls.length(side) == 0) continue;
             var handle = controls.displayPoint(point, side);
             var bounds = handleBox(handle);
             if (bounds.distanceToSqr(camera) > DISPLAY_DISTANCE_SQUARED) continue;
-            int color = side == draggedSide ? PENDING : controls.locked() ? WHITE : HANDLE;
-            TrackConstructionLines.line(lines, origin, handle, camera, color);
-            float red = ((color >> 16) & 255) / 255f, green = ((color >> 8) & 255) / 255f, blue = (color & 255) / 255f;
-            LevelRenderer.renderLineBox(new PoseStack(), lines, bounds.minX - camera.x, bounds.minY - camera.y, bounds.minZ - camera.z,
-                    bounds.maxX - camera.x, bounds.maxY - camera.y, bounds.maxZ - camera.z, red, green, blue, 1);
+            int color = side == draggedSide ? PENDING : HANDLE;
+            TrackConstructionLines.handle(pose, lines, camera, point, handle, bounds, color);
         }
     }
 
     static AABB handleBox(TrackVector point) {
-        return new AABB(point.x() - HANDLE_RADIUS, point.y() - HANDLE_RADIUS, point.z() - HANDLE_RADIUS,
-                point.x() + HANDLE_RADIUS, point.y() + HANDLE_RADIUS, point.z() + HANDLE_RADIUS);
+        return TrackConstructionLines.handleBox(point, HANDLE_RADIUS);
     }
 
     private static TrackVector direction(QuickTrackDraftPayload draft, List<PreviewSpan> preview, int index) {

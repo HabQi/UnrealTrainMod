@@ -33,6 +33,15 @@ import com.unrealtrainmod.client.renderer.instancing.InstanceBatchKey;
 import com.unrealtrainmod.client.renderer.instancing.InstanceBuffer;
 import com.unrealtrainmod.client.renderer.instancing.InstancedModelShader;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
+import com.unrealtrainmod.client.renderer.instancing.VehiclePartCulling;
+import com.unrealtrainmod.client.renderer.instancing.VehicleIndirect;
+import com.unrealtrainmod.client.renderer.instancing.VehicleInstanceArray;
+import com.unrealtrainmod.client.renderer.hiz.VehicleHiZCommands;
+import com.unrealtrainmod.client.renderer.hiz.VehicleHiZPotential;
+import com.unrealtrainmod.client.renderer.hiz.VehicleLightHiZ;
+import com.unrealtrainmod.client.renderer.instancing.VehicleTranslucentPotential;
+import com.unrealtrainmod.client.renderer.instancing.VehicleLayerStats;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
@@ -43,6 +52,7 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LightTexture;
+import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.texture.OverlayTexture;
 import net.minecraft.resources.ResourceLocation;
 import org.joml.Matrix4f;
@@ -83,10 +93,14 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         private long[] instanceStates = new long[0];
         private int firstIndex, rangeHash;
         private int indexCount, coveredRequests;
-        private int startInstance;
+        private int startInstance, hiZFirst, header, callCount, testRows;
+        private boolean attributes, multiPose, promoted, untested;
+        private boolean mixedParts;
 
         void set(List<Draw> instances) {
             this.instances = instances;
+            callCount = 1;
+            multiPose = promoted = untested = mixedParts = false;
             var first = instances.getFirst();
             material = materialKey(first, false);
             firstIndex = first.gpu() == null ? 0 : first.gpu().firstIndex();
@@ -96,6 +110,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
         Draw first() { return instances.getFirst(); }
         boolean instanced() { return instances.size() >= 2; }
+        boolean batchable() { return first().gpu() != null && !material.decal() && !first().batch().isLightLayer(); }
 
         boolean prepareSignature(IdentityHashMap<PoseStack.Pose, PoseKey> poseIds) {
             int count = instances.size();
@@ -126,6 +141,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private static final Comparator<OpaqueCommand> INDEX_ORDER = Comparator.comparingInt(command -> command.firstIndex);
     private final String scene;
     private final boolean frontLighting;
+    private final IdentityHashMap<Draw, VehicleHiZPotential.Box> hiZBoxes = new IdentityHashMap<>();
+    private final IdentityHashMap<Draw, VehicleHiZPotential.Box> lightBoxes = new IdentityHashMap<>();
+    private int[] lightCommands = new int[0];
+    private VehicleHiZCommands hiZ;
     private final boolean vehicleScene;
     private final List<Draw> draws = new ArrayList<>();
     private final List<OpaqueCommand> opaqueCommands = new ArrayList<>();
@@ -139,8 +158,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     private int commandCount, rangeBucketCount, commandGrowths, bucketGrowths, rangePoseCount, poseKeyGrowths;
     private PoseStack.Pose lastSnapshot;
     private final IdentityHashMap<GpuModel.Mesh, Boolean> sortedMeshes = new IdentityHashMap<>();
-    private final IdentityHashMap<GpuModel.Mesh, Boolean> instancedMeshes = new IdentityHashMap<>();
+    private final VehicleInstanceArray instanceArray = new VehicleInstanceArray();
     private final InstanceBuffer instanceBuffer = new InstanceBuffer();
+    private final VehicleIndirect indirect = new VehicleIndirect();
+    private final Long2IntOpenHashMap sharedPoses = new Long2IntOpenHashMap();
     private final BatchPotential potential;
     private final InstancingStats stats = new InstancingStats();
     private final Matrix4f modelView = new Matrix4f(), projection = new Matrix4f();
@@ -183,6 +204,61 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
     }
 
     public void resetStatistics() { potential.reset(); stats.close(); statsFrameStarted = collectStats = false; }
+    void releaseVehicleBuffers() {
+        instanceArray.close();
+        indirect.close();
+    }
+
+    int partStart() { return VehiclePartCulling.current() == null ? -1 : draws.size(); }
+
+    void finishPart(int first, LoadedModel.Instance instance, LoadedModel.Detail detail) {
+        if (first == draws.size()) return;
+        var culling = VehiclePartCulling.current();
+        culling.beginPart();
+        for (int i = first; i < draws.size(); i++) {
+            var draw = draws.get(i);
+            var batch = draw.batch();
+            culling.include(batch.mesh(), batch.firstIndex(), batch.indexCount(), draw.pose().pose(),
+                    drawsOpaque(draw) && !batch.isLightLayer() ? batch.indexCount() / 3 : 0);
+        }
+        if (culling.finishPart(instance.definition().role())) {
+            draws.subList(first, draws.size()).clear();
+            return;
+        }
+        var probe = worldView() ? VehicleHiZPotential.forPart(false) : null;
+        if (probe != null) {
+            probe.beginPart();
+            for (int i = first; i < draws.size(); i++) {
+                var draw = draws.get(i);
+                var batch = draw.batch();
+                if (batch.decal()) continue;
+                boolean lamp = batch.isLightLayer();
+                boolean opaque = probe.needsOpaque() && !lamp && draw.gpu() != null && drawsOpaque(draw);
+                boolean layer = probe.probeLayer(lamp) && (lamp || draw.surface().translucent()
+                        && batch.category() != RenderCategory.CUTOUT);
+                if (!opaque && !layer) continue;
+                var bounds = culling.cachedBounds(batch.mesh(), batch.firstIndex(), batch.indexCount());
+                if (opaque) probe.nativeRange(bounds, draw.pose().pose(), batch.indexCount() / 3);
+                if (layer) {
+                    var lightBox = probe.layerRange(bounds, draw.pose().pose(), batch, true);
+                    if (lightBox != null) lightBoxes.put(draw, lightBox);
+                }
+            }
+            var box = probe.endPart();
+            if (box != null) for (int i = first; i < draws.size(); i++) {
+                var draw = draws.get(i);
+                if (!draw.batch().isLightLayer() && !draw.batch().decal()) hiZBoxes.put(draw, box);
+            }
+        }
+        var sample = collectStats ? potential.sample() : null;
+        if (sample == null) return;
+        for (int i = first; i < draws.size(); i++) {
+            var draw = draws.get(i);
+            if (draw.gpu() != null && drawsOpaque(draw) && !draw.batch().isLightLayer())
+                sample.nativePart(instance, detail, draw.batch(), draw.pose().pose());
+        }
+        sample.visibility.finishParts();
+    }
 
     @Override public boolean worldView() { return scene.equals("world"); }
     @Override public int lights() { return lights; }
@@ -282,12 +358,16 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         if (frameStats != null) frameStats.beginGpu(true);
         long opaqueStart = collectStats ? System.nanoTime() : 0L;
         boolean completed = false;
+        long restoreStart = 0;
         try (var state = new ModelRenderState(frontLighting, collectStats)) {
+            if (collectStats) stats.stateCapture(System.nanoTime() - opaqueStart);
             if (vehicleScene) drawVehicleOpaque(state);
             else drawOpaqueDirect(state);
             if (collectStats) {
                 stats.addShaderCounts(state.shaderBinds(), state.shaderSwitches());
+                stats.stateTimes(state.setupNanos, state.bindNanos, state.switchNanos, state.textureNanos);
                 stats.addOpaqueStateCounts(state.stateSetups(), state.textureRebinds(), state.matrixUpdates());
+                restoreStart = System.nanoTime();
             }
             completed = true;
         } catch (RuntimeException | Error e) {
@@ -297,7 +377,9 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         } finally {
             // Includes state capture, GL submission, instance-reference cleanup and caller-state restoration.
             if (frameStats != null) {
-                frameStats.addOpaque(System.nanoTime() - opaqueStart);
+                long end = System.nanoTime();
+                if (completed) frameStats.stateRestore(end - restoreStart);
+                frameStats.addOpaque(end - opaqueStart);
                 frameStats.endGpu(true, completed);
                 if (completed) potential.finishView(); else potential.reset();
             }
@@ -351,9 +433,14 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         var groups = new LinkedHashMap<InstanceBatchKey, List<Draw>>();
         var commands = inputOpaqueCommands;
         int fallback = 0;
+        var sample = collectStats ? potential.sample() : null;
         for (var draw : draws) {
             if (!drawsOpaque(draw)) continue;
             if (collectStats) stats.request(draw.batch().category());
+            if (sample != null && draw.gpu() != null) {
+                sample.nativeSource(draw.batch(), draw.gpu().mesh(), draw.gpu().firstIndex(),
+                        draw.directionalLighting(), draw.emission());
+            }
             if (instancing && draw.gpu() != null) {
                 groups.computeIfAbsent(instanceKey(draw), key -> new ArrayList<>()).add(draw);
             } else {
@@ -368,6 +455,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         mergeOpaqueRanges(commands);
         if (collectStats) stats.addRangeMerge(commands.size() - fallback, opaqueCommands.size() - fallback,
                 System.nanoTime() - mergeStart);
+        long planStart = collectStats ? System.nanoTime() : 0L;
         var instancedMaterials = new LinkedHashMap<MaterialKey, List<OpaqueCommand>>();
         var directMaterials = new LinkedHashMap<MaterialKey, List<OpaqueCommand>>();
         boolean hasDecals = false;
@@ -376,44 +464,230 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             var materials = command.instanced() ? instancedMaterials : directMaterials;
             materials.computeIfAbsent(command.material, ignored -> new ArrayList<>()).add(command);
         }
-        if (!instancedMaterials.isEmpty()) {
-            long packingStart = collectStats ? System.nanoTime() : 0L;
-            instanceBuffer.begin();
-            int nextInstance = 0;
-            for (var material : instancedMaterials.values()) {
-                for (var command : material) {
-                    command.startInstance = nextInstance;
-                    for (var draw : command.instances) instanceBuffer.add(draw.pose(), draw.light());
-                    nextInstance += command.instances.size();
-                }
-            }
-            long uploadStart = collectStats ? System.nanoTime() : 0L;
-            if (collectStats) stats.addPacking(uploadStart - packingStart);
-            instanceBuffer.upload();
-            if (collectStats) stats.addUpload(instanceBuffer.uploadedBytes(), System.nanoTime() - uploadStart);
+        instanceBuffer.begin();
+        if (worldView() && !hiZBoxes.isEmpty()) {
+            int rows = 0;
+            for (var command : opaqueCommands) rows += command.instances.size();
+            hiZ = VehicleHiZPotential.commands(rows);
         }
-
-        int[] attributes = instancedMaterials.isEmpty() ? null : InstancedModelShader.state().attributes();
+        boolean multi = worldView() && indirect.available();
+        planCommands(instancedMaterials, multi, instancing);
+        boolean unified = planCommands(directMaterials, multi, instancing);
+        long packingStart = collectStats ? System.nanoTime() : 0L;
+        if (collectStats && worldView()) stats.mdiPlanning(packingStart - planStart, unified,
+                multi ? null : indirect.unavailableReason());
+        int first = packCommands(instancedMaterials, 0, false);
+        packCommands(directMaterials, first, unified);
+        long uploadStart = collectStats ? System.nanoTime() : 0L;
+        if (collectStats) stats.addPacking(uploadStart - packingStart);
+        instanceBuffer.upload();
+        instanceArray.begin(multi, instanceBuffer.size() == 0 ? null : InstancedModelShader.state().attributes(), collectStats);
         try {
+            int commandBytes = indirect.upload();
+            if (collectStats) {
+                stats.addUpload(instanceBuffer.uploadedBytes() + commandBytes, System.nanoTime() - uploadStart);
+                stats.commandBytes(commandBytes);
+                stats.poseRows(instanceBuffer.size(), sharedPoses.size());
+            }
+            long submitStart = collectStats ? System.nanoTime() : 0L;
             // Bases precede paint even when only one of the two groups can be instanced.
             for (int pass = 0; pass < (hasDecals ? 2 : 1); pass++) {
                 for (var material : instancedMaterials.entrySet()) if (material.getKey().decal() == (pass == 1)) {
-                    for (var command : material.getValue()) drawOpaqueCommand(state, command, attributes);
+                    drawMaterial(state, material.getValue());
                 }
                 for (var material : directMaterials.entrySet()) if (material.getKey().decal() == (pass == 1)) {
-                    for (var command : material.getValue()) drawOpaqueCommand(state, command, attributes);
+                    drawMaterial(state, material.getValue());
                 }
             }
+            if (collectStats) stats.mdiSubmission(System.nanoTime() - submitStart);
         } finally {
+            long finishStart = collectStats ? System.nanoTime() : 0;
             try {
-                instancedMeshes.keySet().forEach(GpuModel.Mesh::releaseInstanceBuffer);
+                try {
+                    if (hiZ != null) hiZ.finish();
+                    indirect.finish();
+                } finally {
+                    long releaseStart = collectStats ? System.nanoTime() : 0;
+                    instanceArray.finish();
+                    if (collectStats) stats.instanceArray(instanceArray, releaseStart - finishStart,
+                            System.nanoTime() - releaseStart);
+                }
             } finally {
-                instancedMeshes.clear();
                 long cleanupStart = collectStats ? System.nanoTime() : 0L;
                 resetOpaqueWork();
                 if (collectStats) stats.addRangeCleanup(System.nanoTime() - cleanupStart);
             }
         }
+    }
+
+    /** Plan contiguous mesh runs without moving coplanar surfaces or crossing material boundaries. */
+    private boolean planCommands(Map<MaterialKey, List<OpaqueCommand>> materials, boolean multi, boolean instancing) {
+        if (!multi) return false;
+        boolean unified = false;
+        for (var group : materials.values()) {
+            boolean hasMixed = false;
+            for (int i = 0; i < group.size();) {
+                var head = group.get(i);
+                int end = i + 1;
+                boolean mixed = false;
+                if (head.batchable()) {
+                    var mesh = head.first().gpu().mesh();
+                    while (end < group.size()) {
+                        var next = group.get(end);
+                        if (!next.batchable() || next.first().gpu().mesh() != mesh) break;
+                        if (!head.instanced() && next.instanceStates[0] != head.instanceStates[0]) {
+                            if (!instancing) break;
+                            mixed = true;
+                        }
+                        end++;
+                    }
+                }
+                int count = end - i;
+                boolean small = VehicleIndirect.UNIFIED && count == 2 && (hiZ == null || mixed);
+                if (collectStats && count > 1) stats.mdiCandidate(count, small);
+                if (!small) {
+                    head.callCount = count;
+                    head.multiPose = mixed;
+                    hasMixed |= mixed;
+                }
+                i = end;
+            }
+            if (hasMixed && VehicleIndirect.ADAPTIVE) selectInstanceRuns(group);
+            unified |= hasMixed && VehicleIndirect.UNIFIED;
+        }
+        return unified;
+    }
+
+    /** Static runs stay static. Only bridge one singleton between two instance runs in this material. */
+    private void selectInstanceRuns(List<OpaqueCommand> group) {
+        boolean previous = false;
+        for (int i = 0; i < group.size();) {
+            var head = group.get(i);
+            int end = i + head.callCount;
+            boolean next = end < group.size() && group.get(end).multiPose;
+            // An isolated mixed pair saves one call but needs an extra shader segment.
+            if (head.multiPose && head.callCount == 2 && !previous && !next) {
+                head.callCount = 1;
+                head.multiPose = false;
+                if (collectStats) stats.skippedPair();
+            }
+            boolean bridge = end == i + 1 && previous && next && head.batchable();
+            head.promoted = head.multiPose || bridge;
+            if (collectStats && bridge) stats.bridged();
+            previous = head.promoted;
+            i = end;
+        }
+    }
+
+    private int packCommands(Map<MaterialKey, List<OpaqueCommand>> materials, int row, boolean unified) {
+        for (var group : materials.values()) for (int i = 0; i < group.size();) {
+            var head = group.get(i);
+            int end = i + head.callCount;
+            boolean promote = head.promoted || (unified && head.batchable());
+            if (collectStats && promote) stats.promoted(head.callCount);
+            head.attributes = head.instanced() || head.multiPose || promote;
+            head.hiZFirst = row;
+            for (int j = i; j < end; j++) {
+                var command = group.get(j);
+                command.promoted = promote;
+                command.startInstance = 0;
+                if (promote) {
+                    // A single-instance row is never compacted in place. Only these rows may alias.
+                    long key = command.instanceStates[0];
+                    int slot = sharedPoses.getOrDefault(key, -1);
+                    if (slot < 0) {
+                        slot = instanceBuffer.size();
+                        sharedPoses.put(key, slot);
+                        var draw = command.first();
+                        instanceBuffer.add(draw.pose(), draw.light());
+                    }
+                    command.startInstance = slot;
+                } else if (head.attributes) {
+                    command.startInstance = instanceBuffer.size();
+                    for (var draw : command.instances) instanceBuffer.add(draw.pose(), draw.light());
+                }
+                int length = command.instances.size();
+                if (hiZ != null) {
+                    command.hiZFirst = row;
+                    command.header = hiZ.indexed(command.firstIndex, command.indexCount, length, command.startInstance);
+                    for (var draw : command.instances) {
+                        hiZ.row(command.header, command.indexCount, command.mixedParts ? null : hiZBoxes.get(draw), length);
+                        length = 0;
+                        row++;
+                    }
+                } else if (head.callCount > 1) {
+                    command.header = indirect.append(command.firstIndex, command.indexCount, length, command.startInstance);
+                }
+            }
+            head.testRows = row - head.hiZFirst;
+            if (hiZ != null && head.callCount > 1 && !hiZ.eligible(head.hiZFirst, head.testRows)) {
+                head.untested = true;
+                if (VehicleIndirect.UNIFIED && head.callCount == 2) {
+                    // Both commands can use the original VBO directly. No state change or replay.
+                    head.callCount = 1;
+                    if (collectStats) stats.mdiUntestedPair();
+                }
+            }
+            i = end;
+        }
+        return row;
+    }
+
+    private void drawMaterial(ModelRenderState state, List<OpaqueCommand> group) {
+        var material = group.getFirst().material;
+        var type = ModelRenderTypes.get(material.texture(), material.doubleSided(), false,
+                material.alphaPass() == StaticModelShader.FORCE_OPAQUE, material.decal());
+        state.use(type, false, material.doubleSided());
+        for (int i = 0; i < group.size();) {
+            var head = group.get(i);
+            int end = i + head.callCount;
+            if (head.callCount == 1 || !drawMulti(state, head, type)) {
+                if (collectStats && head.callCount > 1) stats.mdiFallback(head.callCount, hiZ == null ? "upload_failed"
+                        : head.untested && !VehicleIndirect.OPTIMIZE ? "no_testable_box" : VehicleHiZPotential.nativeFailure());
+                for (int j = i; j < end; j++) drawOpaqueCommand(state, group.get(j), type);
+            } else if (collectStats) {
+                int rows = 0, covered = 0;
+                long triangles = 0;
+                var ranges = IntBuffer.allocate(head.callCount * 3);
+                for (int j = i; j < end; j++) {
+                    var command = group.get(j);
+                    int size = command.instances.size();
+                    rows += size;
+                    covered += command.coveredRequests;
+                    triangles += (long) (command.indexCount / 3) * size;
+                    ranges.put(command.firstIndex).put(command.indexCount).put(size);
+                }
+                stats.mdi(head.callCount, head.multiPose, head.attributes, hiZ != null, head.untested, covered, triangles);
+                var draw = head.first();
+                potential.nativeDraw(draw.gpu().mesh(), head.firstIndex, head.indexCount, ranges.flip(),
+                        draw.batch(), draw.directionalLighting(), draw.emission(), rows);
+            }
+            i = end;
+        }
+    }
+
+    private boolean drawMulti(ModelRenderState state, OpaqueCommand head, RenderType type) {
+        if (hiZ == null && !indirect.bound()) return false;
+        var draw = head.first();
+        var mesh = draw.gpu().mesh();
+        var material = head.material;
+        int program;
+        if (head.attributes) {
+            state.prepareInstanced(material.alphaPass(), draw.directionalLighting(), draw.emission(), modelView, projection);
+            program = InstancedModelShader.state().shader().getId();
+        } else {
+            state.prepareGpu(draw.pose(), draw.light(), material.alphaPass(), draw.directionalLighting(), draw.emission(), modelView, projection);
+            program = StaticModelShader.state().shader().getId();
+        }
+        VehicleHiZPotential.beforeNativeDraw(projection, modelView, program, type);
+        if (hiZ != null) {
+            return VehicleHiZPotential.draw(hiZ, head.hiZFirst, head.testRows, mesh, instanceBuffer,
+                    head.attributes ? instanceArray : null, head.header, head.callCount);
+        }
+        if (!head.attributes) mesh.bindIndexedSource();
+        else instanceArray.bind(mesh, instanceBuffer.handle(), 0);
+        indirect.draw(head.header, head.callCount);
+        return true;
     }
 
     private OpaqueCommand opaqueCommand(List<Draw> instances) {
@@ -484,6 +758,14 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             OpaqueCommand pending = null;
             for (var command : group) {
                 if (pending != null && pending.firstIndex + pending.indexCount == command.firstIndex) {
+                    if (!hiZBoxes.isEmpty() && !pending.mixedParts) {
+                        for (int j = 0; j < command.instances.size(); j++) {
+                            if (hiZBoxes.get(pending.instances.get(j)) != hiZBoxes.get(command.instances.get(j))) {
+                                pending.mixedParts = true;
+                                break;
+                            }
+                        }
+                    }
                     pending.indexCount += command.indexCount;
                     pending.coveredRequests += command.coveredRequests;
                 } else {
@@ -502,6 +784,9 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     /** Drop frame-owned references before pooled commands or their signatures are reused. */
     private void resetOpaqueWork() {
+        hiZ = null;
+        hiZBoxes.clear();
+        sharedPoses.clear();
         rangeBuckets.clear();
         rangeSnapshotIds.clear();
         rangePoseIds.clear();
@@ -519,19 +804,20 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         rangePoseCount = poseKeyGrowths = 0;
     }
 
-    private void drawOpaqueCommand(ModelRenderState state, OpaqueCommand command, int[] attributes) {
+    private void drawOpaqueCommand(ModelRenderState state, OpaqueCommand command, RenderType type) {
         var first = command.first();
         var batch = first.batch();
         int alphaPass = batch.alphaPass(false);
-        state.use(ModelRenderTypes.get(batch.texture(), batch.doubleSided(), false,
-                alphaPass == StaticModelShader.FORCE_OPAQUE, batch.decal()), false, batch.doubleSided());
         if (collectStats && batch.decal()) stats.decal(command.instances.size(), command.indexCount);
         var part = first.gpu();
-        if (command.instanced()) {
+        if (command.instanced() || command.promoted) {
             state.prepareInstanced(alphaPass, first.directionalLighting(), first.emission(), modelView, projection);
-            instancedMeshes.put(part.mesh(), Boolean.TRUE);
-            part.mesh().drawInstanced(command.firstIndex, command.indexCount, instanceBuffer.handle(),
-                    instanceBuffer.offsetOf(command.startInstance), command.instances.size(), attributes);
+            if (worldView()) VehicleHiZPotential.beforeNativeDraw(projection, modelView, InstancedModelShader.state().shader().getId(), type);
+            if (!VehicleHiZPotential.draw(hiZ, command.hiZFirst, command.instances.size(), part.mesh(),
+                    instanceBuffer, instanceArray, command.header, 1)) {
+                instanceArray.draw(part.mesh(), command.firstIndex, command.indexCount, instanceBuffer,
+                        command.startInstance, command.instances.size());
+            }
             if (collectStats) stats.instancedDraw(command.instances.size(), command.indexCount, command.coveredRequests);
         } else if (first.iris() != null) {
             state.prepareGpu(first.pose(), first.light(), alphaPass, first.directionalLighting(), first.emission(), modelView, projection);
@@ -539,14 +825,16 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             if (collectStats) stats.gpuDraw(first.iris().solid().vertices);
         } else if (part != null) {
             state.prepareGpu(first.pose(), first.light(), alphaPass, first.directionalLighting(), first.emission(), modelView, projection);
-            part.mesh().draw(false, command.firstIndex, command.indexCount);
+            if (worldView()) VehicleHiZPotential.beforeNativeDraw(projection, modelView, StaticModelShader.state().shader().getId(), type);
+            if (!VehicleHiZPotential.draw(hiZ, command.hiZFirst, 1, part.mesh(), instanceBuffer, null, command.header, 1))
+                part.mesh().draw(false, command.firstIndex, command.indexCount);
             if (collectStats) stats.gpuDraw(command.indexCount);
         } else {
             state.endGpu();
             drawFallback(state, first, alphaPass, 0, command.indexCount / 3, false);
             if (collectStats) stats.fallbackDraw(command.indexCount);
         }
-        if (collectStats && part != null) potential.nativeDraw(part.mesh(), command.firstIndex, command.indexCount,
+        if (collectStats && part != null) potential.nativeDraw(part.mesh(), command.firstIndex, command.indexCount, null,
                 batch, first.directionalLighting(), first.emission(), command.instances.size());
     }
 
@@ -595,6 +883,8 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             return;
         }
         collectTriangles();
+        var probe = worldView() ? VehicleTranslucentPotential.current() : null;
+        if (probe != null) probe.sorted(triangles);
         if (triangles != 0) {
             sortTriangles();
             try (var state = new ModelRenderState(frontLighting)) {
@@ -631,8 +921,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
             }
         }
         if (materials.isEmpty()) return;
+        var probe = worldView() ? VehicleTranslucentPotential.current() : null;
         try (var state = new ModelRenderState(frontLighting)) {
             for (var material : materials.values()) {
+                if (probe != null) probe.boundary();
                 for (int start = 0; start < material.size();) {
                     var draw = material.get(start);
                     int end = start + 1;
@@ -657,6 +949,14 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
                         state.endGpu();
                         drawFallback(state, draw, alphaPass, 0, count / 3, false);
                     }
+                    if (probe != null) {
+                        if (draw.gpu() != null) probe.draw(draw.gpu().mesh(), draw.gpu().firstIndex(), count,
+                                draw.light(), draw.batch().decal());
+                        else {
+                            probe.fallback(count / 3);
+                            probe.boundary();
+                        }
+                    }
                     if (collectStats) stats.translucentDraw(count / 3);
                     start = end;
                 }
@@ -669,20 +969,41 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         boolean any = false;
         for (var draw : draws) if (draw.batch().isLightLayer()) { any = true; break; }
         if (!any) return;
-        try (var state = new ModelRenderState(frontLighting)) {
+        var lights = worldView() ? VehicleLayerStats.lights() : null;
+        boolean plan = worldView() && VehicleLightHiZ.planning();
+        if (plan) {
+            long start = lights == null ? 0 : System.nanoTime();
+            if (lightCommands.length < draws.size()) lightCommands = new int[draws.size()];
+            int i = 0;
+            for (var draw : draws) {
+                if (!draw.batch().isLightLayer() || draw.gpu() == null || draw.iris() != null) continue;
+                lightCommands[i++] = VehicleLightHiZ.add(lightBoxes.get(draw), draw.gpu().firstIndex(), draw.batch().indexCount());
+            }
+            if (lights != null) lights.lightPlan(System.nanoTime() - start);
+        }
+        int command = 0;
+        try (var timer = lights == null ? null : lights.timeLights();
+             var state = new ModelRenderState(frontLighting)) {
             for (var draw : draws) {
                 var batch = draw.batch();
                 if (!batch.isLightLayer()) continue;
+                if (lights != null) lights.source(batch);
                 int alphaPass = batch.alphaPass(true);
-                state.use(ModelRenderTypes.get(batch.texture(), batch.doubleSided(), true, false), true,
-                        batch.doubleSided());
+                var type = ModelRenderTypes.get(batch.texture(), batch.doubleSided(), true, false);
+                state.use(type, true, batch.doubleSided());
                 if (draw.iris() != null || draw.gpu() != null) {
                     state.prepareGpu(draw.pose(), draw.light(), alphaPass, draw.directionalLighting(), draw.emission(), modelView, projection);
                     if (draw.iris() != null) draw.iris().draw(true);
-                    else draw.gpu().mesh().draw(false, draw.gpu().firstIndex(), batch.indexCount());
+                    else if (!plan || !VehicleLightHiZ.draw(lightCommands[command++], draw.gpu().mesh(),
+                            projection, StaticModelShader.state().shader().getId(), false, state, type))
+                        draw.gpu().mesh().draw(false, draw.gpu().firstIndex(), batch.indexCount());
+                    if (worldView()) VehicleLightHiZ.submitted(batch.indexCount(), 1);
+                    if (lights != null) lights.light(batch.indexCount(), 1, false);
                 } else {
+                    long fallbackStart = lights == null ? 0 : System.nanoTime();
                     state.endGpu();
                     drawFallback(state, draw, alphaPass, 0, batch.indexCount() / 3, false);
+                    if (lights != null) lights.fallbackLight(batch.indexCount() / 3, fallbackStart);
                 }
                 if (collectStats) stats.translucentDraw(batch.indexCount() / 3);
             }
@@ -841,8 +1162,10 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
 
     public void clear() {
         draws.clear();
+        lightBoxes.clear();
         previewPending = false;
         lastSnapshot = null;
+        indirect.finish();
         resetOpaqueWork();
         sortedMeshes.clear();
         triangles = 0;
@@ -856,6 +1179,7 @@ public final class ModelRenderQueue implements ModelDrawSink, AutoCloseable {
         VehicleScriptManager.releasePreview(this);
         clear();
         resetStatistics();
+        releaseVehicleBuffers();
         instanceBuffer.close();
         releaseSortedPreview();
         commandPool.clear();

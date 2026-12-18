@@ -5,6 +5,7 @@
 package com.unrealtrainmod.compat.rtm.script;
 
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.track.PackRailProxy;
 import com.unrealtrainmod.client.track.TrackPartSnapshot;
 import com.unrealtrainmod.resource.PackageAsset;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
@@ -19,6 +20,8 @@ import org.slf4j.LoggerFactory;
 /** Isolated legacy rail script generating cached normal-track or turnout-view geometry. */
 public final class RailScriptRuntime implements AutoCloseable {
     private static final Logger LOGGER = LoggerFactory.getLogger("UnrealTrainMod RTM scripts");
+    private static final String SAMPLING = System.getProperty("unrealtrainmod.rtmRailSampling", "fit");
+    public static final boolean TURNOUT_JOINTS = Boolean.parseBoolean(System.getProperty("unrealtrainmod.rtmTurnoutJoints", "true"));
 
     private final RtmScriptInstance instance;
     private final RtmScriptProgram program;
@@ -26,6 +29,8 @@ public final class RailScriptRuntime implements AutoCloseable {
     private final List<RailTrackMeshBuilder.Source> sources;
     private final RailScriptRenderer renderer;
     private final RailScriptTile tile;
+    private final PackRailProxy.ScriptParts modules;
+    private RailSleeperJoints turnout;
     private final boolean hasShouldRenderObject;
     private final boolean hasRenderRailStatic;
     private final boolean hasRenderRailDynamic;
@@ -67,6 +72,8 @@ public final class RailScriptRuntime implements AutoCloseable {
         this.sources = List.copyOf(sources);
         this.renderer = renderer;
         this.tile = tile;
+        this.modules = tile.getSwitch() == null && (SAMPLING.equals("fit") || TURNOUT_JOINTS)
+                ? new PackRailProxy.ScriptParts(sources) : null;
         this.hasShouldRenderObject = hasShouldRenderObject;
         this.hasRenderRailStatic = hasRenderRailStatic;
         this.hasRenderRailDynamic = hasRenderRailDynamic;
@@ -76,7 +83,7 @@ public final class RailScriptRuntime implements AutoCloseable {
     public static RailScriptRuntime create(RtmScriptCache cache, PackageAsset script, String railName, String label,
                                             List<RailTrackMeshBuilder.Source> sources)
             throws IOException {
-        var runtime = create(cache.program(script), railName, label, sources, null, 0);
+        var runtime = create(cache.program(script), railName, label, sources, null, null);
         ScriptDiagnostics.scriptScope("rail", script, RtmScript.RAIL_RENDERER
                 + (runtime.hasRenderRailStatic ? "; renderRailStatic builds cached geometry at Pass 0"
                         : "; no renderRailStatic, default static repetition is used")
@@ -86,12 +93,15 @@ public final class RailScriptRuntime implements AutoCloseable {
     }
 
     /** Shares compiled code, never the tile, global variables, lists or failure state. */
-    public RailScriptRuntime newTurnout(RailTurnoutView view, float movement) throws IOException {
-        return create(program, railName, label + " [turnout " + view.owner() + "/" + view.control() + "]", sources, view, movement);
+    public RailScriptRuntime newTurnout(RailTurnoutView view, float[] movement) throws IOException {
+        var runtime = create(program, railName, label + " [turnout " + view.owner() + "/" + view.definition() + "]",
+                sources, view, movement);
+        if (TURNOUT_JOINTS) runtime.turnout = new RailSleeperJoints(modules, runtime.tile);
+        return runtime;
     }
 
     private static RailScriptRuntime create(RtmScriptProgram program, String railName, String label,
-                                             List<RailTrackMeshBuilder.Source> sources, RailTurnoutView view, float movement)
+                                             List<RailTrackMeshBuilder.Source> sources, RailTurnoutView view, float[] movement)
             throws IOException {
         var renderer = new RailScriptRenderer(sources, label);
         var tile = new RailScriptTile(railName);
@@ -130,7 +140,7 @@ public final class RailScriptRuntime implements AutoCloseable {
     public boolean failed() { return failed; }
 
     /** Capture static script commands once, then replay in Java under the chunk build budget. */
-    public RailStaticSnapshot captureAssemblyStatic(float movement, double scale) {
+    public RailStaticSnapshot captureAssemblyStatic(float[] movement, double scale) {
         if (failed) return null;
         var start = tile.getStartPoint();
         var point = new BlockPos(start[0], start[1], start[2]);
@@ -141,16 +151,17 @@ public final class RailScriptRuntime implements AutoCloseable {
 
     private TrackPartSnapshot lastDynamic;
 
-    public TrackPartSnapshot captureAssemblyDynamic(float movement, double scale) {
+    public TrackPartSnapshot captureAssemblyDynamic(float[] movement, double scale) {
         if (failed) return null;
         var start = tile.getStartPoint();
         var point = new BlockPos(start[0], start[1], start[2]);
         return captureAssembly(movement, scale, point, tile.getAllRailMaps(), null) ? lastDynamic : null;
     }
 
-    private boolean captureAssembly(float movement, double scale, BlockPos startPoint, RailScriptMap[] maps,
+    private boolean captureAssembly(float[] movement, double scale, BlockPos startPoint, RailScriptMap[] maps,
                                     RailStaticSnapshot snapshot) {
         var context = new RailScriptDrawContext(startPoint, scale, this::shouldRender, snapshot);
+        context.turnout(turnout);
         if (snapshot == null) context.captureDynamic(lastDynamic);
         boolean completed = false;
         try {
@@ -159,8 +170,13 @@ public final class RailScriptRuntime implements AutoCloseable {
             renderer.context(context);
             GL11.attach(context);
             if (snapshot != null) {
-                for (var map : maps) {
-                    tile.map(map);
+                // Four-point RTM switches submit one combined map buffer. Three-point packs
+                // retain the historical per-route callback and local sample numbering.
+                boolean fourPoint = tile.getSwitch().fourPoint();
+                if (fourPoint) context.fourPoint(maps);
+                int calls = fourPoint ? 1 : maps.length;
+                for (int i = 0; i < calls; i++) {
+                    tile.map(maps[i]);
                     phase = hasRenderRailStatic ? "renderRailStatic" : "renderStaticParts";
                     if (hasRenderRailStatic) invoke("renderRailStatic", tile, 0.0, 0.0, 0.0, 0.0f, 0);
                     else renderer.renderStaticParts(tile, 0, 0, 0);
@@ -200,6 +216,8 @@ public final class RailScriptRuntime implements AutoCloseable {
         if (failed) return null;
         var snapshot = new RailStaticSnapshot(geometry, startPoint, preview);
         var context = new RailScriptDrawContext(startPoint, scale, this::shouldRender, snapshot);
+        var layout = SAMPLING.equals("fit") ? new RailScriptLayout(modules, geometry, startPoint, scale) : null;
+        if (!SAMPLING.equals("legacy")) context.normalTrack(layout);
         boolean completed = false;
         try {
             worldDraw = !preview;
@@ -211,6 +229,7 @@ public final class RailScriptRuntime implements AutoCloseable {
             else renderer.renderStaticParts(tile, 0, 0, 0);
             // A JS catch around renderStaticParts must not commit a partially filtered mesh.
             if (filterFailure != null) throw new IllegalStateException(filterFailure);
+            if (layout != null) layout.commit(snapshot, tile);
             completed = true;
             return snapshot;
         } catch (Exception | LinkageError exception) {
@@ -231,14 +250,13 @@ public final class RailScriptRuntime implements AutoCloseable {
         }
     }
 
-    private boolean shouldRender(String partName, long index, long count) {
+    private boolean shouldRender(String partName, long index, long len) {
         if (filterFailure != null) throw new IllegalStateException(filterFailure);
         if (!hasShouldRenderObject) return true;
         String previous = phase;
         phase = "shouldRenderObject";
         try {
-            // RTM scripts use len as the split argument to getRailPos and pos == len for the endpoint.
-            Object result = invoke("shouldRenderObject", tile, partName, (double)(count - 1), (double)index);
+            Object result = invoke("shouldRenderObject", tile, partName, (double)len, (double)index);
             phase = previous;
             return !(result instanceof Boolean value) || value;
         } catch (Exception | LinkageError exception) {
@@ -251,6 +269,7 @@ public final class RailScriptRuntime implements AutoCloseable {
     public void close() {
         failed = true;
         lastDynamic = null;
+        turnout = null;
         instance.close();
         renderer.release();
         tile.close();

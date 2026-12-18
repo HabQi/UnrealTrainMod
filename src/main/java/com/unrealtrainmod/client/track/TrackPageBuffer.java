@@ -46,6 +46,8 @@ final class TrackPageBuffer extends com.unrealtrainmod.client.StagedVertexBuffer
         GL15.glBufferSubData(GL15.GL_ELEMENT_ARRAY_BUFFER, offset, bytes);
     }
 
+    int indexSize() { return indexSize; }
+
     void drawRanges(IntBuffer first, IntBuffer counts, PointerBuffer offsets, int rangeCount) {
         if (arrays) {
             if (rangeCount == 1) GL11.glDrawArrays(GL11.GL_TRIANGLES, first.get(0), counts.get(0));

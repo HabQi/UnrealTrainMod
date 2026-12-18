@@ -4,6 +4,9 @@
  */
 package com.unrealtrainmod.client.track;
 
+import static com.unrealtrainmod.track.construction.TrackHandle.STATION_FOOT_OFFSET;
+import static com.unrealtrainmod.track.construction.TrackHandle.STATION_PIVOT_HEIGHT;
+
 import com.unrealtrainmod.client.GpuResidency;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
@@ -18,6 +21,7 @@ import com.unrealtrainmod.client.compat.iris.IrisGeometryCache;
 import com.unrealtrainmod.client.compat.iris.IrisRenderTypes;
 import com.unrealtrainmod.client.item.ItemGeometry;
 import com.unrealtrainmod.client.renderer.ModelRenderQueue;
+import com.unrealtrainmod.track.construction.TrackHandle;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,9 +48,6 @@ import org.slf4j.LoggerFactory;
 /** A shared, transient endpoint instrument. Model and beam use the same optical axis. */
 public final class TotalStationRenderer {
     private static final Logger LOGGER = LoggerFactory.getLogger("UnrealTrainMod/Construction");
-    private static final double FOOT_OFFSET = -0.3;
-    private static final double PIVOT_HEIGHT = 1.38;
-    private static final double LENS_FORWARD = 0.16;
     private static final double BEAM_LENGTH = 4;
     private static final ModelRenderQueue QUEUE = new ModelRenderQueue("construction");
 
@@ -181,14 +182,14 @@ public final class TotalStationRenderer {
     private static void prepare(Variant variant, ClientLevel level, Placement station, Vec3 camera, List<PartDraw> draws) {
         var endpoint = station.endpoint();
         int light = LevelRenderer.getLightColor(level,
-                BlockPos.containing(endpoint.x(), endpoint.y() + FOOT_OFFSET + PIVOT_HEIGHT, endpoint.z()));
+                BlockPos.containing(endpoint.x(), endpoint.y() + STATION_FOOT_OFFSET + STATION_PIVOT_HEIGHT, endpoint.z()));
         var pose = new PoseStack();
-        pose.translate(endpoint.x() - camera.x, endpoint.y() + FOOT_OFFSET - camera.y, endpoint.z() - camera.z);
+        pose.translate(endpoint.x() - camera.x, endpoint.y() + STATION_FOOT_OFFSET - camera.y, endpoint.z() - camera.z);
         pose.mulPose(Axis.YP.rotation(station.yaw()));
         draws.add(new PartDraw(variant.base, pose.last().copy(), light));
-        pose.translate(0, PIVOT_HEIGHT, 0);
+        pose.translate(0, STATION_PIVOT_HEIGHT, 0);
         pose.mulPose(Axis.XP.rotation(station.pitch()));
-        pose.translate(0, -PIVOT_HEIGHT, 0);
+        pose.translate(0, -STATION_PIVOT_HEIGHT, 0);
         draws.add(new PartDraw(variant.telescope, pose.last().copy(), light));
     }
 
@@ -290,11 +291,9 @@ public final class TotalStationRenderer {
     }
 
     static void beam(Placement station, Vec3 camera, VertexConsumer lines, int color) {
-        var p = station.endpoint();
         var d = station.direction();
-        double x = p.x() + d.x() * LENS_FORWARD - camera.x;
-        double y = p.y() + FOOT_OFFSET + PIVOT_HEIGHT + d.y() * LENS_FORWARD - camera.y;
-        double z = p.z() + d.z() * LENS_FORWARD - camera.z;
+        var lens = TrackHandle.lens(station.endpoint(), d);
+        double x = lens.x() - camera.x, y = lens.y() - camera.y, z = lens.z() - camera.z;
         lines.addVertex((float)x, (float)y, (float)z).setColor(color)
                 .setNormal((float)d.x(), (float)d.y(), (float)d.z());
         lines.addVertex((float)(x + d.x() * BEAM_LENGTH), (float)(y + d.y() * BEAM_LENGTH),

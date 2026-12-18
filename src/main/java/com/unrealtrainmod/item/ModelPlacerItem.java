@@ -33,6 +33,13 @@ public final class ModelPlacerItem extends Item {
         return stack.get(ModDataComponents.SELECTED_MODEL.get());
     }
 
+    public static ItemStack withSelection(Item item, ResourceLocation modelId, String livery) {
+        var stack = new ItemStack(item);
+        if (modelId != null) stack.set(ModDataComponents.SELECTED_MODEL.get(), modelId);
+        if (!livery.isEmpty()) stack.set(ModDataComponents.VEHICLE_LIVERY.get(), livery);
+        return stack;
+    }
+
     @Override
     public InteractionResultHolder<ItemStack> use(Level level, Player player, InteractionHand hand) {
         // The client interaction listener opens the independent screen.

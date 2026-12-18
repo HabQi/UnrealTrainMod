@@ -6,6 +6,7 @@ package com.unrealtrainmod.client.mixin;
 
 import com.unrealtrainmod.client.RenderDiagnostics;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
+import com.unrealtrainmod.client.compat.iris.IrisBatchProgram;
 import com.unrealtrainmod.client.compat.iris.IrisTranslucentQueue;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
@@ -38,6 +39,7 @@ public abstract class IrisPipelineMixin {
 
     @Inject(method = "destroy", at = @At("HEAD"))
     private void unrealtrainmod$releaseResources(CallbackInfo callback) {
+        if (IrisBatchProgram.ENABLED) IrisBatchProgram.release(this);
         IrisCompat.onPipelineDestroy();
     }
 }

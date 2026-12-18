@@ -14,8 +14,13 @@
     "TrainInteractionMixin",
     "VertexBufferMixin",
     "FramePresentationMixin",
+    "VehicleDispatchMixin",
+    "VehicleEntityPassMixin",
+    "RailFrustumAccessor",
     "IrisShadowRendererMixin",
+    "IrisVehicleBufferMixin",
     "IrisPipelineMixin",
+    "IrisBatchShaderMixin",
     "IrisCommonUniformsMixin"
   ],
   "injectors": {

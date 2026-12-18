@@ -11,7 +11,9 @@ import java.util.HashSet;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.client.renderer.RenderType;
@@ -51,6 +53,10 @@ final class TrackRenderStats {
     private int windowFrames;
     private long windowId;
     private TrackGpuTimer gpuTimer;
+    SubmissionStats submissions;
+    TurnoutInstanceStats turnoutInstances;
+    private long endpointDraws, endpointTris, endpointInputs, endpointResidentBytes;
+    RailCullingStats culling;
     private long windowGpu, windowMaxGpu;
     private int windowGpuSamples;
     private long windowAnimatedGpu, windowMaxAnimatedGpu;
@@ -72,7 +78,12 @@ final class TrackRenderStats {
     private String windowSlowResource = "n/a";
     private long nativeLayouts, nativeSamples, nativeParts;
     private long endpointBuilds, endpointHits, endpointBytes, windowEndpointBytes;
-    private final java.util.Map<String, Long> nativeFallbacks = new java.util.LinkedHashMap<>();
+    private final Map<String, Long> nativeFallbacks = new LinkedHashMap<>();
+    private final Map<TrackInstanceStats.Key, TrackInstanceStats> instanceStats = new LinkedHashMap<>();
+    private final PackRailPotential packWindow = new PackRailPotential();
+    PackRailPotential pack;
+    private final Set<RailPageSource> railSources = Collections.newSetFromMap(new IdentityHashMap<>());
+    private long railPoseUploads, railBaseBytes, railPoseBytes, railLightBytes;
 
     private long windowCrossCalls, windowCrossSaved;
     private long windowRangeBefore, windowRangeAfter, windowMultiDrawCalls, windowMultiDrawRanges;
@@ -81,12 +92,12 @@ final class TrackRenderStats {
     private long lightBytes, residentBytes;
     private long fixedPageBuilds, endpointPageBuilds, fixedPageUploadBytes, endpointPageUploadBytes;
     private long lodPageBuilds, lodPageUploadBytes;
-    private final long[] lodDraws = new long[2], lodTriangles = new long[2], lodPending = new long[2];
-    private final long[] turnoutFixedDraws = new long[2], turnoutFixedTris = new long[2];
+    private final long[] lodDraws = new long[3], lodTriangles = new long[3], lodPending = new long[3];
+    private final long[] turnoutFixedDraws = new long[3], turnoutFixedTris = new long[3];
     private final long[] turnoutMovingDraws = new long[2], turnoutMovingParts = new long[2], turnoutMovingTris = new long[2];
-    private long turnoutLodPending, turnoutLodUpload;
-    private final long[] customFixedDraws = new long[2], customFixedTris = new long[2];
-    private long customLodPending, customLodUpload;
+    private long turnoutLodPending, turnoutLodUpload, turnoutLod2Fallback;
+    private final long[] customFixedDraws = new long[3], customFixedTris = new long[3];
+    private long customLodPending, customLodUpload, customLod2Fallback;
 
     private int chunks, candidates, visible, empty, pending;
     private final int[] draws = new int[SLOTS];
@@ -141,6 +152,7 @@ final class TrackRenderStats {
             resetWindow(now);
         }
         resetFrame();
+        pack = (windowFrames & 15) == 0 ? packWindow : null;
         if (gpuTimer == null) gpuTimer = new TrackGpuTimer();
         gpuTimer.beginFrame(windowId, this);
         return this;
@@ -155,6 +167,13 @@ final class TrackRenderStats {
     }
 
     private void resetWindow(long now) {
+        instanceStats.clear();
+        submissions = new SubmissionStats();
+        turnoutInstances = new TurnoutInstanceStats();
+        endpointDraws = endpointTris = endpointInputs = endpointResidentBytes = 0;
+        packWindow.reset();
+        culling = new RailCullingStats();
+        railPoseUploads = railBaseBytes = railPoseBytes = railLightBytes = 0;
         fixedPageBuilds = endpointPageBuilds = fixedPageUploadBytes = endpointPageUploadBytes = 0;
         lodPageBuilds = lodPageUploadBytes = 0;
         Arrays.fill(lodDraws, 0);
@@ -162,9 +181,9 @@ final class TrackRenderStats {
         Arrays.fill(lodPending, 0);
         Arrays.fill(turnoutFixedDraws, 0); Arrays.fill(turnoutFixedTris, 0);
         Arrays.fill(turnoutMovingDraws, 0); Arrays.fill(turnoutMovingParts, 0); Arrays.fill(turnoutMovingTris, 0);
-        turnoutLodPending = turnoutLodUpload = 0;
+        turnoutLodPending = turnoutLodUpload = turnoutLod2Fallback = 0;
         Arrays.fill(customFixedDraws, 0); Arrays.fill(customFixedTris, 0);
-        customLodPending = customLodUpload = 0;
+        customLodPending = customLodUpload = customLod2Fallback = 0;
         nativeLayouts = nativeSamples = nativeParts = 0;
         endpointBuilds = endpointHits = windowEndpointBytes = 0;
         nativeFallbacks.clear();
@@ -187,6 +206,7 @@ final class TrackRenderStats {
         windowStoredVertices = windowRailChunkBatches = windowRailChunkMaterials = 0L;
         railChunkMaterials.clear();
         sharedParts.clear();
+        railSources.clear();
         windowRenderTypeSetups = windowShaderBinds = windowProgramSwitches = 0L;
         windowBudgetSkipped = windowSlowBuilds = windowMaxSlowBuild = 0L;
         windowSlowResource = "n/a";
@@ -211,6 +231,7 @@ final class TrackRenderStats {
         storedVertices = railChunkBatches = 0;
         railChunkMaterials.clear();
         sharedParts.clear();
+        railSources.clear();
         lightChecked = lightChanged = 0L;
         renderTypeSetups = shaderBinds = programSwitches = 0;
         stageNanos = buildNanos = lightNanos = packNanos = vboNanos = groupNanos = drawNanos = 0L;
@@ -275,42 +296,73 @@ final class TrackRenderStats {
 
     void sharedPages(int count, long bytes) { residentPages = count; residentBytes = bytes; }
 
+    void residentPage(TrackStaticBuffers.Page page) {
+        if (page.domain.endpoint()) endpointResidentBytes += page.byteSize();
+        else turnoutInstances.page(page);
+    }
+
     void pageDomainUpload(TrackStaticMesh.PageDomain domain, int bytes) {
         switch (domain) {
             case FIXED, FIXED_TURNOUT, CUSTOM_TURNOUT -> { fixedPageBuilds++; fixedPageUploadBytes += bytes; }
-            case ENDPOINT -> { endpointPageBuilds++; endpointPageUploadBytes += bytes; }
-            case REDUCED_TRACK -> { lodPageBuilds++; lodPageUploadBytes += bytes; }
-            case REDUCED_TURNOUT, REDUCED_ENDPOINT -> turnoutLodUpload += bytes;
-            case REDUCED_CUSTOM_TURNOUT -> customLodUpload += bytes;
+            case ENDPOINT, REDUCED_ENDPOINT -> {
+                endpointPageBuilds++;
+                endpointPageUploadBytes += bytes;
+                if (domain == TrackStaticMesh.PageDomain.REDUCED_ENDPOINT) turnoutLodUpload += bytes;
+            }
+            case REDUCED_TRACK, DISTANT_TRACK -> { lodPageBuilds++; lodPageUploadBytes += bytes; }
+            case REDUCED_TURNOUT, DISTANT_TURNOUT -> turnoutLodUpload += bytes;
+            case REDUCED_CUSTOM_TURNOUT, DISTANT_CUSTOM_TURNOUT -> customLodUpload += bytes;
         }
     }
 
-    void pendingLod(boolean reduced) { lodPending[reduced ? 1 : 0]++; pending(); }
+    void pendingLod(int tier) { lodPending[tier]++; pending(); }
 
-    void drawnLod(boolean reduced, int triangles) {
-        int slot = reduced ? 1 : 0;
+    void drawnLod(int slot, int triangles) {
         lodDraws[slot]++;
         lodTriangles[slot] += triangles;
     }
 
+    TrackInstanceStats instanceStats(RailTrackGpuMesh rail) {
+        var previous = instanceStats.get(rail.statsKey);
+        if (previous != null) return previous;
+        var created = new TrackInstanceStats(rail.statsKey, submissions.get(rail.kind));
+        instanceStats.put(rail.statsKey, created);
+        return created;
+    }
+
+    int railSourceVertices(RailPageSource source) {
+        return railSources.add(source) ? source.lightStride : 0;
+    }
+
+    void railPoseUpload(long bytes) { railPoseUploads += bytes; }
+
+    void railStorage(long base, long poses, long lights) {
+        railBaseBytes += base;
+        railPoseBytes += poses;
+        railLightBytes += lights;
+    }
+
+    void nativeLod2Fallback() { turnoutLod2Fallback++; }
     void nativeLodPending() { turnoutLodPending++; }
     void customLodPending() { customLodPending++; }
+    void customLod2Fallback() { customLod2Fallback++; }
 
-    void assemblyLodStatic(TrackStaticMesh.PageDomain domain, int triangles) {
-        if (domain == TrackStaticMesh.PageDomain.CUSTOM_TURNOUT || domain == TrackStaticMesh.PageDomain.REDUCED_CUSTOM_TURNOUT) {
-            int tier = domain == TrackStaticMesh.PageDomain.CUSTOM_TURNOUT ? 0 : 1;
+    void assemblyLodStatic(TrackStaticMesh.PageDomain domain, int triangles, int inputs) {
+        if (domain == TrackStaticMesh.PageDomain.CUSTOM_TURNOUT || domain == TrackStaticMesh.PageDomain.REDUCED_CUSTOM_TURNOUT
+                || domain == TrackStaticMesh.PageDomain.DISTANT_CUSTOM_TURNOUT) {
+            int tier = domain.trackTier();
             customFixedDraws[tier]++;
             customFixedTris[tier] += triangles;
             return;
         }
-        int tier = switch (domain) {
-            case FIXED_TURNOUT, ENDPOINT -> 0;
-            case REDUCED_TURNOUT, REDUCED_ENDPOINT -> 1;
-            default -> -1;
-        };
-        if (tier < 0) return;
-        turnoutFixedDraws[tier]++;
-        turnoutFixedTris[tier] += triangles;
+        if (domain.nativeFixed()) {
+            turnoutFixedDraws[domain.trackTier()]++;
+            turnoutFixedTris[domain.trackTier()] += triangles;
+        } else if (domain.endpoint()) {
+            endpointInputs += inputs;
+            endpointDraws++;
+            endpointTris += triangles;
+        }
     }
 
     void nativeLodMoving(boolean reduced, int drawCalls, int parts, int triangles) {
@@ -381,6 +433,13 @@ final class TrackRenderStats {
     /** Whole track stage including state backup, failure flushing, traversal, build, upload, draw and restore. */
     void stage(long nanos) { stageNanos = nanos; }
 
+    void beginSubmit() { gpuTimer.beginSubmit(); }
+    void timeSource(SubmissionStats.Counter counter) { gpuTimer.source(counter); }
+    int applies() { return shaderBinds; }
+    int switches() { return programSwitches; }
+    void beginQueue() { gpuTimer.beginQueue(); }
+    void endQueue() { gpuTimer.endQueue(); }
+
     /** Separate stationary and animation samples; streaming uploads stay in animation spans. */
     void gpuSpan(long nanos, boolean animated) {
         if (animated) {
@@ -395,11 +454,13 @@ final class TrackRenderStats {
     }
 
     void endFrame() {
+        for (var instances : instanceStats.values()) instances.endFrame();
         windowEndpointBytes += endpointBytes;
         int drawCount = 0;
         for (int value : draws) drawCount += value;
         gpuTimer.endFrame(drawCount > 0 && builds == 0 && uploads == 0,
                 animatedTurnouts > 0 || instanceBytes > 0 || activeBytes > 0);
+        if (pack != null) pack.endFrame();
         windowAnimatedTurnouts += animatedTurnouts;
         windowJsCalls += jsCalls; windowJsNanos += jsNanos; windowDynamicParts += dynamicParts;
         windowInstanceBytes += instanceBytes; windowActiveBytes += activeBytes;
@@ -513,23 +574,37 @@ final class TrackRenderStats {
                 windowLightBytes / frames, avg(windowPageBuilds, frames), avg(windowPageRebuilds, frames),
                 avg(windowResidentPages, frames), windowResidentBytes / frames,
                 fixedPageBuilds,fixedPageUploadBytes,endpointPageBuilds,endpointPageUploadBytes,lodPageBuilds,lodPageUploadBytes);
-        if (lodDraws[0] + lodDraws[1] + lodPending[0] + lodPending[1] > 0) {
-            LOGGER.info("Track LOD [{}] perFrame fullDraws={} fullTris={} fullPending={} reducedDraws={} reducedTris={} reducedPending={}",
-                    scene, avg(lodDraws[0], frames), avg(lodTriangles[0], frames), avg(lodPending[0], frames),
-                    avg(lodDraws[1], frames), avg(lodTriangles[1], frames), avg(lodPending[1], frames));
+        for (var instances : instanceStats.values()) instances.log(LOGGER, scene, path, frames);
+        packWindow.log(LOGGER, scene, path);
+        culling.log(LOGGER, scene, path, frames);
+        submissions.log(LOGGER, scene, path, frames);
+        turnoutInstances.log(LOGGER, scene, path, frames, submissions.get(SubmissionStats.Kind.TURNOUT));
+        if (!instanceStats.isEmpty() || railPoseBytes > 0) {
+            LOGGER.info("Track instance storage [{}] path={} frames={} baseBytes={} poseBytes={} lightBytes={} windowPoseUploadBytes={}",
+                    scene, path, frames, railBaseBytes / frames, railPoseBytes / frames, railLightBytes / frames, railPoseUploads);
         }
-        if (turnoutFixedDraws[0] + turnoutFixedDraws[1] + turnoutMovingDraws[0] + turnoutMovingDraws[1] + turnoutLodPending > 0) {
-            LOGGER.info("Native turnout LOD [{}] perFrame fixedDraws={}/{} fixedTris={}/{} movingDraws={}/{} movingParts={}/{} movingTris={}/{} pending={} | lodUploadBytes={}",
-                    scene, avg(turnoutFixedDraws[0],frames), avg(turnoutFixedDraws[1],frames),
-                    avg(turnoutFixedTris[0],frames), avg(turnoutFixedTris[1],frames),
+        if (lodDraws[0] + lodDraws[1] + lodPending[0] + lodPending[1] + lodDraws[2] + lodPending[2] > 0) {
+            LOGGER.info("Track LOD [{}] perFrame fullDraws={} fullTris={} fullPending={} reducedDraws={} reducedTris={} reducedPending={} lod2Draws={} lod2Tris={} lod2Pending={}",
+                    scene, avg(lodDraws[0], frames), avg(lodTriangles[0], frames), avg(lodPending[0], frames),
+                    avg(lodDraws[1], frames), avg(lodTriangles[1], frames), avg(lodPending[1], frames),
+                    avg(lodDraws[2], frames), avg(lodTriangles[2], frames), avg(lodPending[2], frames));
+        }
+        if (turnoutFixedDraws[0] + turnoutFixedDraws[1] + turnoutFixedDraws[2] + endpointDraws + endpointResidentBytes + turnoutMovingDraws[0] + turnoutMovingDraws[1] + turnoutLodPending > 0) {
+            LOGGER.info("Native turnout LOD [{}] perFrame fixedDraws={}/{}/{} fixedTris={}/{}/{} movingDraws={}/{} movingParts={}/{} movingTris={}/{} pending={} lod2FallbackChunks={} | lodUploadBytes={} endpointDraws={} endpointTris={} "
+                            + "endpointInputRanges={} endpointResidentBytes={}",
+                    scene, avg(turnoutFixedDraws[0],frames), avg(turnoutFixedDraws[1],frames), avg(turnoutFixedDraws[2],frames),
+                    avg(turnoutFixedTris[0],frames), avg(turnoutFixedTris[1],frames), avg(turnoutFixedTris[2],frames),
                     avg(turnoutMovingDraws[0],frames), avg(turnoutMovingDraws[1],frames),
                     avg(turnoutMovingParts[0],frames), avg(turnoutMovingParts[1],frames),
-                    avg(turnoutMovingTris[0],frames), avg(turnoutMovingTris[1],frames), avg(turnoutLodPending,frames), turnoutLodUpload);
+                    avg(turnoutMovingTris[0],frames), avg(turnoutMovingTris[1],frames), avg(turnoutLodPending,frames),
+                    avg(turnoutLod2Fallback,frames), turnoutLodUpload, avg(endpointDraws,frames), avg(endpointTris,frames),
+                    avg(endpointInputs,frames), endpointResidentBytes / frames);
         }
-        if (customFixedDraws[0] + customFixedDraws[1] + customLodPending > 0) {
-            LOGGER.info("Custom turnout LOD [{}] perFrame fixedDraws={}/{} fixedTris={}/{} pending={} | lodUploadBytes={}",
-                    scene, avg(customFixedDraws[0], frames), avg(customFixedDraws[1], frames),
-                    avg(customFixedTris[0], frames), avg(customFixedTris[1], frames), avg(customLodPending, frames), customLodUpload);
+        if (customFixedDraws[0] + customFixedDraws[1] + customFixedDraws[2] + customLodPending + customLod2Fallback > 0) {
+            LOGGER.info("Custom turnout LOD [{}] perFrame fixedDraws={}/{}/{} fixedTris={}/{}/{} pending={} lod2FallbackChunks={} | lodUploadBytes={}",
+                    scene, avg(customFixedDraws[0], frames), avg(customFixedDraws[1], frames), avg(customFixedDraws[2], frames),
+                    avg(customFixedTris[0], frames), avg(customFixedTris[1], frames), avg(customFixedTris[2], frames),
+                    avg(customLodPending, frames), avg(customLod2Fallback, frames), customLodUpload);
         }
         if (nativeLayouts > 0 || endpointBuilds > 0 || endpointHits > 0 || !nativeFallbacks.isEmpty()) {
             LOGGER.info("Native r11 [{}] layoutBuilds={} centerlineSamples={} placedParts={} endpointBuilds={} endpointHits={} endpointCpuBytes={} fallbackEvents={}",
@@ -542,7 +617,7 @@ final class TrackRenderStats {
         return String.format(Locale.ROOT, "%.3f", nanos / 1_000_000.0);
     }
 
-    private static String avg(long total, int frames) {
+    static String avg(long total, int frames) {
         return String.format(Locale.ROOT, "%.1f", total / (double)frames);
     }
 }

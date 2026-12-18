@@ -77,6 +77,7 @@ public final class ModConfigScreen extends OptionsSubScreen {
                 ClientConfig.IRIS_LIGHT_GEOMETRY_CACHE_MIB,
                 ClientConfig.IRIS_GEOMETRY_CACHE_RETENTION_SECONDS),
         DEBUG_LOGS("debugLogs",
+                ClientConfig.IRIS_VEHICLE_SHADOW_LOD2,
                 ClientConfig.LOG_RENDER_DIAGNOSTICS,
                 ClientConfig.LOG_GPU_MEMORY_STATS,
                 ClientConfig.LOG_VEHICLE_INSTANCING_STATS,

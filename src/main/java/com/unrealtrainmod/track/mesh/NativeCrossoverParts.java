@@ -15,12 +15,12 @@ final class NativeCrossoverParts {
                     Map<String,NativeTurnoutLayout> switches, List<NativeCrossoverLayout.SleeperZone> zones, List<NativeCrossoverGeometry.Rail> connections) {}
     private record Section(NativeDiamondLayout.RailEnd start, NativeDiamondLayout.RailEnd end) {}
     static Solution build(NativeCrossoverLayout.Kind kind, TrackAssemblyDefinition.Geometry geometry,
-            List<NativeCrossoverLayout.Path> paths, TrackVector origin, double gauge, boolean complete) {
-        return build(kind, geometry, paths, origin, gauge, complete, complete ? Policy.CROSSOVER_CORE : Policy.REFERENCE);
+            List<NativeCrossoverLayout.Path> paths, TrackVector origin, double gauge) {
+        return build(kind, geometry, paths, origin, gauge, Policy.CROSSOVER_CORE);
     }
 
     private static Solution build(NativeCrossoverLayout.Kind kind, TrackAssemblyDefinition.Geometry geometry,
-            List<NativeCrossoverLayout.Path> paths, TrackVector origin, double gauge, boolean complete, Policy policy) {
+            List<NativeCrossoverLayout.Path> paths, TrackVector origin, double gauge, Policy policy) {
         double scale = gauge/1.435; var parts = new ArrayList<NativeDiamondLayout.Part>();
         var rails = new ArrayList<NativeTurnoutLayout.Part>(); var switches = new LinkedHashMap<String,NativeTurnoutLayout>();
         var hardwareOwners = new IdentityHashMap<NativeDiamondLayout.Part,Integer>();
@@ -106,7 +106,8 @@ final class NativeCrossoverParts {
                 }
             } catch (NativeDiamondLayout.InvalidLayout failure) {
                 throw new NativeCrossoverLayout.InvalidLayout(NativeCrossoverLayout.Problem.valueOf(failure.problem().name()),
-                        NativeLayoutDiagnostic.at("diamond_hardware","central",0,0,0,0).in("diamond","central"));
+                        (failure.diagnostic() == null ? NativeLayoutDiagnostic.at("diamond_hardware","central",0,0,0,0)
+                                : failure.diagnostic()).in("diamond","central"));
             }
         } else {
             // Only B and C are free ends; A and D already belong to their turnout cores.
@@ -132,21 +133,19 @@ final class NativeCrossoverParts {
             }
         }
         try (var stage = NativeLayoutProfile.stage(kind.label()+"/motionEnvelopes")) {
-            if (complete) {
-                try {
-                    NativeCrossoverGeometry.validateMotion(switches, parts, origin, scale, hardwareOwners);
-                } catch (NativeCrossoverLayout.InvalidLayout interference) {
-                    if (policy == Policy.REFERENCE) throw interference;
-                    if (stage != null) stage.value("referenceRetry", interference.diagnostic());
-                    // Recheck the entire assembly with the reference motion before rejecting the layout.
-                    return build(kind, geometry, paths, origin, gauge, true, Policy.REFERENCE);
-                }
-                if (kind == NativeCrossoverLayout.Kind.SINGLE)
-                    NativeCrossoverGeometry.validateHardware(parts,scale,hardwareOwners,kind.controls);
+            try {
+                NativeCrossoverGeometry.validateMotion(switches, parts, origin, scale, hardwareOwners);
+            } catch (NativeCrossoverLayout.InvalidLayout interference) {
+                if (policy == Policy.REFERENCE) throw interference;
+                if (stage != null) stage.value("referenceRetry", interference.diagnostic());
+                // Recheck the entire assembly with the reference motion before rejecting the layout.
+                return build(kind, geometry, paths, origin, gauge, Policy.REFERENCE);
             }
+            if (kind == NativeCrossoverLayout.Kind.SINGLE)
+                NativeCrossoverGeometry.validateHardware(parts,scale,hardwareOwners,kind.controls);
         }
         try (var stage = NativeLayoutProfile.stage(kind.label()+"/ballast")) {
-            if (complete) ballast(parts,paths,scale);
+            ballast(parts,kind,paths,scale);
         }
         return new Solution(List.copyOf(parts),List.copyOf(rails),Collections.unmodifiableMap(switches),List.copyOf(zones),List.copyOf(connections));
     }
@@ -154,18 +153,22 @@ final class NativeCrossoverParts {
     private static TrackVector lowerGuard(TrackVector position) {
         return new TrackVector(position.x(),position.y()-.003,position.z());
     }
-    private static void ballast(List<NativeDiamondLayout.Part> parts, List<NativeCrossoverLayout.Path> paths, double scale) {
+    private static void ballast(List<NativeDiamondLayout.Part> parts, NativeCrossoverLayout.Kind kind,
+                                List<NativeCrossoverLayout.Path> paths, double scale) {
         var reference = paths.getFirst(); var range = NativeCrossoverLayout.referenceRange(paths);
-        int first = (int)Math.floor(range[0]/(2*scale)), last = (int)Math.ceil((range[1]+.32*scale)/(2*scale));
+        var front = paths.stream().mapToDouble(NativeCrossoverLayout.Path::length).toArray();
+        var rear = front.clone();
+        int first = (int)Math.floor(range[0]/(2*scale)), last = (int)Math.ceil(range[1]/(2*scale));
         for (int row = first; row <= last; row++) {
             var frame = reference.extended(row*2*scale); var placed = new ArrayList<NativeDiamondLayout.Part>();
-            String name = "ballast0"+(Math.floorMod(row,4)+1);
+            String name = NativeTurnoutEnds.bedName(row);
             for (int index = 0; index < paths.size(); index++) {
                 var path = paths.get(index);
-                double s = NativeCrossoverLayout.station(path,frame.point(),frame.tangent()); var node = path.at(s);
-                s += dot(add(frame.point(),node.point(),-1),frame.tangent())/dot(node.tangent(),frame.tangent());
-                if (s < -1e-6*scale || s >= path.length()+.32*scale) continue;
-                node = path.extended(s); double yaw = Math.atan2(node.tangent().x(),node.tangent().z());
+                double s = NativeCrossoverLayout.rowStation(path, frame);
+                if (s < NativeTurnoutEnds.BED_FRONT * scale || s + NativeTurnoutEnds.BED_END * scale > path.length()) continue;
+                front[index] = Math.min(front[index], s - NativeTurnoutEnds.DISTANT_FRONT * scale);
+                rear[index] = Math.min(rear[index], path.length() - s - NativeTurnoutEnds.DISTANT_END * scale);
+                var node = path.at(s); double yaw = Math.atan2(node.tangent().x(),node.tangent().z());
                 var point = node.point();
                 boolean coincident = placed.stream().anyMatch(part -> {
                     var delta = add(part.position(),point,-1);
@@ -180,11 +183,33 @@ final class NativeCrossoverParts {
             }
             parts.addAll(placed);
         }
+        // Main and diagonal share a port. One set of caps must reach both first complete beds.
+        for (int main = 0; main < 2; main++) {
+            var path = paths.get(main);
+            for (boolean end : new boolean[]{false, true}) {
+                int branch = kind.branchAt(main, end);
+                var gaps = end ? rear : front;
+                double gap = branch < 0 ? gaps[main] : Math.max(gaps[main], gaps[branch]);
+                var port = path.at(end ? path.length() : 0);
+                double yaw = Math.atan2(port.tangent().x(), port.tangent().z());
+                NativeTurnoutEnds.caps(gap, scale, (name, inset) -> {
+                    var point = add(port.point(), port.tangent(), end ? -inset : inset);
+                    parts.add(new NativeDiamondLayout.Part(name, point, yaw, 0, 0, 0));
+                });
+            }
+        }
     }
     static List<TrackVector> footprint(NativeDiamondLayout.Part part, double scale) {
         if (!part.name().startsWith("ballast")) return NativeDiamondLayout.coreFootprint(part,scale).hull();
         var points = new ArrayList<TrackVector>(); double c = Math.cos(part.yaw()), s = Math.sin(part.yaw());
-        for (double x : new double[]{-3.29484863,3.29484863}) for (double z : new double[]{-.320431,1.820581})
+        double half = switch (part.name()) {
+            case "ballast_end50" -> .30;
+            case "ballast_end100" -> .55;
+            default -> 0;
+        };
+        double front = half > 0 ? half : NativeTurnoutEnds.BED_FRONT;
+        double rear = half > 0 ? half : NativeTurnoutEnds.BED_END;
+        for (double x : new double[]{-3.29484863,3.29484863}) for (double z : new double[]{-front,rear})
             points.add(add(part.position(),new TrackVector(c*x+s*z,0,-s*x+c*z),scale));
         return points;
     }

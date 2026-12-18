@@ -40,7 +40,7 @@ public final class RailScriptTile {
         anchor = new RailScriptMap.Position(position, origin.y());
     }
 
-    void movement(float value) { railSwitch.movement(value); }
+    void movement(float[] values) { railSwitch.movement(values); }
 
     void map(RailScriptMap map) { this.map = map; }
 
@@ -67,10 +67,7 @@ public final class RailScriptTile {
     public RailScriptMap[] getAllRailMaps() { return railSwitch == null ? new RailScriptMap[]{map} : railSwitch.maps(); }
 
     public RailScriptMap.Position[] getRailPositions() {
-        if (railSwitch != null) {
-            var maps = railSwitch.maps();
-            return new RailScriptMap.Position[]{anchor, maps[0].getEndRP(), maps[1].getEndRP()};
-        }
+        if (railSwitch != null) return railSwitch.positions(anchor);
         return new RailScriptMap.Position[]{map.getStartRP(), map.getEndRP()};
     }
 

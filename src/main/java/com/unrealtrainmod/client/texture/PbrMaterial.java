@@ -9,6 +9,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.mojang.blaze3d.platform.TextureUtil;
 import com.unrealtrainmod.client.ClientConfig;
 import com.unrealtrainmod.client.GpuResidency;
+import com.unrealtrainmod.client.ModelUploads;
 import net.minecraft.client.renderer.texture.AbstractTexture;
 import net.minecraft.server.packs.resources.ResourceManager;
 import org.slf4j.LoggerFactory;
@@ -21,12 +22,19 @@ final class PbrMaterial {
     private final PbrLoadQueue.Job[] loads = new PbrLoadQueue.Job[2];
     private final boolean[] failed = new boolean[2];
     private int owners;
+    private long usedFrame = -1;
 
     PbrMaterial(PbrSource source) { this.source = source; }
 
     void retain() { owners++; }
     void release() { if (--owners == 0) clear(); }
-    void used() { GpuResidency.used(this); }
+    // Base-color previews never bind a PBR view. Only Iris channel acquisition and binding count.
+    private void used() {
+        long frame = ModelUploads.frame();
+        if (usedFrame == frame) return;
+        usedFrame = frame;
+        GpuResidency.used(this);
+    }
 
     void clear() {
         GpuResidency.released(this);
@@ -46,6 +54,7 @@ final class PbrMaterial {
                     quality.maximum());
             return null;
         }
+        used();
         slot.references++;
         return new View(slot, this);
     }

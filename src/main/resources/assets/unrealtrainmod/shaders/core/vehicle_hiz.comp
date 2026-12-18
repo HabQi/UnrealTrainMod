@@ -1,0 +1,100 @@
+// Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only
+#version 430 core
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(binding = 0) uniform sampler2D depthSource;
+layout(std430, binding = 0) buffer Pyramid { vec2 tiles[]; };
+layout(std430, binding = 1) buffer Queries { uint data[]; };
+layout(location = 0) uniform int stage;
+layout(location = 1) uniform ivec2 extent;
+layout(location = 2) uniform int offset;
+layout(location = 3) uniform int count;
+
+shared vec2 blockDepth[64];
+
+// Farthest standard depth, plus the number of pixels with non-clear depth.
+vec2 mergeDepth(vec2 a, vec2 b) {
+    return vec2(max(a.x, b.x), a.y + b.y);
+}
+
+void captureDepth() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    uint i = gl_LocalInvocationIndex;
+    vec2 d = vec2(0);
+    if (all(lessThan(p, extent))) {
+        float z = texelFetch(depthSource, p, 0).r;
+        d = z >= 0.0 && z < 1.0 ? vec2(z, 1) : vec2(1, 0);
+    }
+    blockDepth[i] = d;
+    barrier();
+    for (uint n = 32u; n > 0u; n >>= 1u) {
+        if (i < n) blockDepth[i] = mergeDepth(blockDepth[i], blockDepth[i + n]);
+        barrier();
+    }
+    if (i == 0u) tiles[gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x] = blockDepth[0];
+}
+
+void reduceDepth() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 src = p * 2;
+    if (any(greaterThanEqual(src, extent))) return;
+    vec2 d = vec2(0);
+    for (int y = 0; y < 2; ++y) for (int x = 0; x < 2; ++x) {
+        ivec2 q = src + ivec2(x, y);
+        if (all(lessThan(q, extent))) d = mergeDepth(d, tiles[offset + q.y * extent.x + q.x]);
+    }
+    tiles[offset + extent.x * extent.y + p.y * ((extent.x + 1) / 2) + p.x] = d;
+}
+
+#include "hiz_test.glsl"
+
+float boxTest(int i) {
+    return visibilityTest(uintBitsToFloat(uvec4(data[i], data[i+1], data[i+2], data[i+3])),
+                          uintBitsToFloat(data[i+4]), extent);
+}
+
+// Each invocation owns one disjoint batch. Only the first row has a nonzero batch length.
+// Compact the private copy in order, retaining model, normal and packed light as raw words.
+void nativeBatch(int id) {
+    int lengthOfBatch = int(data[9 * id + 3]);
+    if (lengthOfBatch == 0) return;
+    int header = count * 9 + 5 * int(data[9 * id + 2]);
+    int base = int(data[header + 4]);
+    uint kept = 0u;
+    for (int j = 0; j < lengthOfBatch; ++j) {
+        int i = (id + j) * 9;
+        if (data[i+8] != 0u && boxTest(i+4) > 0.0) {
+            data[i+1] = 0u;
+            continue;
+        }
+        if (lengthOfBatch > 1 && int(kept) != j) {
+            int src = offset + (base + j) * 26;
+            int dst = offset + (base + int(kept)) * 26;
+            for (int k = 0; k < 26; ++k) data[dst+k] = data[src+k];
+        }
+        kept++;
+    }
+    data[header+1] = kept;
+}
+
+void testBox() {
+    int id = int(gl_WorkGroupID.x * 64u + gl_LocalInvocationIndex);
+    if (stage == 2 && id == 0) data[0] = floatBitsToUint(tiles[offset].y);
+    if (id >= count) return;
+    if (stage == 2) {
+        int i = 1 + 5 * id;
+        data[i+4] = floatBitsToUint(boxTest(i));
+    } else if (stage == 4) {
+        nativeBatch(id);
+    } else {
+        int i = 9 * id;
+        if (data[i+8] != 0u && boxTest(i+4) > 0.0) data[i+1] = 0u;
+        // Indexed lights reuse the rectangle's first word as baseInstance after the test.
+        if (stage == 5) data[i+4] = 0u;
+    }
+}
+
+void main() {
+    if (stage == 0) captureDepth();
+    else if (stage == 1) reduceDepth();
+    else testBox();
+}

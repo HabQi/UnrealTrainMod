@@ -27,6 +27,10 @@ public record NativeCrossoverLayout(Kind kind, TrackVector origin, double scale,
         }
         public List<String> controls() { return controls; }
         public String label() { return this == SINGLE ? "singleCrossover" : "scissors"; }
+        int branchAt(int main, boolean end) {
+            for (var core : cores) if (core.main() == main && core.reversed() == end) return core.branch();
+            return -1;
+        }
     }
     record CoreSpec(int main, int branch, boolean reversed) {}
     public static final double RAIL = 0.74875;
@@ -74,17 +78,11 @@ public record NativeCrossoverLayout(Kind kind, TrackVector origin, double scale,
             catch (RuntimeException | Error failure) { if (stage != null) stage.failure(failure); throw failure; }
         }
     }
-    public static NativeCrossoverLayout build(TrackAssemblyDefinition.Geometry geometry, double gauge) {
-        return build(geometry, gauge, true);
-    }
-    public static NativeCrossoverLayout candidate(TrackAssemblyDefinition.Geometry geometry, double gauge) {
-        return build(geometry, gauge, false);
-    }
     private static Kind kind(TrackAssemblyDefinition.Geometry geometry) {
         return geometry.paths().containsKey("crossover") ? Kind.SINGLE : Kind.SCISSORS;
     }
     @SuppressWarnings("null") // Each required path starts with a sampled node, so the bounds are populated.
-    private static NativeCrossoverLayout build(TrackAssemblyDefinition.Geometry geometry, double gauge, boolean complete) {
+    public static NativeCrossoverLayout build(TrackAssemblyDefinition.Geometry geometry, double gauge) {
         var kind = kind(geometry); var names = kind.paths;
         if (!Double.isFinite(gauge) || gauge <= 0) throw new InvalidLayout(Problem.SPACE);
         double scale = gauge/1.435;
@@ -115,11 +113,11 @@ public record NativeCrossoverLayout(Kind kind, TrackVector origin, double scale,
                 } else if (!intersections.isEmpty()) fail(Problem.INTERSECTION,"route_intersection",names.get(a)+"|"+names.get(b),0,0,intersections.size(),0,"layout");
             }
         }
-        var solution = NativeCrossoverParts.build(kind,geometry,paths,origin,gauge,complete);
+        var solution = NativeCrossoverParts.build(kind,geometry,paths,origin,gauge);
         var fixedParts = solution.parts(); var fixedRails = solution.rails(); var switches = solution.switches();
         List<Sleeper> sleepers;
         try (var stage = NativeLayoutProfile.stage(kind.label()+"/sleepers")) {
-            sleepers = complete ? NativeCrossoverSleepers.build(kind,paths,solution.zones(),scale) : List.of();
+            sleepers = NativeCrossoverSleepers.build(kind,paths,solution.zones(),scale);
             if (stage != null) stage.value("sleepers", sleepers.size());
         }
         AABB bounds = null;
@@ -173,6 +171,11 @@ public record NativeCrossoverLayout(Kind kind, TrackVector origin, double scale,
         double lo = 0, hi = path.length();
         while (hi-lo > 1e-7) { double mid = (lo+hi)/2; if (dot(add(path.at(mid).point(),origin,-1),tangent) < 0) lo = mid; else hi = mid; }
         return (lo+hi)/2;
+    }
+    static double rowStation(Path path, Node row) {
+        double s = station(path, row.point(), row.tangent());
+        var node = path.at(s);
+        return s + dot(add(row.point(), node.point(), -1), row.tangent()) / dot(node.tangent(), row.tangent());
     }
     private static List<Hit> hits(Path a, Path b, double ao, double bo, boolean self) {
         var result = new ArrayList<Hit>();

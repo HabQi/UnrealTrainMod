@@ -149,12 +149,14 @@ public final class TurnoutSettingsScreen extends BaseTrainScreen {
 
     @Override
     protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
-        if (pending != null || status != null) {
-            var message = status == null ? Component.translatable("gui.unrealtrainmod.models.pending") : status;
+        var state = ClientTurnoutConstruction.INSTANCE;
+        var message = pending != null ? Component.translatable("gui.unrealtrainmod.models.pending")
+                : status != null ? status : selected == state.draftType() ? state.failureDetail() : null;
+        if (message != null) {
             int x = left + GuiTheme.PADDING;
             int width = panelWidth - 2 * GuiTheme.PADDING;
             graphics.drawString(font, font.plainSubstrByWidth(message.getString(), width),
-                    x, statusY, status == null ? GuiTheme.MUTED : GuiTheme.ERROR, false);
+                    x, statusY, pending != null ? GuiTheme.MUTED : GuiTheme.ERROR, false);
             if (mouseX >= x && mouseX < x + width && mouseY >= statusY && mouseY < statusY + font.lineHeight
                     && font.width(message) > width) {
                 setTooltipForNextRenderPass(message);

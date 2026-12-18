@@ -425,9 +425,8 @@ public final class ModelPreparer {
         // Body exclusions depend on names, while node selections retain each action object's identity.
         var actionSets = new LinkedHashSet<Set<String>>();
         for (var action : actions) {
-            var names = new HashSet<String>();
-            action.collectPartNames(names);
-            actionSets.add(Set.copyOf(names));
+            actionSets.add(action.partNames(true));
+            if (!action.pantographs().isEmpty()) actionSets.add(action.partNames(false));
         }
         var actionNames = new HashSet<String>();
         actionSets.forEach(actionNames::addAll);
@@ -478,11 +477,17 @@ public final class ModelPreparer {
             }
         }
         var actionSelections = new IdentityHashMap<VehicleAction, ActionSelection>();
+        // A shared rigid selection may serve different action trees with the same excluded names.
+        for (var action : actions) {
+            prepareActions(action.pantographs(), actionObjects, actionSelections, allBatches);
+        }
+        var pantographParts = actionSelections.values().stream().map(ActionSelection::selection)
+                .filter(part -> !part.batches().isEmpty()).toList();
         for (var action : actions) {
             prepareActions(action.leftDoors(), actionObjects, actionSelections, allBatches);
             prepareActions(action.rightDoors(), actionObjects, actionSelections, allBatches);
         }
-        // Configured door objects are drawn by the action renderer instead of the static body ranges.
+        // Full detail excludes all configured actions. Rigid detail keeps doors in their closed pose.
         var visibleSelection = new PartSelection(visible, merged.visibleBatches());
         var bodySelections = new LinkedHashMap<Set<String>, PartSelection>();
         for (var excludedNames : actionSets) {
@@ -519,7 +524,7 @@ public final class ModelPreparer {
         LOGGER.info("Model {}: atlas visible CUTOUT batches {} -> {}",
                 source.model(), beforeAtlas, mergedVisible.size());
         return new PreparedModel(merged.parts(), visibleSelection, Map.copyOf(bodySelections),
-                Collections.unmodifiableMap(actionSelections), Map.copyOf(partsByName), irBindings,
+                Collections.unmodifiableMap(actionSelections), pantographParts, Map.copyOf(partsByName), irBindings,
                 Map.copyOf(rollsignFrames), List.copyOf(allBatches), merged.tiles(), merged.rigidLights(),
                 packageDigest, voxelLod, scriptModel);
     }

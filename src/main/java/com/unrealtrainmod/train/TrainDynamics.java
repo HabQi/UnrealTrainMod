@@ -4,7 +4,6 @@
  */
 package com.unrealtrainmod.train;
 
-import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.vehicle.VehiclePoseSolver;
 
 /** Power-limited traction and independent brake response; movement acceptance remains in TrainManager. */
@@ -13,20 +12,21 @@ public final class TrainDynamics {
     private static final double SPEED_TRACKING_TIME = 2;
     private TrainDynamics() {}
 
-    static double advance(TrainConsist train) {
+    static double advance(TrainConsist train, TrainMotion.Prepared prepared) {
         double oldSpeed = train.actualSpeed();
         double magnitude = Math.abs(oldSpeed);
         double mass = 0, availableTraction = 0, serviceBrake = 0, rolling = 0, drag = 0;
         double slopeForce = 0, weightedGrade = 0, maxSpeed = TrainConsist.MAX_SPEED;
         var sampler = train.sampler();
         double routeLength = sampler.getLength();
-        for (var car : train.cars()) {
-            var model = VehicleCatalog.find(car.modelId());
+        for (int i = 0; i < train.cars().size(); i++) {
+            var car = train.cars().get(i);
+            var parameters = prepared.cars().get(i);
+            var model = parameters.model();
             var spec = model.performanceSpec();
             var motion = model.motionSpec();
             int direction = car.direction();
-            var range = VehiclePoseSolver.range(routeLength, motion, direction);
-            double reference = TrainMotion.carProgress(train.progress(), car.offset(), range);
+            double reference = TrainMotion.carProgress(train.progress(), car.offset(), parameters.range());
             double frontS = VehiclePoseSolver.sampleDistance(reference, direction * motion.frontBogieOffset(), routeLength);
             double rearS = VehiclePoseSolver.sampleDistance(reference, direction * motion.rearBogieOffset(), routeLength);
             var front = sampler.sample(frontS, direction).position();

@@ -125,9 +125,13 @@ public record NativeDoubleSlipLayout(TrackVector origin, double scale, List<Stri
                 NativeDoubleSlipFittings.build(firstPath, secondPath, firstSlip, secondSlip, ends, frogs, scale));
     }
 
-    static void validateBlades(TrackGeometry first, TrackGeometry second, NativeDoubleSlipSolver.Solution solution,
-                               NativeDiamondLayout.SlipEnds ends, double scale) {
-        prepareBlades(first,second,List.of(solution.first().get(1),solution.second().get(1)),ends,scale,false);
+    /** Package tracks need the same clearance checks without preparing the native hardware. */
+    public static void validateBlades(TrackAssemblyDefinition.Geometry geometry, double gauge) {
+        var paths = geometry.paths();
+        var first = paths.get("first_straight").getFirst();
+        var second = paths.get("second_straight").getFirst();
+        var bends = List.of(paths.get("first_crossover").get(1), paths.get("second_crossover").get(1));
+        prepareBlades(first, second, bends, NativeDiamondLayout.slipEnds(first, second, gauge), gauge / 1.435, false);
     }
 
     private static double heel(TrackGeometry bend, double scale, double extension) {

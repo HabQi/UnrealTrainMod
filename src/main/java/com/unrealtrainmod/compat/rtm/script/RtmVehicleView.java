@@ -4,7 +4,7 @@
  */
 package com.unrealtrainmod.compat.rtm.script;
 
-import com.unrealtrainmod.compat.rtm.E353Pantograph;
+import com.unrealtrainmod.compat.rtm.RtmPantograph;
 import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.State9Mode;
 import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.State10Mode;
 import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.VehicleOptions;
@@ -15,13 +15,14 @@ import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.Mth;
 import org.joml.Vector3f;
 
-/** Per-runtime render snapshot. Never retains a native entity or its world. */
+/** Per-runtime vehicle snapshot. Never retains a native entity or its world. */
 public final class RtmVehicleView {
     private static final RenderWorld CLIENT_WORLD = new RenderWorld();
 
     public final RenderWorld field_70170_p = CLIENT_WORLD;
     public final int seatRotation = 0;
-    public int pantograph_B = E353Pantograph.STEPS;
+    public int pantograph_B = RtmPantograph.STEPS;
+    private float pantographMovement;
 
     private final Bogie front = new Bogie(false), rear = new Bogie(true);
     private VehiclePose pose;
@@ -105,7 +106,12 @@ public final class RtmVehicleView {
     float doorLeft() { return doorLeft; }
     float doorRight() { return doorRight; }
 
-    void setPantographStep(int step) { pantograph_B = E353Pantograph.STEPS - step; }
+    float pantographMovement() { return pantographMovement; }
+    void setPantographMovement(float progress) {
+        pantographMovement = progress;
+        pantograph_B = RtmPantograph.STEPS - Math.round(progress * RtmPantograph.STEPS);
+    }
+
     void setCaptureLightMode(int mode) { lightMode = (byte)mode; }
 
     void setControls(int interiorLight, CompoundTag values) {
@@ -167,14 +173,23 @@ public final class RtmVehicleView {
         public DataMap getDataMap() { return data; }
     }
 
-    /** Legacy render-side values are local to this script instance. */
+    /** Script-local values cannot override synchronized control indices. */
     public static final class DataMap {
         private final CompoundTag values = new CompoundTag();
         private CompoundTag vehicleControls = new CompoundTag();
 
-        public int getInt(String key) { return key.startsWith("Button") ? vehicleControls.getInt(key) : values.getInt(key); }
+        public int getInt(String key) { return button(key) ? vehicleControls.getInt(key) : values.getInt(key); }
         public boolean getBoolean(String key) { return values.getBoolean(key); }
         public void setBoolean(String key, boolean value, int syncMode) { values.putBoolean(key, value); }
+        public void setInt(String key, int value, int syncMode) {
+            if (!button(key)) values.putInt(key, value);
+        }
+
+        private static boolean button(String key) {
+            if (!key.startsWith("Button") || key.length() == 6) return false;
+            for (int i = 6; i < key.length(); i++) if (!Character.isDigit(key.charAt(i))) return false;
+            return true;
+        }
     }
 
     /** Entries describe server-known membership even when a neighbor has no client entity. */

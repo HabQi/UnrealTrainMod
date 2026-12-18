@@ -120,14 +120,17 @@ public final class TrainMapService {
             view.close(); VIEWS.remove(level); return;
         }
         if (level.getServer().getTickCount() % 5 != 0) return;
+        long started = System.nanoTime();
         try {
+            int packets = 0;
             if (!view.pending.isEmpty()) {
                 var changes = List.copyOf(view.pending.values());
-                view.sendAll(TrainMapUpdatePayload.Channel.TOPOLOGY, false, changes);
+                packets += view.sendAll(TrainMapUpdatePayload.Channel.TOPOLOGY, false, changes);
                 view.pending.clear();
             }
             view.cachedDynamic = null;
-            view.sendAll(TrainMapUpdatePayload.Channel.DYNAMIC, true, view.dynamic());
+            packets += view.sendAll(TrainMapUpdatePayload.Channel.DYNAMIC, true, view.dynamic());
+            TrainManager.get(level).recordMapRefresh(System.nanoTime() - started, packets);
         } catch (IllegalStateException | IllegalArgumentException exception) {
             for (var watcher : view.watchers.values()) session(watcher, TrainMapSessionPayload.Status.ERROR);
             LOGGER.error("Cannot refresh train map in {}", level.dimension().location(), exception);
@@ -252,10 +255,11 @@ public final class TrainMapService {
             sendBatches(watcher, channel, ++sequence, reset, batches);
         }
 
-        private void sendAll(TrainMapUpdatePayload.Channel channel, boolean reset, List<Entry> entries) {
+        private int sendAll(TrainMapUpdatePayload.Channel channel, boolean reset, List<Entry> entries) {
             var batches = batches(entries);
             long version = ++sequence;
             for (var watcher : watchers.values()) sendBatches(watcher, channel, version, reset, batches);
+            return watchers.size() * batches.size();
         }
 
         private void sendBatches(Watcher watcher, TrainMapUpdatePayload.Channel channel, long version,

@@ -204,12 +204,14 @@ final class RtmVehicleAdapter {
     }
 
     /**
-     * RTM stores door actions as {@code VehicleParts[]}: object names, a pivot, transforms and nested child
+     * RTM stores body actions as {@code VehicleParts[]}: object names, a pivot, transforms and nested child
      * parts. A missing field leaves the model static; a present but malformed node rejects the vehicle config.
      */
     private static VehicleActions readActions(JsonObject json, String trainName) throws IOException {
+        var pantographs = new ArrayList<>(readActionList(json, "pantograph_front", trainName));
+        pantographs.addAll(readActionList(json, "pantograph_back", trainName));
         return new VehicleActions(readActionList(json, "door_left", trainName),
-                readActionList(json, "door_right", trainName));
+                readActionList(json, "door_right", trainName), pantographs);
     }
 
     private static List<VehicleAction> readActionList(JsonObject json, String field, String trainName)

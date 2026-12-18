@@ -5,21 +5,43 @@
 package com.unrealtrainmod.client.network;
 
 import com.unrealtrainmod.UnrealTrainMod;
-import com.unrealtrainmod.entity.TrainEntity;
-import com.unrealtrainmod.client.gui.screen.TrainModelScreen;
 import com.unrealtrainmod.client.gui.screen.RailModelScreen;
+import com.unrealtrainmod.client.gui.screen.TrainModelScreen;
 import com.unrealtrainmod.client.gui.screen.TurnoutSettingsScreen;
+import com.unrealtrainmod.entity.ConnectorEntity;
+import com.unrealtrainmod.entity.PlacedModelEntity;
+import com.unrealtrainmod.entity.TrainEntity;
+import com.unrealtrainmod.network.ModelSelectionResultEvent;
 import com.unrealtrainmod.network.TrackSyncEvent;
 import com.unrealtrainmod.network.payload.RailModelSelectionResultPayload;
 import com.unrealtrainmod.network.payload.TurnoutSettingsResultPayload;
 import com.unrealtrainmod.registry.ModAttachments;
-import net.minecraft.world.InteractionHand;
-import com.unrealtrainmod.network.ModelSelectionResultEvent;
 import net.minecraft.client.Minecraft;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.player.Inventory;
+import net.minecraft.world.phys.EntityHitResult;
+import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 
 public final class ClientPayloadHandlers {
     private ClientPayloadHandlers() {}
+
+    // Vanilla handles creative entity picks, but only searches the survival inventory for blocks.
+    public static void pickEntityItem(InputEvent.InteractionKeyMappingTriggered event) {
+        if (!event.isPickBlock()) return;
+        var mc = Minecraft.getInstance();
+        var player = mc.player;
+        if (player == null || mc.gameMode == null || player.isSpectator() || player.getAbilities().instabuild
+                || !(mc.hitResult instanceof EntityHitResult hit)) return;
+        var target = hit.getEntity();
+        if (!(target instanceof TrainEntity || target instanceof PlacedModelEntity || target instanceof ConnectorEntity)) return;
+        var stack = target.getPickedResult(hit);
+        if (stack == null) return;
+        var inventory = player.getInventory();
+        int slot = inventory.findSlotMatchingItem(stack);
+        if (Inventory.isHotbarSlot(slot)) inventory.selected = slot;
+        else if (slot >= 0) mc.gameMode.handlePickItem(slot);
+    }
 
     public static void openModelSelector(PlayerInteractEvent.RightClickItem event) {
         var minecraft = Minecraft.getInstance();

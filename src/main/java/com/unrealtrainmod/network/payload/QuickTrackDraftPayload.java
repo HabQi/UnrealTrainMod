@@ -69,7 +69,8 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
                 buffer.writeDouble(controls.yaw());
                 buffer.writeDouble(controls.incoming());
                 buffer.writeDouble(controls.outgoing());
-                buffer.writeBoolean(controls.locked());
+                buffer.writeByte((controls.locked() ? 1 : 0) | (controls.manualIn() ? 2 : 0) | (controls.manualOut() ? 4 : 0));
+                if (controls.locked()) buffer.writeDouble(controls.curvature());
             }
         }
         for (var span : payload.spans()) {
@@ -116,8 +117,14 @@ public record QuickTrackDraftPayload(ResourceLocation dimension, UUID revision, 
         for (int i = 0; i < size; i++) {
             var id = buffer.readUUID();
             var endpoint = Objects.requireNonNull(TrackConstructionPayload.readEndpoint(buffer));
-            var controls = buffer.readBoolean() ? new Controls(buffer.readDouble(), buffer.readDouble(),
-                    buffer.readDouble(), buffer.readBoolean()) : null;
+            Controls controls = null;
+            if (buffer.readBoolean()) {
+                double yaw = buffer.readDouble(), incoming = buffer.readDouble(), outgoing = buffer.readDouble();
+                int flags = buffer.readUnsignedByte();
+                boolean locked = (flags & 1) != 0;
+                controls = new Controls(yaw, incoming, outgoing, locked, (flags & 2) != 0, (flags & 4) != 0,
+                        locked ? buffer.readDouble() : Double.NaN);
+            }
             anchors.add(new Anchor(id, endpoint, controls));
         }
         var spans = new ArrayList<Span>();

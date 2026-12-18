@@ -5,9 +5,12 @@
 package com.unrealtrainmod.client.compat.iris;
 
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.renderer.instancing.VehicleQueuePotential;
 import com.unrealtrainmod.entity.TrainEntity;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import net.minecraft.resources.ResourceLocation;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,20 +26,24 @@ public final class IrisRenderStats {
             BIND_REQUESTS = 36, COMMAND_GROWTH = 37, PREPARED_GROWTH = 38, VIEW_POSE_GROWTH = 39,
             OPAQUE_CALLS = 40, MULTI_CALLS = 41, MULTI_RANGES = 42, RIGID_VEHICLES = 43, REDUCED_VEHICLES = 44,
             DECAL_CALLS = 45, DECAL_TRIS = 46, BASE_PART_PENDING = 47, LIGHT_BATCH_SKIPS = 48,
-            LIGHT_LOD_WAITS = 49, LIGHT_LOD_TIMEOUTS = 50, LIGHT_LOD_PREFETCH = 51;
+            LIGHT_LOD_WAITS = 49, LIGHT_LOD_TIMEOUTS = 50, LIGHT_LOD_PREFETCH = 51,
+            SHADOW_PAGE_INPUTS = 52, SHADOW_PAGE_CALLS = 53, SHADOW_BATCHES = 54, SHADOW_RANGES = 55,
+            SHADOW_SAVED = 56, SHADOW_FALLBACKS = 57, CROSS_SAVED = 58;
     private static final Window[] WINDOWS = {new Window("Vehicle"), new Window("Track")};
     private static Sample current;
 
     private static final class Window {
         final String name;
-        final long[][] values = new long[2][LIGHT_LOD_PREFETCH + 1];
+        final long[][] values = new long[2][CROSS_SAVED + 1];
         final long[] viewFrame = {-1, -1};
         final RangeSample[] ranges = new RangeSample[2];
         final IrisGpuTimer[] timers = new IrisGpuTimer[3];
+        MainBatches mainBatches;
         long id;
         long start = System.nanoTime();
         Window(String name) { this.name = name; }
         void reset() {
+            mainBatches = null;
             for (var slot : values) Arrays.fill(slot, 0);
             Arrays.fill(viewFrame, -1);
             Arrays.fill(ranges, null);
@@ -75,15 +82,55 @@ public final class IrisRenderStats {
                     average(v[RANGE_BEFORE], v[0]), average(v[RANGE_AFTER], v[0]), average(v[RANGE_BEFORE] - v[RANGE_AFTER], v[0]),
                     average(v[OPAQUE_CALLS], v[0]), average(v[DECAL_CALLS], v[0]), average(v[DECAL_TRIS], v[0]),
                     average(v[MULTI_CALLS], v[0]), average(v[MULTI_RANGES], v[0]),
-                    average(v[RANGE_AFTER] - v[OPAQUE_CALLS], v[0]),
+                    average(v[RANGE_AFTER] - v[OPAQUE_CALLS] - v[CROSS_SAVED], v[0]),
                     milliseconds(v[GROUP_CPU], v[0]), milliseconds(v[MERGE_CPU], v[0]), milliseconds(v[RANGE_CPU], v[0]), milliseconds(v[CAPTURE_CPU], v[0]),
                     milliseconds(v[DIRECT_CPU], v[0]), milliseconds(v[RESTORE_CPU], v[0]),
                     gpu(slot), slot == 0 ? gpu(2) : "notApplicable",
                     v[BASE_PART_PENDING], v[LIGHT_BATCH_SKIPS],
                     v[LIGHT_LOD_WAITS], v[LIGHT_LOD_TIMEOUTS], v[LIGHT_LOD_PREFETCH],
                     v[COMMAND_GROWTH], v[PREPARED_GROWTH], v[VIEW_POSE_GROWTH]);
+            if (slot == 0 && mainBatches != null) mainBatches.log(v[0]);
+            if (slot == 1) {
+                LOGGER.info("Vehicle Iris shadow batching enabled={} | perView pageInputs={} pageCalls={} "
+                                + "multiStateCalls={} multiStateRanges={} multiStateSaved={} fallbackAttempts={}",
+                        IrisVehicleBatch.SHADOW_ENABLED, average(v[SHADOW_PAGE_INPUTS], v[0]), average(v[SHADOW_PAGE_CALLS], v[0]),
+                        average(v[SHADOW_BATCHES], v[0]), average(v[SHADOW_RANGES], v[0]),
+                        average(v[SHADOW_SAVED], v[0]), average(v[SHADOW_FALLBACKS], v[0]));
+            }
             if (ranges[slot] != null) ranges[slot].log(slot);
         }
+    }
+
+    /** Compare the original single-state calls with the calls submitted for exactly the same ranges. */
+    static final class MainBatches {
+        private final Map<String, Long> reasons = new LinkedHashMap<>();
+        long calls, triangles, batches, ranges, saved, poseSaved, fallbacks, crossSaved;
+        long matrixBytes, lightBytes, uploadNanos, submitNanos;
+
+        void fallback(String reason) {
+            fallbacks++;
+            reasons.merge(reason, 1L, Long::sum);
+        }
+
+        void log(long views) {
+            long before = calls + saved;
+            LOGGER.info("Vehicle Iris main batching enabled={} views={} | perView triangles={} callsBefore={} callsAfter={} "
+                            + "callsSaved={} savedPct={} multiStateCalls={} multiStateRanges={} multiPoseSaved={} "
+                            + "lightOnlySaved={} crossSaved={} finalCalls={} matrixBytes={} lightBytes={} uploadCpuMs={} opaqueSubmitCpuMs={} "
+                            + "| window fallbackAttempts={} reasons={}",
+                    IrisVehicleBatch.MAIN_ENABLED, views, average(triangles, views), average(before, views), average(calls, views),
+                    average(saved, views), average(saved * 100, Math.max(1, before)), average(batches, views),
+                    average(ranges, views), average(poseSaved, views), average(saved - poseSaved, views),
+                    average(crossSaved, views), average(calls - crossSaved, views),
+                    average(matrixBytes, views), average(lightBytes, views), milliseconds(uploadNanos, views),
+                    milliseconds(submitNanos, views), fallbacks, reasons);
+        }
+    }
+
+    static MainBatches mainBatches() {
+        var window = current.window;
+        if (window.mainBatches == null) window.mainBatches = new MainBatches();
+        return window.mainBatches;
     }
 
     /** One warmed-up train submission per view/window; layout counts are not actual merged GPU calls. */
@@ -129,6 +176,11 @@ public final class IrisRenderStats {
         }
         @Override public void close() {
             current = previous;
+            // A deferred flare owns its upload. Only CPU vertices from entity submission use getBuffer().
+            if (cpuVertices != 0 && window == WINDOWS[VEHICLE]) {
+                if (submission) VehicleQueuePotential.bufferWrite();
+                else VehicleQueuePotential.otherDraw();
+            }
             long[] v = window.values[slot];
             if (window.viewFrame[slot] != IrisGeometryCache.frame()) {
                 window.viewFrame[slot] = IrisGeometryCache.frame();
@@ -288,6 +340,32 @@ public final class IrisRenderStats {
     }
     public static void gpu(int triangles) { gpu(1, triangles); }
     public static void gpu(int calls, int triangles) { if (current != null) { current.gpuDraws += calls; current.triangles += triangles; } }
+    static void shadowPage(boolean submitted) {
+        current.window.values[current.slot][submitted ? SHADOW_PAGE_CALLS : SHADOW_PAGE_INPUTS]++;
+    }
+
+    static void shadowBatch(boolean submitted, int ranges, int calls) {
+        if (current == null) return;
+        var v = current.window.values[current.slot];
+        if (submitted) {
+            v[SHADOW_BATCHES]++;
+            v[SHADOW_RANGES] += ranges;
+            v[SHADOW_SAVED] += calls - 1;
+        } else v[SHADOW_FALLBACKS]++;
+    }
+
+    // The source and queue diagnostics still see the complete pre-instancing stream. Only actual
+    // draw counters lose calls, and each instance retains the full original triangle count.
+    static void crossSaved(int saved, boolean page) {
+        if (current == null) return;
+        current.opaqueCalls -= saved;
+        current.gpuDraws -= saved;
+        var values = current.window.values[current.slot];
+        values[CROSS_SAVED] += saved;
+        if (page) values[SHADOW_PAGE_CALLS] -= saved;
+        if (current.slot == 0) mainBatches().crossSaved += saved;
+    }
+
     static void opaqueDraw(int ranges, long triangles, boolean decal) {
         if (current == null) return;
         current.gpuDraws++;

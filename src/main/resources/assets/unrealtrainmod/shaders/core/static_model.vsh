@@ -1,6 +1,7 @@
 #version 150
 
 #moj_import <minecraft:light.glsl>
+#moj_import <unrealtrainmod:rail_lighting.glsl>
 #moj_import <minecraft:fog.glsl>
 
 in vec3 Position;
@@ -34,8 +35,9 @@ void main() {
     gl_Position = ProjMat * ModelViewMat * posedPosition;
     vertexDistance = fog_distance(posedPosition.xyz + RenderOrigin, FogShape);
     vec3 posedNormal = normalize(NormalMat * Normal);
-    vertexColor = DirectionalLighting != 0
-        ? minecraft_mix_light(Light0_Direction, Light1_Direction, posedNormal, Color) : Color;
+    if (DirectionalLighting == 2) vertexColor = utm_rail_light(posedNormal, Color);
+    else if (DirectionalLighting == 1) vertexColor = minecraft_mix_light(Light0_Direction, Light1_Direction, posedNormal, Color);
+    else vertexColor = Color;
     vertexColor = mix(vertexColor, Color, SurfaceEmission);
     lightMapColor = texelFetch(Sampler2, LightUV / 16, 0);
     lightMapColor = mix(lightMapColor, vec4(1.0), SurfaceEmission);

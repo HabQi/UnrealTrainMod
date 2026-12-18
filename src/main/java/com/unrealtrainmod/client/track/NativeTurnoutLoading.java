@@ -43,6 +43,12 @@ public final class NativeTurnoutLoading {
     }
     static void forget(Object owner) { OWNERS.remove(owner); }
     static void clear() { OWNERS.clear(); }
+    static void associateFixed(ClientTrackCache.AssemblyEntry entry) {
+        if (entry.loading == null) return;
+        for (var group : entry.meshes.values()) for (var mesh : group) associate(mesh, entry.loading);
+        for (var mesh : entry.lod.fixed.values()) associate(mesh, entry.loading);
+        for (var mesh : entry.lod.distant.values()) associate(mesh, entry.loading);
+    }
     static Trace observe(ClientTrackCache.AssemblyEntry entry) {
         if (!enabled()) {
             if (entry.loading != null) { entry.loading.close(); entry.loading = null; }
@@ -51,7 +57,7 @@ public final class NativeTurnoutLoading {
             if (entry.nativeState != null) entry.nativeState.attachLoading(entry.loading);
             if (entry.crossoverState != null) entry.crossoverState.attachLoading(entry.loading);
             if (entry.doubleSlipState != null) entry.doubleSlipState.attachLoading(entry.loading);
-            for (var group : entry.meshes.values()) for (var mesh : group) associate(mesh, entry.loading);
+            associateFixed(entry);
         }
         return entry.loading;
     }

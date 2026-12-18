@@ -40,14 +40,14 @@ public final class TrainPassengerManager {
         this.manager = manager;
     }
 
-    public boolean isPassenger(ServerPlayer player, TrainEntity entity) {
+    public boolean hasSession(ServerPlayer player, TrainEntity entity) {
         var session = sessions.get(player.getUUID());
-        return session != null && session.role == TrainWalkRole.PASSENGER && session.player == player
+        return session != null && !session.exiting && session.player == player
                 && session.vehicle.equals(entity.getUUID());
     }
 
     public boolean hasPassenger(TrainConsist train) {
-        return sessions.values().stream().anyMatch(session -> session.role == TrainWalkRole.PASSENGER
+        return sessions.values().stream().anyMatch(session -> !session.exiting && session.role == TrainWalkRole.PASSENGER
                 && train.member(session.vehicle) != null);
     }
 
@@ -78,10 +78,7 @@ public final class TrainPassengerManager {
         var spec = boardingSpec(player, entity);
         if (spec == null) return false;
         try {
-            if (!manager.preparePassenger(entity)) {
-                player.displayClientMessage(Component.translatable("item.unrealtrainmod.ticket.not_ready"), true);
-                return false;
-            }
+            manager.prepareBoarding(entity, false);
         } catch (TrainManager.StateException exception) {
             player.displayClientMessage(Component.translatable("commands.unrealtrainmod.train.state."
                     + exception.reason().name().toLowerCase(Locale.ROOT)), true);
@@ -105,6 +102,10 @@ public final class TrainPassengerManager {
         }
         var session = new TrainPassengerSession(player, UUID.randomUUID(), entity,
                 spec.clampX(local.x()), spec.centerY(), spec.clampZ(local.z()), role);
+        if (!pointReady(body(entity), session.localX, session.floorY, session.localZ)) {
+            player.displayClientMessage(Component.translatable("item.unrealtrainmod.ticket.not_ready"), true);
+            return false;
+        }
         sessions.put(player.getUUID(), session);
         if (!player.startRiding(entity)) {
             sessions.remove(player.getUUID());
@@ -170,13 +171,19 @@ public final class TrainPassengerManager {
                 var spec = enabledSpec(entity);
                 var point = TrainWalkStep.move(spec, session.localX, session.localZ,
                         input.localX(), input.localZ());
-                session.localX = point.x();
-                session.localZ = point.z();
+                if (pointReady(body(entity), point.x(), session.floorY, point.z())) {
+                    session.localX = point.x();
+                    session.localZ = point.z();
+                }
                 session.appliedSequence = input.sequence();
             }
             entity.positionRider(session.player);
         }
         for (var session : failed) close(session);
+    }
+
+    private boolean pointReady(VehiclePose.Body body, double x, double y, double z) {
+        return manager.pointReady(VehiclePose.localToWorld(body, new TrackVector(x, y, z)));
     }
 
     void publish() {
@@ -230,6 +237,12 @@ public final class TrainPassengerManager {
         var payload = payload(session, false);
         if (!session.player.hasDisconnected()) PacketDistributor.sendToPlayer(session.player, payload);
         if (!session.player.isRemoved()) PacketDistributor.sendToPlayersTrackingEntity(session.player, payload);
+    }
+
+    void close(TrainConsist train) {
+        for (var session : List.copyOf(sessions.values())) {
+            if (train.member(session.vehicle) != null) close(session);
+        }
     }
 
     void closeAll() {

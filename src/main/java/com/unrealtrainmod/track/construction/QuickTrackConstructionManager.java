@@ -430,20 +430,27 @@ public final class QuickTrackConstructionManager {
 
     static QuickTrackGeometry.End continuation(TrackGraph graph, TrackPlacementEndpoint endpoint, boolean start) {
         if (endpoint.nodeId() == null || internal(graph, endpoint)) return QuickTrackGeometry.End.AUTOMATIC;
-        var outward = TrackConstructionManager.outwardHorizontal(graph, endpoint);
+        var joint = TrackConstructionManager.outwardJoint(graph, endpoint);
+        var outward = joint == null ? null : joint.direction();
         var direction = outward == null || start ? outward : new TrackVector(-outward.x(), 0, -outward.z());
-        if (TrackConstructionManager.flatPort(graph, endpoint)) return new QuickTrackGeometry.End(direction, 0);
-        var vertical = TrackConstructionManager.inferVertical(graph, endpoint, 1);
-        return new QuickTrackGeometry.End(direction,
-                direction == null || vertical == null ? Double.NaN : vertical.gradeAlong(direction) / 1000);
+        double curvature = joint == null ? Double.NaN : start ? joint.curvature() : -joint.curvature();
+        if (TrackConstructionManager.flatPort(graph, endpoint)) return new QuickTrackGeometry.End(direction, 0, curvature);
+        double grade = joint == null || graph.connections(endpoint.nodeId()).size() != 1 ? Double.NaN
+                : (start ? joint.grade() : -joint.grade()) / 1000;
+        return new QuickTrackGeometry.End(direction, grade, curvature);
     }
 
     private static Ray ray(ServerPlayer player, Vec3 direction) {
-        var level = player.serverLevel();
         var eye = player.getEyePosition();
         var end = eye.add(direction.normalize().scale(REACH));
+        return new Ray(eye, end, clipLoaded(player, end));
+    }
+
+    static BlockHitResult clipLoaded(ServerPlayer player, Vec3 end) {
+        var level = player.serverLevel();
+        var eye = player.getEyePosition();
         var context = new ClipContext(eye, end, ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player);
-        BlockHitResult hit = BlockGetter.traverseBlocks(eye, end, context, (clip, pos) -> {
+        return BlockGetter.traverseBlocks(eye, end, context, (clip, pos) -> {
             if (!TrackBlockManager.hasLoadedChunk(level, pos)) {
                 var boundary = new AABB(pos).clip(eye, end).orElse(eye);
                 return BlockHitResult.miss(boundary, Direction.UP, pos.immutable());
@@ -451,7 +458,6 @@ public final class QuickTrackConstructionManager {
             var state = level.getBlockState(pos);
             return level.clipWithInteractionOverride(eye, end, pos, clip.getBlockShape(state, level, pos), state);
         }, clip -> null);
-        return new Ray(eye, end, hit);
     }
 
     private static UUID anchorAt(List<Anchor> anchors, Ray ray) {

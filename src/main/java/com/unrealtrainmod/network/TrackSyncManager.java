@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 
 import com.unrealtrainmod.network.payload.TrackChunkPayload;
 import com.unrealtrainmod.network.payload.TrackChunkUnloadPayload;
+import com.unrealtrainmod.network.payload.TrackEndpointHintsPayload;
 import com.unrealtrainmod.network.payload.TrackSegmentRemovePayload;
 import com.unrealtrainmod.track.TrackGraph;
 import com.unrealtrainmod.track.TrackSegment;
@@ -19,6 +20,7 @@ import com.unrealtrainmod.network.payload.TrackAssemblyPayload;
 import com.unrealtrainmod.network.payload.TrackAssemblyStatePayload;
 import com.unrealtrainmod.network.payload.TrackAssemblyRemovePayload;
 import com.unrealtrainmod.track.block.TrackBlockManager;
+import com.unrealtrainmod.track.construction.TrackEndpointHints;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -36,6 +38,7 @@ import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.level.ChunkWatchEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
 import net.neoforged.neoforge.event.server.ServerStoppedEvent;
+import net.neoforged.neoforge.event.tick.PlayerTickEvent;
 import net.neoforged.neoforge.network.PacketDistributor;
 
 /** Subscriptions describe chunks actually sent to each player, not merely queued chunks. */
@@ -46,6 +49,7 @@ public final class TrackSyncManager {
     private TrackSyncManager() {}
 
     public static void register(IEventBus bus) {
+        bus.addListener(TrackSyncManager::updateHints);
         bus.addListener(TrackSyncManager::chunkSent);
         bus.addListener(TrackSyncManager::chunkUnwatched);
         bus.addListener(TrackSyncManager::playerLoggedOut);
@@ -53,6 +57,22 @@ public final class TrackSyncManager {
         bus.addListener(TrackSyncManager::playerChangedDimension);
         bus.addListener(TrackSyncManager::levelUnloaded);
         bus.addListener(TrackSyncManager::serverStopped);
+    }
+
+    private static void updateHints(PlayerTickEvent.Post event) {
+        if (!(event.getEntity() instanceof ServerPlayer player)) return;
+        var state = LEVELS.get(player.serverLevel());
+        if (state == null) return;
+        var subscription = state.players.get(player.getUUID());
+        if (subscription == null || subscription.player != player) return;
+        var tool = TrackEndpointHints.held(player);
+        if (tool != TrackEndpointHintsPayload.Tool.OFF) {
+            if (subscription.hints == null) subscription.hints = new TrackEndpointHints();
+            subscription.hints.update(player, state.graph, subscription.chunks, tool);
+        } else if (subscription.hints != null) {
+            subscription.hints.clear(player);
+            subscription.hints = null;
+        }
     }
 
     private static void chunkSent(ChunkWatchEvent.Sent event) {
@@ -66,6 +86,7 @@ public final class TrackSyncManager {
             state.players.put(player.getUUID(), subscription);
         }
         subscription.chunks.add(event.getPos().toLong());
+        if (subscription.hints != null) subscription.hints.chunkChanged(event.getPos());
         state.sendSnapshot(player, event.getPos());
     }
 
@@ -78,6 +99,10 @@ public final class TrackSyncManager {
                 || !subscription.chunks.remove(event.getPos().toLong())) return;
         PacketDistributor.sendToPlayer(event.getPlayer(), new TrackChunkUnloadPayload(event.getLevel().dimension().location(),
                 event.getPos().x, event.getPos().z));
+        if (subscription.hints != null) {
+            if (subscription.chunks.isEmpty()) subscription.hints.clear(subscription.player);
+            else subscription.hints.chunkChanged(event.getPos());
+        }
         if (subscription.chunks.isEmpty()) state.players.remove(event.getPlayer().getUUID());
     }
 
@@ -114,6 +139,7 @@ public final class TrackSyncManager {
     private static final class Subscription {
         private final ServerPlayer player;
         private final Set<Long> chunks = new HashSet<>();
+        private TrackEndpointHints hints;
 
         private Subscription(ServerPlayer player) { this.player = player; }
     }

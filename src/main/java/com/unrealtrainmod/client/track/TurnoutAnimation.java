@@ -11,6 +11,8 @@ final class TurnoutAnimation {
 
     TurnoutAnimation(float position) { start = target = position; }
 
+    float target() { return target; }
+
     float position(double time) {
         if (duration == 0) return target;
         float fraction = (float)Math.clamp((time - startTime) / duration, 0, 1);

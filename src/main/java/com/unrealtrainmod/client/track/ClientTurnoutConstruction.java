@@ -11,6 +11,7 @@ import com.unrealtrainmod.network.payload.ConfirmTurnoutPayload;
 import com.unrealtrainmod.network.payload.TurnoutConstructionPayload;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.track.TrackCurveParameters;
+import com.unrealtrainmod.track.construction.TrackHandle;
 import com.unrealtrainmod.track.TrackPlacementEndpoint;
 import com.unrealtrainmod.track.AssemblyPlacementGeometry;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
@@ -20,15 +21,11 @@ import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipSolver;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
-import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -44,9 +41,9 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
     private TurnoutConstructionPayload draft;
     private TrackAssemblyDefinition.Geometry geometry;
     private List<TrackConstructionLines.Wireframe> wireframes = List.of();
-    private List<TrackConstructionLines.Edge> outline = List.of();
     private Feedback feedback;
     private List<TrackCurveParameters> previewCurves = List.of();
+    private TrackHandle[] handles;
     private ClientTurnoutConstruction() {}
 
     public void onSync(TrackSyncEvent event) {
@@ -61,10 +58,10 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
         }
         if (payload.feedback() == Feedback.CLEARED) return;
         boolean success = switch (payload.feedback()) {
-            case READY, CREATED, CANCELLED, NATIVE_CROSSOVER_ADJUSTED -> true;
+            case READY, CREATED, CANCELLED -> true;
             default -> false;
         };
-        var message = switch (payload.feedback()) {
+        var message = payload.detail() != null ? payload.detail().copy() : switch (payload.feedback()) {
             case READY -> Component.translatable("item.unrealtrainmod.turnout_builder.ready");
             case TURNOUT_POINTS -> Component.translatable(payload.feedback().translationKey(),
                     payload.points().size(), payload.kind().pointCount(), Component.translatable(payload.kind().translationKey()));
@@ -82,7 +79,7 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
 
     static boolean inProgress(Feedback feedback) {
         return switch (feedback) {
-            case START, TURNOUT_POINTS, TURNOUT_SOLVING, NATIVE_CROSSOVER_SOLVING -> true;
+            case START, TURNOUT_POINTS, TURNOUT_SOLVING -> true;
             default -> false;
         };
     }
@@ -96,6 +93,11 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
         return draft != null && Minecraft.getInstance().level == world ? draft.kind() : null;
     }
 
+    public Component failureDetail() {
+        return draft != null && draft.validation() == draft.feedback() && feedback == draft.validation()
+                ? draft.detail() : null;
+    }
+
     public UUID alternateRevision() {
         return draft != null && draft.alternate() && Minecraft.getInstance().level == world ? draft.revision() : null;
     }
@@ -104,9 +106,9 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
 
     public void editPreview(int endpoint, TrackCurveParameters curve, boolean edited) {
         if (draft == null) return;
+        handles = null;
         geometry = null;
         wireframes = List.of();
-        outline = List.of();
         feedback = draft.validation();
         previewCurves = List.of();
         if (!draft.ordered()) return;
@@ -117,11 +119,13 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
         if (!edited && !draft.resolved()) return;
         try {
             geometry = AssemblyPlacementGeometry.create(draft.kind(), points, draft.gauge(), curves, 0);
-            var definition = AssemblyPlacementGeometry.definition(draft.kind());
-            wireframes = wireframes(definition, geometry);
-            outline = TrackConstructionLines.outline(footprint(geometry));
+            wireframes = wireframes(geometry);
+            // Validate each part without merging cells for a display outline.
+            for (var parts : geometry.paths().values()) {
+                for (var part : parts) TrackBlockVolume.create(part);
+            }
             if (edited) {
-                AssemblyPlacementGeometry.validate(definition, geometry);
+                AssemblyPlacementGeometry.validate(AssemblyPlacementGeometry.definition(draft.kind()), geometry);
                 feedback = Feedback.START;
             }
         } catch (NativeDoubleSlipSolver.InvalidLayout exception) {
@@ -135,35 +139,29 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
         }
     }
 
-    private static List<TrackConstructionLines.Wireframe> wireframes(TrackAssemblyDefinition definition,
-                                                                    TrackAssemblyDefinition.Geometry geometry) {
+    private static List<TrackConstructionLines.Wireframe> wireframes(TrackAssemblyDefinition.Geometry geometry) {
         var paths = new ArrayList<TrackConstructionLines.Wireframe>(geometry.paths().size());
-        var cappedPorts = new HashSet<String>();
-        for (var entry : geometry.paths().entrySet()) {
-            var parts = entry.getValue();
-            if (parts.size() == 3) {
-                // The double slip's lead and trail are sections of the straight paths.
-                paths.add(TrackConstructionLines.wireframe(TrackConstructionLines.sample(parts.get(1)), false, false));
-            } else {
-                var route = definition.routes().get(entry.getKey());
-                paths.add(TrackConstructionLines.wireframe(TrackConstructionLines.sample(parts.getFirst()),
-                        cappedPorts.add(route.entrance()), cappedPorts.add(route.exit())));
-            }
+        for (var parts : geometry.paths().values()) {
+            // The double slip's lead and trail are already drawn by its straight paths.
+            var part = parts.size() == 3 ? parts.get(1) : parts.getFirst();
+            paths.add(TrackConstructionLines.wireframe(TrackConstructionLines.sample(part)));
         }
         return List.copyOf(paths);
-    }
-
-    private static Map<BlockPos, Integer> footprint(TrackAssemblyDefinition.Geometry geometry) {
-        var cells = new HashMap<BlockPos, Integer>();
-        for (var parts : geometry.paths().values()) for (var part : parts) {
-            TrackBlockVolume.create(part).forEach((pos, height) -> cells.merge(pos, height, Math::max));
-        }
-        return cells;
     }
 
     /** Returns the current automatic or manual handle shown by the curve editor. */
     public TrackCurveParameters automaticParameters(int endpoint) {
         return previewCurves.get(endpoint);
+    }
+
+    TrackHandle[] handles() {
+        if (handles == null) {
+            handles = new TrackHandle[previewCurves.size()];
+            for (int i = 0; i < handles.length; i++) {
+                handles[i] = TrackHandle.horizontal(draft.points().get(i).position(), null, previewCurves.get(i), draft.locked(i));
+            }
+        }
+        return handles;
     }
 
     TrackVector stationDirection(int index) {
@@ -198,15 +196,15 @@ public final class ClientTurnoutConstruction implements ResourceManagerReloadLis
     public void onClone(ClientPlayerNetworkEvent.Clone event) { clear(); }
     @Override public void onResourceManagerReload(ResourceManager manager) { restorePreview(); }
     public void clear() {
+        if (draft != null) WrenchHandles.clear(draft);
+        handles = null;
         world = null; draft = null; geometry = null; feedback = null;
         wireframes = List.of();
-        outline = List.of();
         previewCurves = List.of();
     }
     TurnoutConstructionPayload draft() { return draft; }
     TrackAssemblyDefinition.Geometry geometry() { return geometry; }
     List<TrackConstructionLines.Wireframe> wireframes() { return wireframes; }
-    List<TrackConstructionLines.Edge> outline() { return outline; }
     public Feedback previewFeedback() {
         var player = Minecraft.getInstance().player;
         if (geometry != null && player != null) {

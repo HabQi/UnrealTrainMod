@@ -8,6 +8,7 @@ import com.unrealtrainmod.client.GpuMemory;
 import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.FrameRenderStats;
 import com.unrealtrainmod.client.ModelUploads;
 import com.unrealtrainmod.client.RenderCategory;
 import com.unrealtrainmod.client.RenderDiagnostics;
@@ -15,15 +16,20 @@ import com.unrealtrainmod.client.TrainEntityRenderer;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.VehicleLivery;
 import com.unrealtrainmod.client.model.LoadedModel.Detail;
-import com.unrealtrainmod.model.MaterialRenderMode;
 import com.unrealtrainmod.client.model.PartSelection;
 import com.unrealtrainmod.client.renderer.ModelDrawSink;
 import com.unrealtrainmod.client.renderer.RenderBatch;
 import com.unrealtrainmod.client.renderer.instancing.BatchPotential;
+import com.unrealtrainmod.client.renderer.instancing.VehicleQueuePotential;
+import com.unrealtrainmod.client.renderer.instancing.VehiclePartCulling;
+import com.unrealtrainmod.client.renderer.hiz.VehicleHiZPotential;
+import com.unrealtrainmod.client.renderer.instancing.VehicleTranslucentPotential;
+import com.unrealtrainmod.client.renderer.instancing.VehicleLayerStats;
 import com.unrealtrainmod.client.renderer.SurfaceLighting;
 import com.unrealtrainmod.client.renderer.VehicleFlareRenderer;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer.PartStatus;
+import com.unrealtrainmod.client.renderer.TrainModelRenderer.ShadowLevel;
 import com.unrealtrainmod.client.texture.MaterialTexture;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
 import com.unrealtrainmod.vehicle.VehicleFlare;
@@ -57,7 +63,8 @@ public final class IrisModelRenderer {
 
     static void endFrame() {
         if (!GpuMemory.constrained()) prefetchApproachingLights();
-        if (ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean()) {
+        boolean logging = ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean();
+        if (logging) {
             MAIN.finishView();
             SHADOW.finishView();
         } else {
@@ -74,7 +81,7 @@ public final class IrisModelRenderer {
         private int light;
         private float emission;
         private PartSelection.Surface surface;
-        private boolean exact;
+        private boolean exact, dedicated;
 
         void set(RenderBatch batch, PoseStack.Pose pose, int light, float emission, PartSelection.Surface surface) {
             this.batch = batch;
@@ -82,7 +89,7 @@ public final class IrisModelRenderer {
             this.light = light;
             this.emission = emission;
             this.surface = surface;
-            exact = false;
+            exact = dedicated = false;
         }
         RenderBatch batch() { return batch; }
         PoseStack.Pose pose() { return pose; }
@@ -90,6 +97,8 @@ public final class IrisModelRenderer {
         void clear() { batch = null; pose = null; instance = null; }
     }
     private static final class Prepared {
+        private VehicleHiZPotential.Box hiZ;
+        private Command source;
         private IrisBatch material;
         private PoseStack.Pose pose;
         private Matrix4f view;
@@ -108,6 +117,7 @@ public final class IrisModelRenderer {
             this.clippedGpu = clippedGpu;
             this.lightGpu = lightGpu;
             this.surface = surface;
+            hiZ = null;
         }
         IrisBatch material() { return material; }
         PoseStack.Pose pose() { return pose; }
@@ -117,10 +127,12 @@ public final class IrisModelRenderer {
         IrisGeometryCache.Mesh clippedGpu() { return clippedGpu; }
         IrisGeometryCache.Mesh lightGpu() { return lightGpu; }
         void clear() {
+            source = null;
             material = null;
             pose = null;
             view = null;
             solidGpu = clippedGpu = lightGpu = null;
+            hiZ = null;
         }
     }
     /** Owned matrices are not reused until the next frame, after deferred transparency is discarded. */
@@ -139,14 +151,19 @@ public final class IrisModelRenderer {
             .thenComparingInt(draw -> draw.solidGpu().firstVertex)
             .thenComparingInt(draw -> draw.solidGpu().vertices);
     private static final class OpaqueCommand {
+        VehicleHiZPotential.Box hiZ;
         Prepared draw;
         RenderType type;
         long state;
         int first, vertices;
+        boolean mixedLod, decal;
         void set(Prepared draw, RenderType type, long state) {
             this.draw = draw;
             this.type = type;
             this.state = state;
+            hiZ = draw.hiZ;
+            mixedLod = false;
+            decal = draw.material().batch.decal();
             first = draw.solidGpu().firstVertex;
             vertices = draw.solidGpu().vertices;
         }
@@ -294,6 +311,7 @@ public final class IrisModelRenderer {
     }
 
     private static final class Snapshot implements ModelDrawSink, AutoCloseable {
+        private final IrisGeometryCache.ShadowPools shadowPools = new IrisGeometryCache.ShadowPools();
         private final List<Command> commands = new ArrayList<>();
         private final List<Command> shadowCommands = new ArrayList<>();
         private final IdentityHashMap<LoadedModel.Instance, FullPart> fullParts = new IdentityHashMap<>();
@@ -314,9 +332,11 @@ public final class IrisModelRenderer {
         private final List<OpaqueCommand> opaqueCommands = new ArrayList<>();
         private int opaqueCommandCount;
         private IntBuffer multiRanges;
+        private IrisVehicleBatch vehicleBatch;
         private RangeDiagnostics rangeDiagnostics;
         private final SortBuffer sorted = new SortBuffer();
-        private boolean poseReady, reduceShadow;
+        private boolean poseReady;
+        private ShadowLevel shadowLevel = ShadowLevel.SHARED;
         private Detail detail, shadowDetail;
         private final IdentityHashMap<LoadedModel.Instance, Detail> lastParts = new IdentityHashMap<>();
         private final IdentityHashMap<LoadedModel.Instance, Long> lightWaitSince = new IdentityHashMap<>();
@@ -358,13 +378,14 @@ public final class IrisModelRenderer {
 
         private void addPrepared(IrisBatch material, PoseStack.Pose pose, Matrix4f view, int light,
                                  IrisGeometryCache.Mesh solidGpu, IrisGeometryCache.Mesh clippedGpu,
-                                 IrisGeometryCache.Mesh lightGpu, PartSelection.Surface surface) {
+                                 IrisGeometryCache.Mesh lightGpu, Command source) {
             if (preparedCount == preparedPool.size()) {
                 preparedPool.add(new Prepared());
                 IrisRenderStats.preparedPoolGrew();
             }
             var draw = preparedPool.get(preparedCount++);
-            draw.set(material, pose, view, light, solidGpu, clippedGpu, lightGpu, surface);
+            draw.source = source;
+            draw.set(material, pose, view, light, solidGpu, clippedGpu, lightGpu, source.surface);
             prepared.add(draw);
         }
 
@@ -421,6 +442,7 @@ public final class IrisModelRenderer {
                 var command = opaqueCommands.get(i);
                 command.draw = null;
                 command.type = null;
+                command.hiZ = null;
             }
             opaqueCommandCount = 0;
             opaque.clear();
@@ -447,6 +469,10 @@ public final class IrisModelRenderer {
                         if (previous != null && previous.draw.solidGpu().storage == mesh.storage
                                 && (long) previous.first + previous.vertices == mesh.firstVertex) {
                             previous.vertices += mesh.vertices;
+                            if (previous.hiZ != draw.hiZ) previous.hiZ = null;
+                            previous.mixedLod |= previous.draw.source.detail != draw.source.detail
+                                    || previous.draw.source.dedicated != draw.source.dedicated;
+                            previous.decal |= draw.material().batch.decal();
                         } else {
                             if (opaqueCommandCount == opaqueCommands.size()) opaqueCommands.add(new OpaqueCommand());
                             previous = opaqueCommands.get(opaqueCommandCount++);
@@ -456,6 +482,56 @@ public final class IrisModelRenderer {
                 }
             }
             return before;
+        }
+
+        private int runEnd(int first) {
+            var command = opaqueCommands.get(first);
+            int end = first + 1;
+            while (end < opaqueCommandCount) {
+                var next = opaqueCommands.get(end);
+                if (next.type != command.type || next.state != command.state
+                        || next.draw.solidGpu().storage != command.draw.solidGpu().storage) break;
+                end++;
+            }
+            return end;
+        }
+
+        // Only join complete adjacent calls. Never split an existing MultiDraw to fill the uniform table.
+        private int drawVehicleRuns(IrisDrawScope scope, int first, int end, boolean shadow,
+                                    IrisRenderStats.MainBatches stats, IrisVehicleInstances cross) {
+            var command = opaqueCommands.get(first);
+            var draw = command.draw;
+            // RenderType includes texture, sidedness, emissive state, temporal slot and main-pass decal state.
+            if ((!shadow && draw.material().batch.decal()) || scope.vehicleBatchRejected(command.type)) return end;
+            int limit = first + IrisVehicleBatch.LIMIT;
+            int next = end, calls = 1, poseChanges = 0;
+            while (next < opaqueCommandCount && next < limit) {
+                var candidate = opaqueCommands.get(next);
+                if (candidate.type != command.type || candidate.draw.solidGpu().storage != draw.solidGpu().storage) break;
+                int stop = runEnd(next);
+                if (stop > limit) break;
+                if (stats != null && (candidate.state >>> 32) != (opaqueCommands.get(next - 1).state >>> 32)) poseChanges++;
+                next = stop;
+                calls++;
+            }
+            if (calls == 1) return end;
+            if (cross != null && !reorderable(first, next)) cross.barrier(scope);
+            if (vehicleBatch == null) vehicleBatch = new IrisVehicleBatch();
+            prepareRanges(first, next);
+            for (int i = first; i < next; i++) {
+                var part = opaqueCommands.get(i).draw;
+                vehicleBatch.set(i - first, part.view(), part.light());
+            }
+            boolean submitted = scope.drawVehicleBatch(draw.solidGpu(), multiRanges, next - first, command.type,
+                    draw.view(), draw.light(), vehicleBatch, shadow, stats, first);
+            if (shadow) IrisRenderStats.shadowBatch(submitted, next - first, calls);
+            else if (submitted && stats != null) {
+                stats.batches++;
+                stats.ranges += next - first;
+                stats.saved += calls - 1;
+                stats.poseSaved += poseChanges;
+            }
+            return submitted ? next : end;
         }
 
         private void prepareRanges(int first, int end) {
@@ -471,6 +547,42 @@ public final class IrisModelRenderer {
                 var command = opaqueCommands.get(first + i);
                 multiRanges.put(i, command.first);
                 multiRanges.put(count + i, command.vertices);
+            }
+        }
+
+        private boolean reorderable(int first, int end) {
+            var draw = opaqueCommands.get(first).draw;
+            var detail = draw.source.detail;
+            int alpha = draw.material().batch.alphaPass(false);
+            for (int j = first; j < end; j++) {
+                var range = opaqueCommands.get(j);
+                if (range.decal || range.mixedLod || range.draw.source.detail != detail
+                        || range.draw.source.dedicated != draw.source.dedicated
+                        || range.draw.material().batch.alphaPass(false) != alpha) return false;
+            }
+            return true;
+        }
+
+        private void sampleQueue(VehicleQueuePotential queue, int first, int end, IntBuffer ranges,
+                                 boolean multiState, long identity, int temporal) {
+            var command = opaqueCommands.get(first);
+            var draw = command.draw;
+            var material = draw.material();
+            var detail = draw.source.detail;
+            int alpha = material.batch.alphaPass(false);
+            boolean capture;
+            if (ranges == null) {
+                capture = queue.draw(command.type, RenderSystem.getShader(), identity, detail, alpha,
+                        draw.solidGpu().storage, command.first, command.vertices, command.decal, temporal,
+                        command.mixedLod, material.solidMesh, material.firstSolid, material.solidCount);
+            } else {
+                boolean compatible = temporal == 0 && reorderable(first, end);
+                capture = queue.multiDraw(command.type, RenderSystem.getShader(), identity, detail, alpha,
+                        draw.solidGpu().storage, ranges, multiState, command.decal, compatible);
+            }
+            if (capture) for (int j = first; j < end; j++) {
+                var part = opaqueCommands.get(j).draw;
+                queue.capture(part.view(), part.light());
             }
         }
 
@@ -543,9 +655,9 @@ public final class IrisModelRenderer {
     private static final IdentityHashMap<Entity, Snapshot> ENTITIES = new IdentityHashMap<>();
     private static final class BatchReadiness {
         long frame = -1;
-        boolean ready;
-        long rangeFrame = -1;
-        boolean rangeReady;
+        boolean ready, solidFailed;
+        BatchReadiness range;
+        IrisGeometryCache.Mesh solid, clipped;
     }
     private static final IdentityHashMap<RenderBatch, BatchReadiness> BATCH_READINESS = new IdentityHashMap<>();
     // A MIXED batch can cast a shadow before its translucent masks are ready for the main view.
@@ -575,15 +687,20 @@ public final class IrisModelRenderer {
                 snapshot.lastParts.clear();
                 snapshot.lightWaitSince.clear();
                 snapshot.lastDistance = 0;
-                snapshot.reduceShadow = false;
+                snapshot.shadowLevel = ShadowLevel.SHARED;
                 snapshot.lastModel = model;
             }
-            if (shadow) snapshot.reduceShadow = reduceShadow(train, snapshot.reduceShadow);
-            boolean independent = shadow && snapshot.reduceShadow;
+            if (shadow) snapshot.shadowLevel = shadowLevel(train, snapshot.shadowLevel);
+            boolean independent = shadow && snapshot.shadowLevel != ShadowLevel.SHARED;
             var stats = shadow ? IrisShadowStats.shadowModel(train) : null;
             var detail = independent ? snapshot.shadowDetail : snapshot.detail;
             if (detail == null) {
-                detail = selectDetail(snapshot, model, vehiclePose, train, partialTick, light, requested, independent, stats);
+                var pools = IrisVehicleBatch.SHADOW_ENABLED && shadow && train != null ? snapshot.shadowPools : null;
+                try {
+                    detail = selectDetail(snapshot, model, vehiclePose, train, partialTick, light, requested, independent, stats, pools);
+                } finally {
+                    if (pools != null) pools.clear();
+                }
                 if (detail == null) return;
                 if (independent) snapshot.shadowDetail = detail;
                 else snapshot.detail = detail;
@@ -593,8 +710,9 @@ public final class IrisModelRenderer {
             IrisRenderStats.prepare(start);
             int temporal = IrisVehicleReprojection.capture(train, viewPose, shadow);
             var ranges = IrisRenderStats.rangeSample(train);
-            try (var timer = shadow ? IrisShadowStats.timeVehicle() : null) {
-                draw(snapshot, buffers, shadow, temporal, ranges);
+            var stream = IrisVehicleInstances.enter(train != null, shadow, buffers, temporal);
+            try (var timer = shadow ? IrisShadowStats.timeVehicle() : train != null ? FrameRenderStats.timeVehicle() : null) {
+                draw(snapshot, buffers, shadow, temporal, ranges, stream);
             }
             if (!snapshot.prepared.isEmpty()) IrisShadowStats.submitted(train, stats, independent && !snapshot.shadowUsedFull);
         } finally {
@@ -658,27 +776,36 @@ public final class IrisModelRenderer {
         }
     }
 
-    private static boolean reduceShadow(TrainEntity train, boolean previous) {
+    private static ShadowLevel shadowLevel(TrainEntity train, ShadowLevel previous) {
         if (train == null || !GpuMemory.shadowLod()
-                || TrainModelRenderer.forceFullDetail(train)) return false;
-        double threshold = (previous ? 6 : 8) * GpuMemory.lod(false);
+                || TrainModelRenderer.forceFullDetail(train)) return ShadowLevel.SHARED;
+        double scale = GpuMemory.lod(false);
+        double near = (previous == ShadowLevel.SHARED ? 8 : 6) * scale;
+        double far = (previous == ShadowLevel.DEDICATED ? 20 : 24) * scale;
         var camera = Minecraft.getInstance().gameRenderer.getMainCamera();
-        return train.getBoundingBox().distanceToSqr(camera.getPosition()) >= threshold * threshold;
+        double distanceSquared = train.getBoundingBox().distanceToSqr(camera.getPosition());
+        if (distanceSquared >= far * far) return ShadowLevel.DEDICATED;
+        return distanceSquared >= near * near ? ShadowLevel.REDUCED : ShadowLevel.SHARED;
     }
 
     private static Detail selectDetail(Snapshot snapshot, LoadedModel model, VehiclePose pose, TrainEntity train,
                                        float partialTick, int light, Detail requested, boolean independent,
-                                       IrisShadowStats.Model stats) {
+                                       IrisShadowStats.Model stats, IrisGeometryCache.ShadowPools pools) {
         if (!independent) {
             if (snapshot.requestedDetail != requested) snapshot.lightWaitSince.clear();
             snapshot.requestedDetail = requested;
             snapshot.forceFull = train == null || TrainModelRenderer.forceFullDetail(train);
         }
+        // Keep the distance hysteresis intact while comparing the two far geometries.
+        var level = independent ? snapshot.shadowLevel : ShadowLevel.SHARED;
+        var effective = level == ShadowLevel.DEDICATED && !GpuMemory.shadowLod2() ? ShadowLevel.REDUCED : level;
         return TrainModelRenderer.submitWorld(snapshot, model, pose, train, partialTick, new PoseStack(), light,
-                independent ? Detail.REDUCED : requested, independent,
+                independent ? Detail.REDUCED : requested, effective,
                 (instance, detail, reduced, draw) -> {
-                    var status = submitPart(snapshot, instance, detail, draw, independent);
-                    if (independent && stats != null) stats.attempt(instance, detail, reduced, snapshot.lights(), status);
+                    boolean dedicated = reduced != null && reduced.dedicatedShadow();
+                    var status = submitPart(snapshot, instance, detail, draw, independent, dedicated, pools);
+                    if (independent && stats != null)
+                        stats.attempt(instance, detail, reduced, snapshot.lights(), status, effective);
                     return status;
                 },
                 instance -> {
@@ -693,7 +820,7 @@ public final class IrisModelRenderer {
     }
 
     private static PartStatus submitPart(Snapshot snapshot, LoadedModel.Instance instance, Detail detail, Runnable draw,
-                                         boolean independent) {
+                                         boolean independent, boolean dedicated, IrisGeometryCache.ShadowPools pools) {
         var target = independent ? snapshot.shadowCommands : snapshot.commands;
         int firstCommand = target.size(), first = snapshot.commandCount, firstFlare = snapshot.flares.size();
         boolean exact = usesExactRanges(instance, detail);
@@ -725,19 +852,19 @@ public final class IrisModelRenderer {
                 var batch = command.batch();
                 command.instance = instance;
                 command.detail = detail;
+                command.dedicated = dedicated;
                 command.exact = exact;
                 if (batch.isLightLayer()) {
                     // Capture already filtered the light mask, including script-selected layers.
                     if (switching && batch.lightLayer().emissive())
-                        lightsReady &= readyBatch(batch, frame, false, false);
+                        lightsReady &= readyBatch(batch, frame, false, false).ready;
                     continue;
                 }
-                ready &= readyBatch(batch, frame, exact, independent && batch.category() == RenderCategory.MIXED);
+                var state = readyBatch(batch, frame, exact, independent && batch.category() == RenderCategory.MIXED,
+                        pools != null && castsShadow(command) ? pools : null);
+                ready &= state.ready;
                 if (detail != Detail.FULL) {
-                    boolean opaque = batch.mode() == MaterialRenderMode.OPAQUE;
-                    failed |= batch.category() == RenderCategory.CUTOUT && (exact
-                            ? IrisGeometryCache.rangeOpaqueFailed(batch.mesh(), batch.firstIndex(), batch.indexCount(), opaque)
-                            : IrisGeometryCache.vehicleOpaqueFailed(batch.mesh(), opaque));
+                    failed |= batch.category() == RenderCategory.CUTOUT && state.solidFailed;
                     failed |= MaterialTexture.failed(batch.texture());
                 }
             }
@@ -746,12 +873,10 @@ public final class IrisModelRenderer {
                 for (var part : instance.distantIrParts()) for (var original : part.selection().irisBatches()) {
                     var batch = snapshot.livery().bind(original);
                     if (batch.isLightLayer()) continue;
-                    ready &= readyBatch(batch, frame, exact, false);
+                    var state = readyBatch(batch, frame, exact, false);
+                    ready &= state.ready;
                     failed |= MaterialTexture.failed(batch.texture());
-                    if (batch.category() == RenderCategory.CUTOUT) {
-                        failed |= IrisGeometryCache.rangeOpaqueFailed(batch.mesh(), batch.firstIndex(), batch.indexCount(),
-                                batch.mode() == MaterialRenderMode.OPAQUE);
-                    }
+                    failed |= batch.category() == RenderCategory.CUTOUT && state.solidFailed;
                 }
             }
             if (failed) return PartStatus.FAILED;
@@ -807,8 +932,9 @@ public final class IrisModelRenderer {
             }
             prepare(snapshot, pose, shadow, null);
             IrisRenderStats.prepare(start);
+            IrisVehicleInstances.beforeExternalDraw();
             try (var timer = shadow ? IrisShadowStats.timeVehicle() : null) {
-                draw(snapshot, buffers, shadow, 0, null);
+                draw(snapshot, buffers, shadow, 0, null, null);
             }
         }
         return true;
@@ -818,26 +944,31 @@ public final class IrisModelRenderer {
         boolean ready = true;
         long frame = ModelUploads.frame();
         for (var command : snapshot.commands) {
-            if (!command.batch().isLightLayer()) ready &= readyBatch(command.batch(), frame, false, false);
+            if (!command.batch().isLightLayer()) ready &= readyBatch(command.batch(), frame, false, false).ready;
         }
         return ready;
     }
 
-    private static boolean readyBatch(RenderBatch batch, long frame, boolean exact, boolean mixedShadow) {
+    private static BatchReadiness readyBatch(RenderBatch batch, long frame, boolean exact, boolean mixedShadow) {
+        return readyBatch(batch, frame, exact, mixedShadow, null);
+    }
+
+    private static BatchReadiness readyBatch(RenderBatch batch, long frame, boolean exact, boolean mixedShadow,
+                                             IrisGeometryCache.ShadowPools pools) {
         var cache = mixedShadow ? MIXED_SHADOW_READINESS : BATCH_READINESS;
         var state = cache.computeIfAbsent(batch, ignored -> new BatchReadiness());
         if (exact) {
-            if (state.rangeFrame != frame) {
-                state.rangeFrame = frame;
-                state.rangeReady = prepareBatch(batch, true, mixedShadow);
-            }
-            return state.rangeReady;
+            if (state.range == null) state.range = new BatchReadiness();
+            state = state.range;
         }
         if (state.frame != frame) {
             state.frame = frame;
-            state.ready = prepareBatch(batch, false, mixedShadow);
+            state.solid = state.clipped = null;
+            state.solidFailed = false;
+            // Only cold requests need a page assignment. Mesh views are valid for this frame.
+            state.ready = prepareBatch(state, batch, exact, mixedShadow, state.ready ? null : pools);
         }
-        return state.ready;
+        return state;
     }
 
     private static IrisGeometryCache.Mesh requestSolid(IrisBatch material, boolean exact) {
@@ -846,10 +977,12 @@ public final class IrisModelRenderer {
                 : IrisGeometryCache.requestVehicleOpaque(material.solidMesh, material.firstSolid, material.solidCount, material.forceOpaque);
     }
 
-    private static boolean prepareBatch(RenderBatch batch, boolean exact, boolean shadowOnly) {
+    private static boolean prepareBatch(BatchReadiness state, RenderBatch batch, boolean exact, boolean shadowOnly,
+                                        IrisGeometryCache.ShadowPools pools) {
         if (!IrisBatch.prepare(batch)) return false;
         if (batch.isLightLayer()) {
             var gpu = IrisGeometryCache.requestVehicleLight(batch.mesh(), batch.firstIndex(), batch.indexCount());
+            state.solid = gpu;
             boolean ready = IrisGeometryCache.accepted(gpu, batch.mesh(), batch.firstIndex(), batch.indexCount(), false, true);
             // A failed geometry upload uses the existing buffered path with the original texture.
             boolean fill = IrisTranslucentQueue.usesFill() && batch.opaqueLightCount() != 0 && !(ready && gpu == null);
@@ -861,10 +994,15 @@ public final class IrisModelRenderer {
         boolean ready = true;
         var material = IrisBatch.get(batch);
         if (material.solidCount != 0) {
+            if (pools != null) pools.register(material, exact);
             var gpu = requestSolid(material, exact);
-            ready &= exact
-                    ? IrisGeometryCache.accepted(gpu, material.solidMesh, material.firstSolid, material.solidCount, material.forceOpaque, false)
-                    : IrisGeometryCache.acceptedOpaque(gpu, material.solidMesh, material.forceOpaque);
+            if (gpu != null && gpu.ready()) state.solid = gpu;
+            else {
+                state.solidFailed = exact
+                        ? IrisGeometryCache.rangeOpaqueFailed(material.solidMesh, material.firstSolid, material.solidCount, material.forceOpaque)
+                        : IrisGeometryCache.vehicleOpaqueFailed(material.solidMesh, material.forceOpaque);
+                ready = state.solidFailed;
+            }
             if (material.forceOpaque) ready &= IrisMaterials.ready(batch.texture(), IrisMaterials.Mask.OPAQUE);
             else if (batch.category() == RenderCategory.MIXED) {
                 ready &= IrisMaterials.ready(batch.texture(), IrisMaterials.Mask.SOLID);
@@ -877,6 +1015,7 @@ public final class IrisModelRenderer {
             ready &= IrisMaterials.ready(batch.texture(), IrisMaterials.Mask.CLIPPED);
             if (GpuMemory.transparency() == ClientConfig.TranslucentRenderMode.PERFORMANCE) {
                 var gpu = IrisGeometryCache.requestVehicle(material.clippedMesh, material.firstClipped, material.clippedCount, false);
+                state.clipped = gpu;
                 ready &= IrisGeometryCache.accepted(gpu, material.clippedMesh, material.firstClipped, material.clippedCount, false, false);
             }
         }
@@ -890,7 +1029,8 @@ public final class IrisModelRenderer {
         PoseStack.Pose local = null, posed = null;
         Matrix4f view = null;
         boolean supported = false;
-        boolean independent = shadow && snapshot.reduceShadow;
+        boolean independent = shadow && snapshot.shadowLevel != ShadowLevel.SHARED;
+        long frame = ModelUploads.frame();
         var commands = independent ? snapshot.shadowCommands : snapshot.commands;
         for (var command : commands) {
             if (shadow && !independent && !castsShadow(command)) continue;
@@ -907,31 +1047,37 @@ public final class IrisModelRenderer {
             if (batch.isLightLayer()) {
                 if (command.detail == Detail.REDUCED && batch.lightLayer().emissive()
                         && !command.instance.hasRenderScript()) snapshot.reducedLightsVisible = true;
-                boolean ready = IrisBatch.prepare(batch);
+                boolean materialReady = IrisBatch.prepare(batch);
+                boolean geometryReady = true;
                 if (supported) {
-                    lightGpu = IrisGeometryCache.requestVehicleLight(batch.mesh(), batch.firstIndex(), batch.indexCount());
-                    ready &= IrisGeometryCache.accepted(lightGpu, batch.mesh(), batch.firstIndex(), batch.indexCount(), false, true);
+                    var state = BATCH_READINESS.get(batch);
+                    lightGpu = state != null && state.frame == frame ? state.solid
+                            : IrisGeometryCache.requestVehicleLight(batch.mesh(), batch.firstIndex(), batch.indexCount());
+                    geometryReady = IrisGeometryCache.accepted(lightGpu, batch.mesh(), batch.firstIndex(), batch.indexCount(), false, true);
                 }
                 // Cached lights select their texture when the translucent shader is active.
-                if (ready && lightGpu == null) ready = MaterialTexture.ready(batch.texture());
                 // Only failed uploads and unsupported poses may reach the CPU light path without a mesh.
-                if (!ready) {
+                if (!materialReady || !geometryReady || lightGpu == null && !MaterialTexture.ready(batch.texture())) {
+                    var lights = shadow || snapshot.modelId == null ? null : VehicleLayerStats.lights();
+                    if (lights != null) lights.skipPreparation(!materialReady ? "material_pending"
+                            : !geometryReady ? "geometry_pending" : "cpu_texture_unavailable");
                     IrisRenderStats.lightBatchSkipped();
                     continue;
                 }
             }
             var material = IrisBatch.get(batch, command.emission >= 1);
-            if (stats != null) stats.triangles(command.instance, command.detail, material.solidCount / 3);
             boolean opaque = command.surface.opaque();
             boolean cachedTranslucent = command.surface.translucent() && staticTransparency;
-            var solidGpu = material.solidCount != 0 && supported && (opaque || cachedTranslucent)
-                    ? requestSolid(material, command.exact) : null;
-            if (solidGpu != null && !solidGpu.ready()) solidGpu = null;
-            var clippedGpu = cachedTranslucent && supported && !batch.isLightLayer() && material.clippedCount != 0
-                    ? IrisGeometryCache.requestVehicle(material.clippedMesh, material.firstClipped, material.clippedCount, false) : null;
+            IrisGeometryCache.Mesh solidGpu = null, clippedGpu = null;
+            if (supported && !batch.isLightLayer() && (opaque || cachedTranslucent)) {
+                var state = readyBatch(batch, frame, command.exact, independent && batch.category() == RenderCategory.MIXED);
+                solidGpu = state.solid;
+                if (cachedTranslucent) clippedGpu = state.clipped;
+            }
             if (opaque && material.solidCount != 0) material.solidType(0, shadow);
-            snapshot.addPrepared(material, posed, view, command.light(), solidGpu, clippedGpu, lightGpu, command.surface);
+            snapshot.addPrepared(material, posed, view, command.light(), solidGpu, clippedGpu, lightGpu, command);
         }
+        if (snapshot.modelId != null) selectVisibleParts(snapshot, shadow, stats);
         if (!shadow && !snapshot.flares.isEmpty()) {
             var flareView = new Matrix4f(RenderSystem.getModelViewMatrix()).mul(viewPose.last().pose());
             for (var flare : snapshot.flares) {
@@ -941,8 +1087,68 @@ public final class IrisModelRenderer {
         }
     }
 
+    /** Compact only this view's prepared references. The other view can reuse the same animated commands. */
+    private static void selectVisibleParts(Snapshot snapshot, boolean shadow, IrisShadowStats.Model stats) {
+        var culling = VehiclePartCulling.current();
+        if (culling == null && stats == null) return;
+        var draws = snapshot.prepared;
+        int kept = 0;
+        for (int start = 0; start < draws.size();) {
+            var source = draws.get(start).source;
+            var instance = source.instance;
+            int end = start, triangles = 0;
+            if (culling != null) culling.beginPart();
+            do {
+                var draw = draws.get(end++);
+                var material = draw.material();
+                var batch = material.batch;
+                int opaque = draw.surface.opaque() && !batch.isLightLayer() ? material.solidCount / 3 : 0;
+                triangles += opaque;
+                if (culling != null) {
+                    if (shadow) culling.include(material.solidMesh, material.firstSolid, material.solidCount,
+                            draw.pose().pose(), opaque);
+                    else culling.include(batch.mesh(), batch.firstIndex(), batch.indexCount(), draw.pose().pose(), opaque);
+                }
+            } while (end < draws.size() && draws.get(end).source.instance == instance);
+            if (culling == null || !culling.finishPart(instance.definition().role())) {
+                var sample = VehicleHiZPotential.forPart(shadow);
+                if (sample != null && culling != null) {
+                    sample.beginPart();
+                    for (int i = start; i < end; i++) {
+                        var draw = draws.get(i);
+                        var material = draw.material();
+                        var batch = material.batch;
+                        if (batch.decal()) continue;
+                        boolean opaque = sample.needsOpaque() && draw.surface.opaque() && draw.solidGpu() != null;
+                        boolean lamp = batch.isLightLayer();
+                        boolean layer = sample.probeLayer(lamp) && (lamp || draw.surface.translucent()
+                                && batch.category() != RenderCategory.CUTOUT);
+                        if (!opaque && !layer) continue;
+                        var bounds = shadow
+                                ? culling.cachedBounds(material.solidMesh, material.firstSolid, material.solidCount)
+                                : culling.cachedBounds(batch.mesh(), batch.firstIndex(), batch.indexCount());
+                        if (opaque) sample.range(bounds, draw.view(), draw.solidGpu().vertices / 3);
+                        if (layer) draw.hiZ = sample.layerRange(bounds, draw.view(), batch, false);
+                    }
+                    var box = sample.endPart();
+                    if (!shadow && VehicleHiZPotential.ENABLED && box != null) {
+                        for (int i = start; i < end; i++) {
+                            var draw = draws.get(i);
+                            if (!draw.material().batch.decal() && !draw.material().batch.isLightLayer()) draw.hiZ = box;
+                        }
+                    }
+                }
+                if (stats != null) stats.triangles(instance, source.detail, source.dedicated, triangles);
+                if (kept == start) kept = end;
+                else for (int i = start; i < end; i++) draws.set(kept++, draws.get(i));
+            }
+            start = end;
+        }
+        if (kept < draws.size()) draws.subList(kept, draws.size()).clear();
+    }
+
     private static void draw(Snapshot snapshot, MultiBufferSource buffers, boolean shadow, int temporal,
-                             IrisRenderStats.RangeSample ranges) {
+                             IrisRenderStats.RangeSample ranges, IrisVehicleInstances stream) {
         long start = IrisRenderStats.clock();
         boolean diagnostics = IrisRenderStats.collecting();
         // Complete the direct drawing range before any BufferSource getBuffer() can flush a wrapped batch.
@@ -951,6 +1157,7 @@ public final class IrisModelRenderer {
         int groups = 0;
         try {
             for (var draw : snapshot.prepared) if (draw.surface.opaque() && draw.solidGpu() != null) {
+                if (diagnostics && shadow && draw.solidGpu().storage.shadowPage) IrisRenderStats.shadowPage(false);
                 var type = draw.material().solidType(temporal, shadow);
                 var group = opaque.get(type);
                 if (group == null) {
@@ -981,38 +1188,93 @@ public final class IrisModelRenderer {
             int callsBefore = snapshot.mergeOpaque(false);
             if (hasDecals) callsBefore += snapshot.mergeOpaque(true);
             IrisRenderStats.opaqueMerge(callsBefore, snapshot.opaqueCommandCount, mergeStart);
-            if (!opaque.isEmpty()) try (var scope = IrisDrawScope.entity()) {
+            boolean batchVehicle = snapshot.modelId != null
+                    && (shadow ? IrisVehicleBatch.SHADOW_ENABLED : IrisVehicleBatch.MAIN_ENABLED);
+            var cross = stream != null && stream.accepts() ? stream : null;
+            var crossStats = stream == null ? null : stream.stats;
+            if (!opaque.isEmpty() && crossStats != null) crossStats.beginOpaque();
+            if (!opaque.isEmpty()) try (var scope = IrisDrawScope.vehicleOpaque(snapshot.modelId != null)) {
+                if (!shadow && snapshot.modelId != null && VehicleHiZPotential.ENABLED) {
+                    var plan = scope.beginVehicleCommands(snapshot.opaqueCommandCount);
+                    if (plan != null) {
+                        for (int i = 0; i < snapshot.opaqueCommandCount; i++) {
+                            var command = snapshot.opaqueCommands.get(i);
+                            plan.add(command.first, command.vertices, command.hiZ);
+                        }
+                    }
+                }
+                var potential = shadow ? SHADOW : MAIN;
+                var sample = diagnostics && snapshot.modelId != null ? potential.sample() : null;
+                VehicleQueuePotential queue = null;
+                if (diagnostics && snapshot.modelId == null) VehicleQueuePotential.otherDraw();
+                if (sample != null) {
+                    queue = sample.beginVehicle(snapshot, snapshot.modelId, buffers);
+                    long identity = scope.identityKey();
+                    for (var part : snapshot.prepared) {
+                        if (!part.surface.opaque() || part.solidGpu() == null) continue;
+                        var material = part.material();
+                        var gpu = part.solidGpu();
+                        sample.irisSource(material.batch, material.solidTexture(shadow), material.emissive,
+                                part.source.instance, part.source.detail, gpu.storage, gpu.firstVertex, gpu.vertices,
+                                temporal, identity, material.solidMesh, material.firstSolid, part.pose().pose());
+                    }
+                    sample.visibility.finishParts();
+                }
+                var mainStats = diagnostics && !shadow && snapshot.modelId != null ? IrisRenderStats.mainBatches() : null;
+                long submitStart = mainStats == null ? 0 : System.nanoTime();
                 for (int i = 0; i < snapshot.opaqueCommandCount;) {
                     var command = snapshot.opaqueCommands.get(i);
                     var draw = command.draw;
-                    int end = i + 1;
-                    long triangles = command.vertices / 3;
-                    while (end < snapshot.opaqueCommandCount) {
-                        var next = snapshot.opaqueCommands.get(end);
-                        if (next.type != command.type || next.state != command.state
-                                || next.draw.solidGpu().storage != draw.solidGpu().storage) break;
-                        triangles += next.vertices / 3;
-                        end++;
-                    }
+                    int runEnd = snapshot.runEnd(i);
+                    int end = batchVehicle ? snapshot.drawVehicleRuns(scope, i, runEnd, shadow, mainStats, cross) : runEnd;
                     int count = end - i;
+                    if (crossStats != null) crossStats.call();
                     if (count == 1) {
-                        scope.drawCachedRange(draw.solidGpu(), command.first, command.vertices, command.type,
-                                draw.view(), RenderSystem.getProjectionMatrix(), draw.light());
-                    } else {
+                        boolean deferred = false;
+                        if (cross != null) {
+                            if (command.decal || command.mixedLod) cross.barrier(scope);
+                            else deferred = cross.single(scope, snapshot, snapshot.modelId, draw.source.detail, draw.source.dedicated,
+                                    command.type, draw.material().batch.alphaPass(false), draw.solidGpu(),
+                                    command.first, command.vertices, draw.view(), draw.light());
+                        }
+                        if (!deferred) scope.drawVehicleRange(draw.solidGpu(), command.first, command.vertices, command.type,
+                                draw.view(), RenderSystem.getProjectionMatrix(), draw.light(), i);
+                    } else if (end == runEnd) {
+                        if (cross != null && !snapshot.reorderable(i, end)) cross.barrier(scope);
                         snapshot.prepareRanges(i, end);
                         scope.drawCachedRanges(draw.solidGpu(), snapshot.multiRanges, count, command.type,
-                                draw.view(), RenderSystem.getProjectionMatrix(), draw.light());
+                                draw.view(), RenderSystem.getProjectionMatrix(), draw.light(), i);
                     }
-                    if (diagnostics && RenderSystem.getShader() != null) {
-                        var material = draw.material();
-                        var potential = shadow ? SHADOW : MAIN;
-                        potential.irisDraw(draw.solidGpu().storage, command.first, command.vertices,
-                                snapshot.multiRanges, count, material.batch, material.solidTexture(shadow),
-                                material.emissive, temporal, scope.identityKey());
+                    if (cross != null && RenderSystem.getShader() == null) cross.barrier(scope);
+                    if (diagnostics) {
+                        long triangles = 0;
+                        for (int j = i; j < end; j++) triangles += snapshot.opaqueCommands.get(j).vertices / 3;
+                        if (RenderSystem.getShader() != null) {
+                            var material = draw.material();
+                            if (mainStats != null && !material.batch.decal()) {
+                                mainStats.calls++;
+                                mainStats.triangles += triangles;
+                            }
+                            var orderedRanges = potential.irisDraw(draw.solidGpu().storage, command.first, command.vertices,
+                                    snapshot.multiRanges, count, material.batch, material.solidTexture(shadow),
+                                    material.emissive, temporal, scope.identityKey());
+                            if (sample != null) {
+                                sample.irisCall(command.type, draw.solidGpu().storage, command.state,
+                                        count, IrisVehicleBatch.LIMIT, material.batch.decal(), end > runEnd);
+                                snapshot.sampleQueue(queue, i, end, orderedRanges, end > runEnd, scope.identityKey(), temporal);
+                            }
+                        } else if (sample != null) {
+                            sample.breakRuns();
+                            queue.barrier();
+                        }
+                        if (shadow && draw.solidGpu().storage.shadowPage) IrisRenderStats.shadowPage(true);
+                        IrisRenderStats.opaqueDraw(count, triangles, !shadow && draw.material().batch.decal());
                     }
-                    IrisRenderStats.opaqueDraw(count, triangles, !shadow && draw.material().batch.decal());
                     i = end;
                 }
+                if (mainStats != null) mainStats.submitNanos += System.nanoTime() - submitStart;
+            } finally {
+                if (crossStats != null) crossStats.endOpaque();
             }
         } finally {
             snapshot.clearOpaque(groups);
@@ -1021,6 +1283,7 @@ public final class IrisModelRenderer {
         for (var draw : snapshot.prepared) {
             var material = draw.material();
             if (!draw.surface.opaque() || material.solidCount == 0 || draw.solidGpu() != null) continue;
+            IrisVehicleInstances.beforeBuffer();
             var target = buffers.getBuffer(material.solidType(temporal, shadow));
             for (int i = material.firstSolid; i < material.firstSolid + material.solidCount; i++) {
                 writer.vertex(target, material.solidMesh, material.solidMesh.indices()[i], draw.pose(), draw.light(), material.forceOpaque);
@@ -1049,6 +1312,7 @@ public final class IrisModelRenderer {
         sorted.sort();
         IrisRenderStats.sort(start);
         start = IrisRenderStats.clock();
+        if (sorted.count != 0) IrisVehicleInstances.beforeBuffer();
         for (int i = 0; i < sorted.count; i++) {
             int index = sorted.order[i];
             var draw = snapshot.prepared.get(sorted.command[index]);
@@ -1059,6 +1323,8 @@ public final class IrisModelRenderer {
                     batch.mesh().indices()[offset + corner], draw.pose(), draw.light(), false);
         }
         IrisRenderStats.buffered(sorted.count);
+        var probe = VehicleTranslucentPotential.current();
+        if (probe != null) probe.sorted(sorted.count);
         IrisRenderStats.submit(start);
         drawLightLayers(snapshot, buffers, temporal, null);
     }
@@ -1068,15 +1334,18 @@ public final class IrisModelRenderer {
         long start = IrisRenderStats.clock();
         IrisTranslucentQueue.Batch queued = null;
         var writer = new IrisVertices();
+        var probe = VehicleTranslucentPotential.current();
         for (var draw : snapshot.prepared) {
             var material = draw.material();
             if (!draw.surface.translucent() || material.batch.category() == RenderCategory.CUTOUT || material.batch.isLightLayer()) continue;
             if (material.solidCount != 0) {
                 var type = material.translucentType(true, temporal);
                 if (draw.solidGpu() != null) {
-                    if (queued == null) queued = IrisTranslucentQueue.begin();
-                    queued.add(draw.solidGpu(), type, draw.view(), draw.light(), material.emissive);
+                    if (queued == null) queued = IrisTranslucentQueue.beginSurfaces(snapshot.modelId != null);
+                    queued.add(draw.solidGpu(), type, draw.view(), draw.light(), material.emissive, material.batch.decal());
                 } else {
+                    if (probe != null) probe.fallback(material.solidCount / 3);
+                    IrisVehicleInstances.beforeBuffer();
                     var target = buffers.getBuffer(type);
                     for (int i = material.firstSolid; i < material.firstSolid + material.solidCount; i++) {
                         writer.vertex(target, material.solidMesh, material.solidMesh.indices()[i], draw.pose(), draw.light(), false);
@@ -1087,9 +1356,11 @@ public final class IrisModelRenderer {
             if (material.clippedCount != 0) {
                 var type = material.translucentType(false, temporal);
                 if (draw.clippedGpu() != null) {
-                    if (queued == null) queued = IrisTranslucentQueue.begin();
-                    queued.add(draw.clippedGpu(), type, draw.view(), draw.light(), material.emissive);
+                    if (queued == null) queued = IrisTranslucentQueue.beginSurfaces(snapshot.modelId != null);
+                    queued.add(draw.clippedGpu(), type, draw.view(), draw.light(), material.emissive, material.batch.decal());
                 } else {
+                    if (probe != null) probe.fallback(material.clippedCount / 3);
+                    IrisVehicleInstances.beforeBuffer();
                     var target = buffers.getBuffer(type);
                     for (int i = material.firstClipped; i < material.firstClipped + material.clippedCount; i++) {
                         writer.vertex(target, material.clippedMesh, material.clippedMesh.indices()[i], draw.pose(), draw.light(), false);
@@ -1106,22 +1377,27 @@ public final class IrisModelRenderer {
     private static void drawLightLayers(Snapshot snapshot, MultiBufferSource buffers, int temporal,
                                         IrisTranslucentQueue.Batch windows) {
         long start = IrisRenderStats.clock();
+        var lights = snapshot.modelId == null ? null : VehicleLayerStats.lights();
         var writer = new IrisVertices();
         IrisTranslucentQueue.Batch queued = null;
         for (var draw : snapshot.prepared) {
             var material = draw.material();
             var batch = material.batch;
             if (!batch.isLightLayer()) continue;
+            if (lights != null) lights.source(batch);
             if (draw.lightGpu() != null) {
                 if (queued == null) queued = IrisTranslucentQueue.begin(snapshot.modelId, windows);
-                queued.addLight(draw.lightGpu(), material, temporal, draw.view(), draw.light());
+                queued.addLight(draw.lightGpu(), material, temporal, draw.view(), draw.light(), draw.hiZ);
                 continue;
             }
+            long fallbackStart = lights == null ? 0 : System.nanoTime();
+            IrisVehicleInstances.beforeBuffer();
             var target = buffers.getBuffer(material.translucentType(0, temporal));
             for (int i = batch.firstIndex(); i < batch.firstIndex() + batch.indexCount(); i++) {
                 writer.vertex(target, batch.mesh(), batch.mesh().indices()[i], draw.pose(), draw.light(), false);
             }
             IrisRenderStats.lightBuffered(batch.indexCount() / 3);
+            if (lights != null) lights.fallbackLight(batch.indexCount() / 3, fallbackStart);
         }
         IrisRenderStats.submit(start);
     }
@@ -1140,10 +1416,17 @@ public final class IrisModelRenderer {
         }
     }
 
-    public static void clear() {
-        com.unrealtrainmod.client.ClientModelManager.INSTANCE.releaseLodGpu();
+    static void clearBatchReadiness() {
         BATCH_READINESS.clear();
         MIXED_SHADOW_READINESS.clear();
+    }
+
+    public static void clear() {
+        VehicleHiZPotential.clear();
+        VehiclePartCulling.clear();
+        IrisVehicleInstances.clear();
+        FrameRenderStats.reset();
+        com.unrealtrainmod.client.ClientModelManager.INSTANCE.releaseLodGpu();
         VehicleFlareRenderer.release();
         IrisVehicleReprojection.reset();
         ENTITIES.values().forEach(Snapshot::close);

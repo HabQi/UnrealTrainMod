@@ -1,0 +1,102 @@
+#version 430 core
+
+// One workgroup owns a complete contiguous range. Keep original draw order even across 64-lane tiles.
+layout(local_size_x = 64) in;
+layout(std430, binding = 0) readonly buffer Page { vec4 data[]; };
+layout(std430, binding = 1) writeonly buffer OutputPage { uvec4 outputData[]; };
+
+layout(std430, binding = 2) readonly buffer DepthPyramid { vec2 tiles[]; };
+uniform int boundsStart;
+uniform int hizMode; // 0: frustum only, 1: measure, 2: compact visible modules
+uniform ivec2 depthSize;
+uniform mat4 clipFromCamera;
+uniform vec3 cameraRegion;
+#include "hiz_test.glsl"
+
+bool occluded(int id) {
+    int index = boundsStart + id * 2;
+    vec3 lo = cameraRegion + data[index].xyz - vec3(0.02);
+    vec3 hi = cameraRegion + data[index + 1].xyz + vec3(0.02);
+    vec4 rect = vec4(1, 1, 0, 0);
+    float nearest = 1.0;
+    for (int i = 0; i < 8; ++i) {
+        vec3 corner = mix(lo, hi, notEqual(ivec3(i) & ivec3(1,2,4), ivec3(0)));
+        vec4 clip = clipFromCamera * vec4(corner, 1);
+        if (any(isnan(clip)) || any(isinf(clip)) || any(greaterThanEqual(abs(clip.xyz), vec3(clip.w)))) return false;
+        vec3 p = 0.5 + 0.5 * clip.xyz / clip.w;
+        rect.xy = min(rect.xy, p.xy);
+        rect.zw = max(rect.zw, p.xy);
+        nearest = min(nearest, p.z);
+    }
+    return visibilityTest(rect, nearest, depthSize) > 0.0;
+}
+
+uniform vec4 planes[24];
+uniform int planeCount;
+uniform vec3 region;
+uniform int references;
+uniform ivec4 drawRanges[64]; // first module, count, command slot, first matrix slot
+
+shared uint mask[2];
+shared uint written;
+shared uint hidden;
+
+bool visible(int id) {
+    int index = boundsStart + id * 2;
+    vec3 lo = region + data[index].xyz - vec3(0.02);
+    vec3 hi = region + data[index + 1].xyz + vec3(0.02);
+    for (int i = 0; i < planeCount; i++) {
+        vec4 p = planes[i];
+        vec3 corner = mix(lo, hi, greaterThanEqual(p.xyz, vec3(0.0)));
+        if (dot(p.xyz, corner) + p.w < 0.0) return false;
+    }
+    return true;
+}
+
+void main() {
+    ivec4 drawRange = drawRanges[gl_WorkGroupID.x];
+    uint lane = gl_LocalInvocationIndex;
+    uint word = lane >> 5u;
+    uint bit = 1u << (lane & 31u);
+    bool useDepth = drawRange.y < 0;
+    drawRange.y = abs(drawRange.y);
+    if (lane == 0u) { written = 0u; hidden = 0u; }
+    for (int tile = 0; tile < drawRange.y; tile += 64) {
+        if (lane < 2u) mask[lane] = 0u;
+        barrier();
+        int localIndex = tile + int(lane);
+        int id = drawRange.x + localIndex;
+        bool keep = localIndex < drawRange.y && visible(id);
+        if (keep && useDepth && occluded(id)) {
+            atomicAdd(hidden, 1u);
+            if (hizMode == 2) keep = false;
+        }
+        if (keep) atomicOr(mask[word], bit);
+        barrier();
+        if (keep) {
+            int rank = bitCount(mask[word] & (bit - 1u));
+            if (word != 0u) rank += bitCount(mask[0]);
+            int slot = drawRange.w + int(written) + rank;
+            int dst = slot * 4;
+            int src = id * 4;
+            // Affine column 0.w is zero in static pages. Carry the delta to the original UV2 row.
+            outputData[dst] = floatBitsToUint(vec4(data[src].xyz, float(id - slot)));
+            outputData[dst + 1] = floatBitsToUint(data[src + 1]);
+            outputData[dst + 2] = floatBitsToUint(data[src + 2]);
+            outputData[dst + 3] = floatBitsToUint(data[src + 3]);
+        }
+        barrier();
+        if (lane == 0u) written += uint(bitCount(mask[0]) + bitCount(mask[1]));
+        barrier();
+    }
+    if (lane == 0u) {
+        // ArraysIndirect and ElementsIndirect share the first four fields when both base offsets are zero.
+        outputData[drawRange.z * 4] = uvec4(uint(references), written, 0u, 0u);
+        // Keep the single-draw header and counters intact. The remaining 36 bytes hold
+        // ArraysIndirect (+28) and ElementsIndirect (+44), each with its own matrix base.
+        uint base = uint(drawRange.w);
+        outputData[drawRange.z * 4 + 1] = uvec4(0u, hidden, written + (hizMode == 2 ? hidden : 0u), uint(references));
+        outputData[drawRange.z * 4 + 2] = uvec4(written, 0u, base, uint(references));
+        outputData[drawRange.z * 4 + 3] = uvec4(written, 0u, 0u, base);
+    }
+}

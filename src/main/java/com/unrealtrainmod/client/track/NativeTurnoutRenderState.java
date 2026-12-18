@@ -8,7 +8,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.world.level.ChunkPos;
 
 /** CPU sources and endpoint variants survive backend changes; timelines remain control-owned. */
@@ -17,6 +16,7 @@ final class NativeTurnoutRenderState implements AutoCloseable {
     final RailPartRenderer parts;
     NativeTurnoutLoading.Trace loading;
     private final Tier full, far;
+    private Tier distant;
     private final TrackStaticBuffers buffers;
     private final Endpoint[] endpoints = new Endpoint[4];
     private final TrackPartSnapshot[] poses = new TrackPartSnapshot[2];
@@ -43,6 +43,9 @@ final class NativeTurnoutRenderState implements AutoCloseable {
         final Map<Long, EndpointMesh> meshes = new LinkedHashMap<>();
         final Map<Long, com.unrealtrainmod.client.ModelPreparation.Ticket<com.unrealtrainmod.track.mesh.RailTrackMeshData>> pending = new LinkedHashMap<>();
         final Set<Long> failed = new java.util.HashSet<>();
+        long checkedFrame = -1;
+        boolean merged;
+
         Endpoint(TrackPartSnapshot snapshot, NativeTurnoutLayout layout) {
             this.snapshot = snapshot;
             for (var part : snapshot.parts()) {
@@ -51,17 +54,40 @@ final class NativeTurnoutRenderState implements AutoCloseable {
                 groups.computeIfAbsent(chunk, ignored -> new ArrayList<>()).add(part);
             }
         }
+
+        // Freeze only this endpoint's readiness across uploads, never the other view's pose.
+        boolean ready(long frame, Set<Long> chunks, TrackStaticBuffers buffers) {
+            if (checkedFrame == frame) return merged;
+            checkedFrame = frame;
+            merged = !groups.isEmpty();
+            for (long chunk : groups.keySet()) {
+                if (!chunks.contains(chunk)) continue;
+                var cached = meshes.get(chunk);
+                if (cached == null || !cached.mesh().isEmpty()
+                        && (!cached.mesh().texturesReady() || !buffers.ready(cached.mesh()))) {
+                    merged = false;
+                    break;
+                }
+            }
+            return merged;
+        }
     }
-    private TrackPartSnapshot snapshot;
     private float movement = Float.NaN;
-    private long representationFrame = -1;
-    private boolean reduced, merged, closed;
+    private int side;
+    private boolean targetOnly, closed;
 
     NativeTurnoutRenderState(NativeTurnoutLayout layout, ClientRailModelManager.Model model) {
         this(layout, model, TrackStaticBuffers.WORLD);
     }
     NativeTurnoutRenderState(NativeTurnoutLayout layout, ClientRailModelManager.Model model, TrackStaticBuffers buffers) {
         this(layout, NativeTurnoutModels.sources(model.parts()), model.nativeLod(), buffers);
+        if (buffers == TrackStaticBuffers.WORLD && !model.nativeDistant().isEmpty()) {
+            // LOD2 owns no blade shapes or endpoint caches.
+            var fixed = new NativeTurnoutLayout(layout.origin(), layout.scale(),
+                    layout.parts().stream().filter(part -> !part.moving()).toList(), layout.samples());
+            try { distant = Tier.prepare(fixed, model.nativeDistant()); }
+            catch (RuntimeException | Error failure) { close(); throw failure; }
+        }
     }
     NativeTurnoutRenderState(NativeTurnoutLayout layout, Map<String, List<Source>> originals,
                              Map<String, List<Source>> alternatives, TrackStaticBuffers buffers) {
@@ -79,51 +105,48 @@ final class NativeTurnoutRenderState implements AutoCloseable {
         for (var endpoint : endpoints) if (endpoint != null) for (var mesh : endpoint.meshes.values())
             NativeTurnoutLoading.associate(mesh.mesh(), trace);
     }
-    private int endpointIndex() { return endpointIndex(reduced); }
 
-    private int endpointIndex(boolean reduced) {
-        int offset = reduced ? 2 : 0;
-        return movement == 0 ? offset : movement == 1 ? offset + 1 : -1;
+    void selectPose(TurnoutAnimation animation, double time, boolean targetOnly) {
+        this.targetOnly = targetOnly;
+        float value = targetOnly ? animation.target() : animation.position(time);
+        side = value == 0 ? 0 : value == 1 ? 1 : -1;
+        // A distant shadow must not evict the interpolated poses used by the main view.
+        if (side < 0 && movement != value) {
+            movement = value;
+            java.util.Arrays.fill(poses, null);
+        }
     }
 
-    boolean lodReady(boolean iris, TrackRenderStats stats) { return parts.ready(pose(true), iris, stats); }
+    private int endpointIndex(boolean reduced) { return side < 0 ? -1 : (reduced ? 2 : 0) + side; }
 
-    boolean fullReady(boolean iris, TrackRenderStats stats) { return parts.ready(pose(false), iris, stats); }
-
-    void detail(boolean reduced) {
-        if (this.reduced == reduced) return;
-        this.reduced = reduced;
-        parts.detail(reduced);
-        snapshot = pose(reduced);
-        representationFrame = -1;
-    }
-
-    void movement(float value) {
-        if (movement == value) return;
-        movement = value;
-        java.util.Arrays.fill(poses, null);
-        snapshot = pose(reduced);
-        representationFrame = -1;
+    boolean ready(boolean reduced, boolean iris, long frame, Set<Long> chunks, TrackRenderStats stats) {
+        var snapshot = pose(reduced);
+        if (targetOnly && endpoints[endpointIndex(reduced)].ready(frame, chunks, buffers)) return true;
+        return parts.ready(snapshot, iris, stats);
     }
 
     private TrackPartSnapshot pose(boolean reduced) {
         int tier = reduced ? 1 : 0;
-        var cached = poses[tier];
-        if (cached != null) return cached;
-        int endpoint = endpointIndex(reduced);
-        if (endpoint >= 0 && endpoints[endpoint] != null) cached = endpoints[endpoint].snapshot;
-        else {
-            var moving = (reduced ? far : full).moving();
-            var positioned = new ArrayList<TrackPartSnapshot.Part>(moving.size());
-            for (var part : moving) part.appendPose(layout, movement, positioned);
-            cached = new TrackPartSnapshot(positioned);
-            if (endpoint >= 0) endpoints[endpoint] = new Endpoint(cached, layout);
+        if (side < 0) {
+            if (poses[tier] == null) poses[tier] = buildPose(reduced, movement);
+            return poses[tier];
         }
-        return poses[tier] = cached;
+        int index = endpointIndex(reduced);
+        if (endpoints[index] == null) endpoints[index] = new Endpoint(buildPose(reduced, side), layout);
+        return endpoints[index].snapshot;
     }
 
-    TrackPartSnapshot drawSnapshot() {
-        return merged || snapshot.parts().isEmpty() ? null : snapshot;
+    private TrackPartSnapshot buildPose(boolean reduced, float value) {
+        var moving = (reduced ? far : full).moving();
+        var positioned = new ArrayList<TrackPartSnapshot.Part>(moving.size());
+        for (var part : moving) part.appendPose(layout, value, positioned);
+        return new TrackPartSnapshot(positioned);
+    }
+
+    TrackPartSnapshot drawSnapshot(boolean reduced) {
+        parts.detail(reduced);
+        var snapshot = pose(reduced);
+        return snapshot.parts().isEmpty() ? null : snapshot;
     }
 
     TrackStaticMesh build(long chunk) {
@@ -139,89 +162,87 @@ final class NativeTurnoutRenderState implements AutoCloseable {
         return NativeTurnoutMeshes.build(layout, full.fixed().getOrDefault(chunk, List.of()), chunk, 0);
     }
 
-    com.unrealtrainmod.track.mesh.RailTrackMeshData buildLodData(long chunk) {
-        return NativeTurnoutMeshes.build(layout, far.fixed().getOrDefault(chunk, List.of()), chunk, 0);
+    TrackPreparation.Mesh worldMesh(long chunk, int tier) {
+        var source = tier == 2 ? distant : tier == 1 ? far : full;
+        if (source == null) return null;
+        var rigid = new TurnoutParts();
+        var fixed = source.fixed().getOrDefault(chunk, List.of());
+        return rigid.finish(NativeTurnoutMeshes.build(layout, fixed, chunk, 0, rigid));
     }
-    private static boolean loaded(long chunk, Set<Long> chunks, ClientLevel level) {
-        return chunks.contains(chunk) && level.hasChunk(ChunkPos.getX(chunk), ChunkPos.getZ(chunk));
-    }
-    /** Freeze the representation before uploads: all views in this frame use the same choice. */
-    boolean prepareEndpoint(long frame, Set<Long> chunks, ClientLevel level, boolean shadow, TrackRenderStats stats) {
-        int index = endpointIndex();
-        if (representationFrame != frame) {
-            representationFrame = frame; merged = index >= 0 && !endpoints[index].groups.isEmpty();
-            if (merged) {
-                var endpoint = endpoints[index];
-                for (long chunk : endpoint.groups.keySet()) if (loaded(chunk, chunks, level)) {
-                    var cached = endpoint.meshes.get(chunk);
-                    if (cached == null || !cached.mesh().isEmpty() && !buffers.ready(cached.mesh())) { merged = false; break; }
-                }
-            }
-        }
-        if (index >= 0) {
-            var endpoint = endpoints[index];
+
+    Map<Long, EndpointMesh> prepareEndpoint(boolean reduced, long frame, Set<Long> chunks, TrackRenderStats stats) {
+        int index = endpointIndex(reduced);
+        var endpoint = index < 0 ? null : endpoints[index];
+        boolean merged = endpoint != null && endpoint.ready(frame, chunks, buffers);
+        if (endpoint != null) {
             for (var group : endpoint.groups.entrySet()) {
-                long chunk = group.getKey(); if (!loaded(chunk, chunks, level)) continue;
+                long chunk = group.getKey(); if (!chunks.contains(chunk)) continue;
                 var cached = endpoint.meshes.get(chunk);
-                boolean buildEndpoint = cached == null && !shadow && !endpoint.failed.contains(chunk);
-                if (cached == null && !shadow && !buildEndpoint) NativeTurnoutLoading.budgetWait(loading);
-                if (buildEndpoint) {
-                    try (var operation = NativeTurnoutLoading.open(loading, "geometry/endpointCache")) {
-                        if (operation != null) {
-                            operation.value("endpoint", index & 1); operation.value("lod", index / 2);
-                            operation.value("chunkX", ChunkPos.getX(chunk)); operation.value("chunkZ", ChunkPos.getZ(chunk));
-                        }
-                        if (!endpoint.pending.containsKey(chunk)) {
-                            var captured = List.copyOf(group.getValue());
-                            var ticket = com.unrealtrainmod.client.ModelPreparation.track(() -> NativeTurnoutMeshes.endpoint(layout, chunk, captured),
-                                    TrackPreparation::size, ignored -> {});
-                            if (ticket != null) {
-                                endpoint.pending.put(chunk, ticket);
-                                ticket.whenReady(() -> {
-                                    try {
-                                        var data = ticket.take();
-                                        var domain = index < 2 ? TrackStaticMesh.PageDomain.ENDPOINT : TrackStaticMesh.PageDomain.REDUCED_ENDPOINT;
-                                        endpoint.meshes.put(chunk, new EndpointMesh(new RailTrackGpuMesh(data, domain), TrackPreparation.size(data)));
-                                        NativeTurnoutLoading.associate(endpoint.meshes.get(chunk).mesh(), loading);
-                                    } catch (RuntimeException exception) {
-                                        endpoint.failed.add(chunk); ticket.close();
-                                        org.slf4j.LoggerFactory.getLogger(NativeTurnoutRenderState.class).warn("Cannot prepare turnout endpoint", exception);
-                                    } finally { endpoint.pending.remove(chunk); }
-                                });
-                            }
-                        }
-                    } catch (RuntimeException exception) {
-                        var failed = endpoint.pending.remove(chunk); if (failed != null) failed.close();
-                        endpoint.failed.add(chunk);
-                        org.slf4j.LoggerFactory.getLogger(NativeTurnoutRenderState.class).warn("Cannot prepare turnout endpoint", exception);
-                    }
+                if (cached != null) {
+                    if (!cached.mesh().isEmpty()) buffers.request(cached.mesh(), TrackRenderStats.STRUCTURE_ASSEMBLY);
+                    continue;
                 }
-                if (cached != null && !cached.mesh().isEmpty()) buffers.request(cached.mesh(), TrackRenderStats.STRUCTURE_ASSEMBLY);
+                // Both views share one ticket per endpoint and chunk.
+                if (endpoint.pending.containsKey(chunk) || endpoint.failed.contains(chunk)) continue;
+                try (var operation = NativeTurnoutLoading.open(loading, "geometry/endpointCache")) {
+                    if (operation != null) {
+                        operation.value("endpoint", index & 1); operation.value("lod", index / 2);
+                        operation.value("chunkX", ChunkPos.getX(chunk)); operation.value("chunkZ", ChunkPos.getZ(chunk));
+                    }
+                    var captured = List.copyOf(group.getValue());
+                    var ticket = com.unrealtrainmod.client.ModelPreparation.track(
+                            () -> NativeTurnoutMeshes.endpoint(layout, chunk, captured), TrackPreparation::size, ignored -> {});
+                    if (ticket == null) {
+                        NativeTurnoutLoading.budgetWait(loading);
+                        continue;
+                    }
+                    if (stats != null) stats.nativeEndpointBuilt();
+                    endpoint.pending.put(chunk, ticket);
+                    ticket.whenReady(() -> {
+                        try {
+                            var data = ticket.take();
+                            var domain = index < 2 ? TrackStaticMesh.PageDomain.ENDPOINT : TrackStaticMesh.PageDomain.REDUCED_ENDPOINT;
+                            var mesh = new RailTrackGpuMesh(data, domain);
+                            endpoint.meshes.put(chunk, new EndpointMesh(mesh, TrackPreparation.size(data)));
+                            NativeTurnoutLoading.associate(mesh, loading);
+                        } catch (RuntimeException exception) {
+                            endpoint.failed.add(chunk);
+                            ticket.close();
+                            org.slf4j.LoggerFactory.getLogger(NativeTurnoutRenderState.class).warn("Cannot prepare turnout endpoint", exception);
+                        } finally { endpoint.pending.remove(chunk); }
+                    });
+                } catch (RuntimeException exception) {
+                    var failed = endpoint.pending.remove(chunk);
+                    if (failed != null) failed.close();
+                    endpoint.failed.add(chunk);
+                    org.slf4j.LoggerFactory.getLogger(NativeTurnoutRenderState.class).warn("Cannot prepare turnout endpoint", exception);
+                }
             }
         }
         if (stats != null) {
             long bytes = 0;
-            for (var endpoint : endpoints) if (endpoint != null) for (var cached : endpoint.meshes.values()) bytes += cached.bytes();
+            for (var variant : endpoints) if (variant != null) for (var cached : variant.meshes.values()) bytes += cached.bytes();
             stats.nativeEndpointCache(bytes, merged);
         }
-        return merged;
+        return merged ? endpoint.meshes : null;
     }
-    Map<Long, EndpointMesh> endpointMeshes() { return endpoints[endpointIndex()].meshes; }
     void removeChunk(long chunk) {
         for (var endpoint : endpoints) if (endpoint != null) {
+            endpoint.checkedFrame = -1;
             var pending = endpoint.pending.remove(chunk); if (pending != null) pending.close();
             var mesh = endpoint.meshes.remove(chunk); if (mesh != null) buffers.remove(mesh.mesh());
         }
-        representationFrame = -1; parts.removeChunk(chunk);
+        parts.removeChunk(chunk);
         if (loading != null) loading.restart("chunkRemoved");
     }
     void invalidateGpu() {
-        representationFrame = -1; merged = false; parts.invalidateInstances();
+        for (var endpoint : endpoints) if (endpoint != null) endpoint.checkedFrame = -1;
+        parts.invalidateInstances();
         if (loading != null) loading.restart("backendInvalidated");
     }
     @Override public void close() {
         if (closed) return;
-        closed = true; parts.close(); snapshot = null;
+        closed = true; parts.close();
         java.util.Arrays.fill(poses, null);
         for (int i = 0; i < endpoints.length; i++) {
             var endpoint = endpoints[i]; if (endpoint == null) continue;
@@ -229,6 +250,7 @@ final class NativeTurnoutRenderState implements AutoCloseable {
             for (var cached : endpoint.meshes.values()) buffers.remove(cached.mesh());
             endpoints[i] = null;
         }
+        if (distant != null) distant.release();
         if (far != full) far.release();
         full.release();
     }

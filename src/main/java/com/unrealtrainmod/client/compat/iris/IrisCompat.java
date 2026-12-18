@@ -4,6 +4,10 @@
  */
 package com.unrealtrainmod.client.compat.iris;
 
+import com.unrealtrainmod.client.ClientConfig;
+import com.unrealtrainmod.client.renderer.hiz.HiZDepth;
+import com.unrealtrainmod.client.renderer.hiz.VehicleHiZPotential;
+
 import com.unrealtrainmod.client.GpuMemory;
 import com.unrealtrainmod.client.RenderDiagnostics;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer;
@@ -117,15 +121,26 @@ public final class IrisCompat {
         catch (Throwable exception) { throw new IllegalStateException("Cannot read Iris hand state", exception); }
     }
 
-    /** Only unwrap Iris's known forwarding layer; retain the underlying source's own flush policy. */
+    /** Peel only Iris forwarding layers. A non-flushable delegate still has a distinct identity. */
+    private static MultiBufferSource originalSource(MultiBufferSource buffers) throws Throwable {
+        while (bufferWrapper.isInstance(buffers)) buffers = (MultiBufferSource)originalBuffer.invoke(buffers);
+        return buffers;
+    }
+
+    /** Never flush or replace the delegate. A failed lookup forbids deferred submission. */
+    public static MultiBufferSource vehicleBufferSource(MultiBufferSource buffers) {
+        try { return originalSource(buffers); }
+        catch (Throwable exception) { return null; }
+    }
+
     static MultiBufferSource.BufferSource itemBuffer(MultiBufferSource buffers) {
         try {
-            while (bufferWrapper.isInstance(buffers)) buffers = (MultiBufferSource)originalBuffer.invoke(buffers);
+            return originalSource(buffers) instanceof MultiBufferSource.BufferSource source ? source : null;
         } catch (Throwable exception) { throw new IllegalStateException("Cannot unwrap Iris item buffers", exception); }
-        return buffers instanceof MultiBufferSource.BufferSource source ? source : null;
     }
 
     static void flushItemBuffer(MultiBufferSource.BufferSource source) {
+        IrisVehicleInstances.beforeExternalDraw();
         // Deferred batches can change CapturedRenderingState while they are submitted.
         int[] identity = currentIdentity();
         try { source.endBatch(); }
@@ -179,6 +194,8 @@ public final class IrisCompat {
     /** Iris destroys one pipeline per dimension. Detach program references before destroyShaders(),
      * then retire shared UTM buffers once, before the next frame publishes any uploads. */
     public static void onPipelineDestroy() {
+        IrisVehicleInstances.clear();
+        com.unrealtrainmod.client.FrameRenderStats.reset();
         RenderDiagnostics.mark("pipelineDestroy");
         IrisEmissivePass.detachPipeline();
         IrisVehicleReprojection.reset();
@@ -208,8 +225,7 @@ public final class IrisCompat {
             }
             if (switching) {
                 com.unrealtrainmod.client.wiring.WiringRenderCache.clear();
-                TrainModelRenderer.clearWorld();
-                TrainModelRenderer.resetStatistics();
+                TrainModelRenderer.resetWorldQueue();
             }
             ClientTrackCache.INSTANCE.invalidateGpuBuffers();
             IrisModelRenderer.clear();
@@ -221,6 +237,7 @@ public final class IrisCompat {
             pipelineResetPending = false;
             if (switching) LoggerFactory.getLogger(IrisCompat.class).info("World rendering backend: {}", active ? "Iris" : "native");
         }
+        HiZDepth.beginFrame();
         IrisVehicleReprojection.beginFrame();
         IrisGeometryCache.beginFrame();
         RenderDiagnostics.mark("uploads");
@@ -243,6 +260,7 @@ public final class IrisCompat {
         // Do not build another slice with the outgoing pipeline's vertex format.
         if (!pipelineResetPending) {
             if (active) IrisModelRenderer.endFrame();
+            VehicleHiZPotential.endFrame(ClientConfig.LOG_VEHICLE_INSTANCING_STATS.getAsBoolean());
             com.unrealtrainmod.client.ModelUploads.endFrame();
         }
         if (Minecraft.getInstance().level != null) {

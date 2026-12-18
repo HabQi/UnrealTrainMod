@@ -6,7 +6,7 @@ import org.slf4j.LoggerFactory;
 
 /** Vehicle-local Z is longitudinal for both scaled MQO and reoriented IR OBJ geometry. */
 public final class VehicleMeshSlicer {
-    static final int STEP = 3;
+    public static final int STEP = 3;
     // Bound expansion from untrusted model coordinates before walking the planes.
     private int remainingCuts = 1_000_000;
     private final int[] corners = new int[3];

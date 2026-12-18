@@ -4,7 +4,7 @@ package com.unrealtrainmod.compat.rtm.script;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.PartSelection;
-import com.unrealtrainmod.compat.rtm.E353Pantograph;
+import com.unrealtrainmod.compat.rtm.RtmPantograph;
 import com.unrealtrainmod.compat.rtm.RtmScriptProfiles.VehicleProfile;
 import com.unrealtrainmod.model.ModelSource;
 import com.unrealtrainmod.resource.PackageAsset;
@@ -60,9 +60,9 @@ public final class VehicleScriptSnapshot {
 
         private static Captured capturePantograph(VehicleScriptRuntime runtime, RtmVehicleView view, boolean rear)
                 throws IOException, ScriptException, NoSuchMethodException {
-            var frames = new ArrayList<List<Draw>>(E353Pantograph.STEPS + 1);
-            for (int step = 0; step <= E353Pantograph.STEPS; step++) {
-                view.setPantographStep(step);
+            var frames = new ArrayList<List<Draw>>(RtmPantograph.STEPS + 1);
+            for (int step = 0; step <= RtmPantograph.STEPS; step++) {
+                view.setPantographMovement((float)step / RtmPantograph.STEPS);
                 var draws = new ArrayList<>(runtime.capture("renderPantoF", view));
                 if (rear) draws.addAll(runtime.capture("renderPantoB", view));
                 frames.add(List.copyOf(draws));
@@ -71,7 +71,7 @@ public final class VehicleScriptSnapshot {
             if (down.isEmpty() || frames.stream().anyMatch(frame -> !frame.stream().map(Draw::selection).toList().equals(down))) {
                 throw new IOException("E353 pantograph poses do not reference a stable set of parts");
             }
-            view.setPantographStep(0);
+            view.setPantographMovement(0);
             var parts = Set.copyOf(down);
             var full = runtime.capture(view);
             var rigid = full.stream().filter(draw -> !parts.contains(draw.selection())).toList();

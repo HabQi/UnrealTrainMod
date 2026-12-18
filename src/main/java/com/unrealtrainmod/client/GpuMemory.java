@@ -16,16 +16,31 @@ public final class GpuMemory {
     // NVX reports usable dedicated storage. Firmware may reserve part of the nominal size.
     private static final int CAPACITY_TOLERANCE_MIB = 256;
     private static final long SECOND = 1_000_000_000L;
-    private record Tier(int[] budgets, int uploadMiB, int retention, double lod) {}
-    private static final Tier LOW = new Tier(new int[]{640, 64, 64, 896, 128, 128}, 128, 5, 0.75);
-    private static final Tier MEDIUM = new Tier(new int[]{832, 256, 128, 1088, 128, 128}, 192, 8, 0.875);
-    private static final Tier LARGE = new Tier(new int[]{1152, 384, 192, 1216, 192, 192}, 256, 10, 1);
-    private static final Tier HIGH = new Tier(new int[]{1536, 512, 256, 1536, 256, 256}, 384, 15, 1);
+    private record Tier(int capacityMiB, int targetFreeMiB, int minMiB, int maxMiB,
+                        int[] budgets, int uploadMiB, int retention, double lod) {
+        int baseMiB() {
+            int total = 0;
+            for (int share : budgets) total += share;
+            return total;
+        }
+    }
+    private static final Tier LOW = new Tier(6144, 512, 1920, 2432,
+            new int[]{832, 64, 64, 1088, 128, 128}, 128, 5, 0.75);
+    private static final Tier MEDIUM = new Tier(8192, 768, 2560, 3200,
+            new int[]{1024, 256, 128, 1280, 128, 128}, 192, 8, 0.875);
+    private static final Tier LARGE = new Tier(12288, 1024, 3328, 4096,
+            new int[]{1408, 384, 192, 1472, 192, 192}, 256, 10, 1);
+    private static final Tier HIGH = new Tier(16384, 1280, 4352, 5120,
+            new int[]{1792, 512, 256, 1792, 256, 256}, 384, 15, 1);
     private static volatile MemoryProfile detected = MemoryProfile.VRAM_6GB;
     static String renderer = "unknown", source = "fallback", reason = "normal";
     static long capacityMiB, availableMiB = -1, recoveries;
     private static boolean nvx;
-    private static final int RECOVER_FREE_MIB = 768;
+    private static final int CRITICAL_FREE_MIB = 448, RECOVER_FREE_MIB = 704;
+    private static final int STEP_MIB = 32;
+    private static Tier sampledTier;
+    static long profileFreeMiB = -1, targetFreeMiB, budgetAdjustment;
+    private static long retentionSpare;
     private static long overSince, highSince;
     static int budgetPressure;
     private static int pressure;
@@ -107,6 +122,10 @@ public final class GpuMemory {
         return ClientConfig.IRIS_VEHICLE_SHADOW_LOD.getAsBoolean();
     }
 
+    public static boolean shadowLod2() {
+        return shadowLod() && ClientConfig.IRIS_VEHICLE_SHADOW_LOD2.getAsBoolean();
+    }
+
     public static ClientConfig.TranslucentRenderMode transparency() {
         var value = ClientConfig.TRANSLUCENT_RENDER_MODE.get();
         return value == ClientConfig.TranslucentRenderMode.AUTO ? ClientConfig.TranslucentRenderMode.PERFORMANCE : value;
@@ -133,7 +152,13 @@ public final class GpuMemory {
     public static long limit(GpuResidency.Kind kind) {
         if (kind == GpuResidency.Kind.FIXED) return 0;
         Tier tier = tier(profile());
-        if (tier != null) return MIB * tier.budgets[kind.ordinal()];
+        if (tier != null) {
+            long share = MIB * tier.budgets[kind.ordinal()];
+            if (tier == sampledTier && (kind == GpuResidency.Kind.BASE_TEXTURE || kind == GpuResidency.Kind.IRIS)) {
+                share += budgetAdjustment / 2;
+            }
+            return share;
+        }
         return MIB * switch (kind) {
             case BASE_TEXTURE -> ClientConfig.BASE_TEXTURE_CACHE_MIB.get();
             case NATIVE_GEOMETRY -> ClientConfig.NATIVE_GEOMETRY_CACHE_MIB.get();
@@ -161,12 +186,43 @@ public final class GpuMemory {
 
     static long highBudget(long budget) { return budget * 7 / 6; }
 
-    /** Only a measured shortage can bypass idle retention. Keep the hysteresis across profile changes. */
-    static long sampleShortfall() {
-        if (!nvx) return 0;
-        int free = GL11.glGetInteger(NVXGPUMemoryInfo.GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX);
-        availableMiB = free >= 0 && free / 1024L <= capacityMiB ? free / 1024L : -1;
-        if (availableMiB < 0 || availableMiB >= (critical() ? RECOVER_FREE_MIB : 512)) return 0;
+    // Use only the slack left after this sample's budget adjustment. Never add a second allowance.
+    static long retentionLimit(long budget) {
+        return budget + Math.min(highBudget(budget) - budget, retentionSpare);
+    }
+
+    /** Sample before any trim so the NVX reading and managed bytes describe the same allocations. */
+    static long sampleBudget(long managed) {
+        if (nvx) {
+            int free = GL11.glGetInteger(NVXGPUMemoryInfo.GL_GPU_MEMORY_INFO_CURRENT_AVAILABLE_VIDMEM_NVX);
+            availableMiB = free >= 0 && free / 1024L <= capacityMiB ? free / 1024L : -1;
+        }
+        var preset = tier(profile());
+        if (preset != sampledTier || availableMiB < 0) budgetAdjustment = 0;
+        sampledTier = preset;
+        targetFreeMiB = preset == null ? 0 : preset.targetFreeMiB;
+        profileFreeMiB = availableMiB;
+        retentionSpare = Long.MAX_VALUE;
+        if (availableMiB < 0) return 0;
+        if (preset != null) {
+            // A forced smaller profile sees the actual card's usage against the selected capacity.
+            if (ClientConfig.GPU_MEMORY_PROFILE.get() != MemoryProfile.AUTO) {
+                profileFreeMiB -= Math.max(0, capacityMiB - preset.capacityMiB);
+            }
+            // Subtract external usage only. Upload reservations are already part of managed.
+            long room = managed / MIB + profileFreeMiB;
+            long target = Math.clamp(room - targetFreeMiB, preset.minMiB, preset.maxMiB);
+            int base = preset.baseMiB();
+            long current = base + budgetAdjustment / MIB;
+            // Ignore sub-step fluctuations. Recover slowly, but yield space in one sample.
+            if (Math.abs(target - current) >= STEP_MIB) {
+                current = Math.min(current + 2 * STEP_MIB, target / STEP_MIB * STEP_MIB);
+                budgetAdjustment = (current - base) * MIB;
+            }
+            retentionSpare = Math.max(0, room - current - LOW.targetFreeMiB) * MIB;
+        }
+        // Only physical free VRAM may trigger emergency eviction or the existing low-VRAM LOD.
+        if (availableMiB >= (critical() ? RECOVER_FREE_MIB : CRITICAL_FREE_MIB)) return 0;
         return (RECOVER_FREE_MIB - availableMiB) * MIB;
     }
 

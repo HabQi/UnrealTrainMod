@@ -156,8 +156,10 @@ public final class LoadedModel {
                 var lit = instance.rigidIrParts();
                 var groups = lit.isEmpty() ? List.of(VehicleLod.Group.rigid(this, selection, null))
                         : lit.stream().map(part -> VehicleLod.Group.rigid(this, part.selection(), part.lighting())).toList();
-                var distant = instance.distantIrParts().stream().map(IrModelPart::selection)
-                        .filter(part -> !part.batches().isEmpty()).toList();
+                var distant = instance.definition.actions().pantographs().isEmpty()
+                        ? instance.distantIrParts().stream().map(IrModelPart::selection)
+                                .filter(part -> !part.batches().isEmpty()).toList()
+                        : prepared.pantographParts();
                 return new VehicleLod(this, asset, prepared.packageDigest(), role.name(), groups, tiles(), rollsigns,
                         distant, prepared.voxelLod(), role == VehiclePartRole.BODY);
             });
@@ -178,16 +180,16 @@ public final class LoadedModel {
         }
     }
 
-    public record Instance(Source model, VehicleDefinition.Instance definition, PartSelection visibleParts,
+    public record Instance(Source model, VehicleDefinition.Instance definition, PartSelection visibleParts, PartSelection rigidParts,
                            IrModelBinding irBinding, List<PreparedModel.RollsignFrame> rollsigns, String modelName) {
         public ModelData.Position offset() { return definition.offset(); }
         public boolean hasRenderScript() { return definition.source().rendererPath() != null; }
         public VehicleScriptLod scriptLod() {
             var role = definition.role() == VehiclePartRole.BODY ? VehiclePartRole.BODY : VehiclePartRole.FRONT_BOGIE;
-            return model.scriptLods.get(role);
-        }
-        public PartSelection rigidParts() {
-            return irBinding == null ? model.visibleParts() : irBinding.rigidParts().get(definition.role());
+            var script = model.scriptLods.get(role);
+            // A single captured body pose would freeze scripted movement and its configured fallback.
+            if (script != null && !script.hasPantograph() && !definition.actions().pantographs().isEmpty()) return null;
+            return script;
         }
         public List<IrModelPart> rigidIrParts() {
             return irBinding == null ? List.of() : irBinding.rigidLightingParts().getOrDefault(definition.role(), List.of());

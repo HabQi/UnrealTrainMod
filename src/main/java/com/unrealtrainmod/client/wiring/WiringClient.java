@@ -8,7 +8,6 @@ import com.unrealtrainmod.client.compat.iris.IrisGeometryCache;
 import com.unrealtrainmod.compat.rtm.script.ConnectorScriptRuntime;
 import com.unrealtrainmod.compat.rtm.script.RtmScriptCache;
 import com.unrealtrainmod.compat.rtm.script.WireScriptRuntime;
-import com.unrealtrainmod.entity.ConnectorEntity;
 import com.unrealtrainmod.item.WiringItem;
 import com.unrealtrainmod.wiring.ConnectorData;
 import com.unrealtrainmod.wiring.WireData;
@@ -25,14 +24,11 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.world.InteractionHand;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.AABB;
-import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.neoforged.bus.api.IEventBus;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
-import net.neoforged.neoforge.client.event.InputEvent;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 import net.neoforged.neoforge.event.entity.player.PlayerInteractEvent;
 import net.neoforged.neoforge.event.level.LevelEvent;
@@ -125,23 +121,8 @@ public final class WiringClient {
     public static void register(IEventBus bus) {
         bus.addListener(WiringClient::message); bus.addListener(WiringClient::airUse); bus.addListener(WiringClient::emptyUse);
         bus.addListener(WiringClient::render); bus.addListener(WiringClient::unload); bus.addListener(WiringClient::logout);
-        bus.addListener(WiringClient::pickConnector);
     }
 
-    private static void pickConnector(InputEvent.InteractionKeyMappingTriggered event) {
-        if (!event.isPickBlock()) return;
-        var mc = Minecraft.getInstance();
-        var player = mc.player;
-        if (player == null || mc.gameMode == null || player.isSpectator() || player.getAbilities().instabuild
-                || !(mc.hitResult instanceof EntityHitResult hit) || !(hit.getEntity() instanceof ConnectorEntity connector)) return;
-        // Vanilla handles creative entity picks. Match its survival block-pick behavior for connectors.
-        var stack = connector.getPickResult();
-        if (stack == null) return;
-        var inventory = player.getInventory();
-        int slot = inventory.findSlotMatchingItem(stack);
-        if (Inventory.isHotbarSlot(slot)) inventory.selected = slot;
-        else if (slot >= 0) mc.gameMode.handlePickItem(slot);
-    }
     public static void preview(ConnectorData node) { preview = node; }
     public static ConnectorData displayed(ConnectorData node) {
         if (preview != null && node.id().equals(preview.id())) return preview;

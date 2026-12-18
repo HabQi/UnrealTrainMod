@@ -20,6 +20,7 @@ public final class ClientConfig {
 
     public static final ModConfigSpec.EnumValue<MemoryProfile> GPU_MEMORY_PROFILE = BUILDER
             .comment("AUTO detects dedicated VRAM. CUSTOM uses individual budgets and retention times. Manual graphics settings always take priority.",
+                    "Presets adjust cache budgets when free VRAM is available via NVX. The 6 GB profile targets about 5.5 GiB total usage.",
                     "Base texture and PBR limits are independent of VRAM. Reload resources after changing either limit.")
             .translation("unrealtrainmod.configuration.gpuMemoryProfile")
             .defineEnum("gpuMemoryProfile", MemoryProfile.AUTO);
@@ -75,14 +76,20 @@ public final class ClientConfig {
             .defineInRange("vehicleLodDistanceScale", 0.0, 0.0, 4.0);
 
     public static final ModConfigSpec.BooleanValue IRIS_VEHICLE_SHADOW_LOD = BUILDER
-            .comment("Use whole LOD2 parts for Iris shadows from 8 blocks, switching back below 6 (scaled by vehicle LOD distance).",
-                    "Shadows may simplify animations such as doors. Main view detail is unchanged. No reload required.")
+            .comment("Use LOD2 for Iris shadows from 8 blocks and low-poly body and bogie proxies from 24 blocks.",
+                    "Switch back below 20 and 6 blocks. All thresholds scale with vehicle LOD distance.",
+                    "Proxy shadows can fill windows and small gaps. Main view detail is unchanged. No reload required.")
             .translation("unrealtrainmod.configuration.irisVehicleShadowLod")
             .define("irisVehicleShadowLod", true);
 
+    public static final ModConfigSpec.BooleanValue IRIS_VEHICLE_SHADOW_LOD2 = BUILDER
+            .comment("Use low-poly Iris shadow proxies at Shadow 2. Disable to keep Shadow 1 at long range for comparison.")
+            .translation("unrealtrainmod.configuration.irisVehicleShadowLod2")
+            .define("irisVehicleShadowLod2", true);
+
     public static final ModConfigSpec.DoubleValue TRACK_LOD_DISTANCE_SCALE = BUILDER
             .comment("Zero selects the automatic scale. Manual values 0.25 to 4 override every profile.",
-                    "Scales the track and turnout LOD entry distance. At 1.0, switch to reduced detail at 48 blocks.",
+                    "Scales R11 moving blades and their endpoints only (48 blocks at 1.0). Ordinary tracks and all fixed turnout parts use fixed main 36/72 and shadow 8/24 thresholds.",
                     "The return threshold stays 4 blocks below the scaled entry distance (44 blocks at 1.0).")
             .translation("unrealtrainmod.configuration.trackLodDistanceScale")
             .defineInRange("trackLodDistanceScale", 0.0, 0.0, 4.0);
@@ -203,6 +210,20 @@ public final class ClientConfig {
                     "Iris GPU samples cover one direct vehicle range, not an entire view or the shader pack's full frame.",
                     "IR loading reports static/animated batch layout and transform-group composition while enabled.",
                     "Vehicle batch potential estimates additional opaque calls that could be merged by geometry and texture layout.",
+                    "Vehicle queue comparison estimates cross-train merges using both strict and unwrapped Iris buffer identities.",
+                    "Vehicle reorder potential simulates opaque reordering across vehicles with intact Iris MultiDraw calls.",
+                    "Vehicle part culling reports skipped parts and opaque triangles, final GPU calls and CPU cost.",
+                    "Vehicle visibility potential samples the remaining opaque ranges in native and Iris world views.",
+                    "Vehicle Hi-Z reports native and Iris main-pass occlusion, adaptive activation and indirect draws.",
+                    "Iris translucent batching preserves surface order. Compare with -Dunrealtrainmod.vehicleTranslucentBatching=false.",
+                    "Vehicle light layers report draw cost, skip reasons, repeated geometry and GPU-culled triangles.",
+                    "Use -Dunrealtrainmod.vehicleLightHiZ=auto, on or off. Disabling vehicleMainHiZ also disables lamp culling.",
+                    "Use -Dunrealtrainmod.vehicleTranslucentStats=false or -Dunrealtrainmod.vehicleLightStats=false to disable the respective diagnostics.",
+                    "Vehicle MDI compares native opaque GPU calls before and after batching. Use -Dunrealtrainmod.vehicleMdi=false to disable.",
+                    "Vehicle MDI plan and Vehicle VAO report batch selection, state switching, binding and cleanup costs.",
+                    "Set -Dunrealtrainmod.vehicleMdiPlan=auto, legacy or unified. Override the shared VAO with -Dunrealtrainmod.vehicleSharedVao=true or false.",
+                    "Use -Dunrealtrainmod.vehicleMainHiZ=auto, on or off. Iris shadows are diagnostic only.",
+                    "Frame performance includes frame intervals, CPU wall time before swap and sampled GPU spans with percentiles.",
                     "Disabling skips counters/timing and releases queries at the next vehicle queue frame.")
             .translation("unrealtrainmod.configuration.logVehicleInstancingStats")
             .define("logVehicleInstancingStats", false);
@@ -236,6 +257,11 @@ public final class ClientConfig {
                     "Also samples the track GPU timeline span every 16 frames using nonblocking timestamps,",
                     "excluding builds, static uploads and empty frames; motion samples include streaming uploads.",
                     "Separates stationary and animated GPU samples, and reports turnout/JS/part/streaming metrics.",
+                    "Native turnout potential compares regional pages with instance runs and reports selected strategies.",
+                    "Rail Hi-Z tracks R3/R4, IR and RTM separately. Use -Dunrealtrainmod.railMainHiZ=auto, on or off.",
+                    "Rail MDI compares indirect batching for ordinary rails. Use -Dunrealtrainmod.railMdi=false to disable.",
+                    "Use -Dunrealtrainmod.packRailMdi=false or -Dunrealtrainmod.packRailHiZ=false to exclude IR and RTM only.",
+                    "Frame performance includes frame intervals, CPU wall time before swap and sampled GPU spans with percentiles.",
                     "CPU times are submission costs; GPU spans are not full-frame times or pure shader activity.",
                     "Disabling skips counters and timing and releases the GPU queries on the next track pass.")
             .translation("unrealtrainmod.configuration.logTrackRenderStats")
@@ -243,7 +269,7 @@ public final class ClientConfig {
 
     public static final ModConfigSpec.BooleanValue LOG_TRACK_LOD_DETAILS = BUILDER
             .comment("Sample ordinary track LOD by segment and chunk in the main view every five seconds.",
-                    "Prepares missing comparison meshes in the background to report both triangle counts.")
+                    "Prepares missing comparison meshes in the background to report all three triangle counts.")
             .translation("unrealtrainmod.configuration.logTrackLodDetails")
             .define("logTrackLodDetails", false);
 

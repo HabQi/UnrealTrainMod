@@ -38,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.ResourceManager;
@@ -56,16 +57,30 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
     }
     private record MaterialKey(ResourceLocation texture, boolean doubleSided) {}
     private record MeshKey(PackageAsset model, RailDefinition.Format format, float scale) {}
+
+    /** Ordered selections of the same source meshes share one module across chunks and tracks. */
+    public static final class ScriptModules {
+        private final Map<List<IndexedMesh>, IndexedMesh> modules = new ConcurrentHashMap<>();
+
+        IndexedMesh resolve(List<IndexedMesh> parts) {
+            if (parts.size() == 1) return parts.getFirst();
+            return modules.computeIfAbsent(List.copyOf(parts), meshes -> merge(meshes, 0));
+        }
+    }
+
     /**
      * Reference-gauge geometry with the rail top already translated to Y=0. Flat batches keep the
      * source-level material merge; parts retain the authored grouping for scripts.
      */
     public record Model(List<Batch> batches, List<Part> parts, double padding, ModelBounds bounds,
                         RailDefinition.Format format, double period, boolean scripted, RailScriptRuntime script,
-                        RailMeshLod lod, Map<String, List<RailTrackMeshBuilder.Source>> nativeLod) implements AutoCloseable {
+                        RailMeshLod lod, Map<String, List<RailTrackMeshBuilder.Source>> nativeLod,
+                        Map<String, List<RailTrackMeshBuilder.Source>> nativeDistant,
+                        ScriptModules scriptModules, PackRailProxy proxy, PackRailProxy.Fits fits) implements AutoCloseable {
         public Model(List<Batch> batches, List<Part> parts, double padding, ModelBounds bounds, RailDefinition.Format format,
-                     double period, boolean scripted, RailScriptRuntime script) {
-            this(batches, parts, padding, bounds, format, period, scripted, script, new RailMeshLod(period), Map.of());
+                     double period, boolean scripted, RailScriptRuntime script, PackRailProxy.Fits fits) {
+            this(batches, parts, padding, bounds, format, period, scripted, script, new RailMeshLod(period), Map.of(), Map.of(),
+                    new ScriptModules(), new PackRailProxy(), fits);
         }
 
         public Model {
@@ -73,10 +88,18 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
             parts = List.copyOf(parts);
         }
 
+        public RailTrackMeshBuilder.ModuleFit fit() { return fits == null ? null : fits.turnout(); }
+
         public double scaleForGauge(double gauge) { return format.scaleForGauge(gauge); }
 
         Model withNativeLod(Map<String, List<RailTrackMeshBuilder.Source>> alternatives) {
-            return new Model(batches, parts, padding, bounds, format, period, scripted, script, lod, Map.copyOf(alternatives));
+            return withNativeLods(alternatives, Map.of());
+        }
+
+        Model withNativeLods(Map<String, List<RailTrackMeshBuilder.Source>> reduced,
+                             Map<String, List<RailTrackMeshBuilder.Source>> distant) {
+            return new Model(batches, parts, padding, bounds, format, period, scripted, script, lod,
+                    Map.copyOf(reduced), Map.copyOf(distant), scriptModules, proxy, fits);
         }
 
         @Override
@@ -256,7 +279,8 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                         }
                     }
                     preparedSource = new Model(flatBatches, parts, padding + source.period(), bounds.build(),
-                            source.format(), source.period(), scripted, script);
+                            source.format(), source.period(), scripted, script,
+                            scripted ? null : PackRailProxy.moduleFit(flatBatches, source.period()));
                     if (source.rendererPath() == null) sources.put(source, preparedSource);
                     models.put(definition.id(), preparedSource);
                 } catch (IOException | RuntimeException exception) {
@@ -275,10 +299,17 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 try (var stage = NativeLayoutProfile.stage("resource/texture")) {
                     railTextures.prepareNative(resources, NativeTurnoutModels.TEXTURE);
                     railTextures.prepareNative(resources, NativeTurnoutModels.LOD_TEXTURE);
+                    if (!nativeModel.nativeDistant().isEmpty()) {
+                        try { railTextures.prepareNative(resources, NativeTurnoutModels.DISTANT_TEXTURE); }
+                        catch (IOException exception) {
+                            LOGGER.warn("Cannot load R11 LOD2 atlas, using LOD1", exception);
+                            nativeModel = nativeModel.withNativeLod(nativeModel.nativeLod());
+                        }
+                    }
                 }
                 models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.R11, nativeModel);
                 try {
-                    var diamondModel = NativeDiamondModels.prepare(nativeModel).withNativeLod(nativeModel.nativeLod());
+                    var diamondModel = NativeDiamondModels.prepare(nativeModel).withNativeLods(nativeModel.nativeLod(), nativeModel.nativeDistant());
                     models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.DIAMOND_R11, diamondModel);
                 } catch (IllegalArgumentException exception) {
                     LOGGER.error("Cannot prepare native r11 diamond: {}", exception.getMessage(), exception);
@@ -286,21 +317,21 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 try (var stage = NativeLayoutProfile.stage("icon/singleCrossoverModel")) {
                     models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.SINGLE_CROSSOVER_R11,
                             NativeCrossoverModels.prepare(nativeModel, com.unrealtrainmod.track.mesh.NativeCrossoverLayout.Kind.SINGLE)
-                                    .withNativeLod(nativeModel.nativeLod()));
+                                    .withNativeLods(nativeModel.nativeLod(), nativeModel.nativeDistant()));
                 } catch (IllegalArgumentException exception) {
                     NativeTurnoutLoading.failure(trace, exception);
                     LOGGER.error("Cannot prepare native r11 single crossover: {}", exception.getMessage(), exception);
                 }
                 try (var stage = NativeLayoutProfile.stage("icon/scissorsModel")) {
                     models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.SCISSORS_R11,
-                            NativeCrossoverModels.prepare(nativeModel).withNativeLod(nativeModel.nativeLod()));
+                            NativeCrossoverModels.prepare(nativeModel).withNativeLods(nativeModel.nativeLod(), nativeModel.nativeDistant()));
                 } catch (IllegalArgumentException exception) {
                     NativeTurnoutLoading.failure(trace, exception);
                     LOGGER.error("Cannot prepare native r11 scissors: {}", exception.getMessage(), exception);
                 }
                 try (var stage = NativeLayoutProfile.stage("icon/doubleSlipModel")) {
                     models.put(com.unrealtrainmod.track.model.NativeTurnoutCatalog.DOUBLE_SLIP_R11,
-                            NativeDoubleSlipRenderState.model(nativeModel).withNativeLod(nativeModel.nativeLod()));
+                            NativeDoubleSlipRenderState.model(nativeModel).withNativeLods(nativeModel.nativeLod(), nativeModel.nativeDistant()));
                 } catch (IllegalArgumentException exception) {
                     NativeTurnoutLoading.failure(trace, exception);
                     LOGGER.error("Cannot prepare native r11 double slip: {}", exception.getMessage(), exception);
@@ -313,7 +344,8 @@ public final class ClientRailModelManager extends SimplePreparableReloadListener
                 try {
                     var model = NativeRailResources.load(resources, id);
                     railTextures.prepareNative(resources, NativeRailResources.textureId(id));
-                    railTextures.prepareNative(resources, NativeRailResources.textureId(NativeRailResources.lodId(id)));
+                    for (int tier = 1; tier <= 2; tier++)
+                        railTextures.prepareNative(resources, NativeRailResources.textureId(NativeRailResources.lodId(id, tier)));
                     models.put(id, model);
                 } catch (IOException | RuntimeException exception) {
                     LOGGER.error("Cannot prepare native rail {}", id, exception);

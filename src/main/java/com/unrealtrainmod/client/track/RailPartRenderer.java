@@ -492,7 +492,7 @@ final class RailPartRenderer implements AutoCloseable {
             if (operation != null) operation.value("path", instanced ? "instanced" : StaticModelShader.state() == null ? "buffered" : "sharedPart");
             if (instanced) {
                 var shader = InstancedModelShader.state();
-                shader.prepare(StaticModelShader.LEGACY_CUTOUT, true);
+                shader.prepareRail();
                 shader.renderOrigin().set(renderOrigin);
                 if (!state.prepareParts(TrackRenderTypes.part(key.texture, key.doubleSided, true),
                         modelView, event.getProjectionMatrix())) return;
@@ -506,7 +506,7 @@ final class RailPartRenderer implements AutoCloseable {
                     if (shader == null) {
                         if (!buffered(state, draw, modelView, renderOrigin, event, stats)) continue;
                     } else {
-                        shader.prepare(draw.pose, draw.light, StaticModelShader.LEGACY_CUTOUT, true);
+                        shader.prepareRail(draw.pose, draw.light);
                         shader.renderOrigin().set(renderOrigin);
                         if (!state.prepareParts(TrackRenderTypes.part(key.texture, key.doubleSided, false),
                                 modelView, event.getProjectionMatrix())) continue;

@@ -9,11 +9,15 @@ import com.unrealtrainmod.track.geometry.StraightTrackGeometry;
 import com.unrealtrainmod.track.path.TrackCursor;
 import com.unrealtrainmod.track.path.TrackPathSampler;
 import com.unrealtrainmod.track.path.TrackRoute;
+import com.unrealtrainmod.train.TrainConsist.StopReason;
+import com.unrealtrainmod.train.TrainManager.StateException;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.vehicle.VehicleDefinition;
+import com.unrealtrainmod.vehicle.VehiclePose;
 import com.unrealtrainmod.vehicle.VehiclePoseSolver;
 import java.util.ArrayList;
 import java.util.List;
+import net.minecraft.world.phys.AABB;
 
 /** Route-coordinate arithmetic shared by running, coupling and recovery. No world state is mutated. */
 final class TrainMotion {
@@ -21,9 +25,52 @@ final class TrainMotion {
 
     record Car(double offset, VehicleDefinition model, VehiclePoseSolver.Range range, double rear, double front) {}
 
+    /** Bounds include exact track samples for sweeps. The footprint matches the eventual physical pose. */
+    record CarPose(TrainCarState member, double progress, VehiclePose pose, TrainAnchor anchor,
+                   AABB bounds, AABB footprint) {}
+
+    record Candidate(double progress, List<CarPose> cars) {
+        List<AABB> areas() { return cars.stream().map(CarPose::bounds).toList(); }
+
+        /** A split can reverse the route frame but must preserve each car's exact world pose. */
+        Candidate rebased(TrainConsist original, TrainConsist part) {
+            var positions = new ArrayList<CarPose>(part.cars().size());
+            for (var member : part.cars()) {
+                var previous = cars.get(original.memberIndex(member.entityId()));
+                var spec = VehicleCatalog.find(member.modelId()).motionSpec();
+                var range = VehiclePoseSolver.range(part.route().getLength(), spec, member.direction());
+                double at = carProgress(part.progress(), member.offset(), range);
+                positions.add(new CarPose(member, at, previous.pose(), member.anchor(), previous.bounds(), previous.footprint()));
+            }
+            return new Candidate(part.progress(), List.copyOf(positions));
+        }
+
+        void checkCheckpoint(TrainRouteWindow window) {
+            for (var car : cars) {
+                if (!matchesAt(window, car.member(), car.progress())) throw new StateException(StopReason.INVALID_ANCHOR);
+            }
+        }
+    }
+
     /** Fixed member parameters and route-length limits, rebuilt when the running window changes. */
     record Prepared(TrainRouteWindow window, List<Car> cars, VehiclePoseSolver.Range range, List<Double> sampleOffsets,
                     double leadingForward, double leadingReverse) {
+        Candidate calculate(TrainConsist train, double progress) {
+            if (!range.contains(progress)) throw new StateException(StopReason.INSUFFICIENT_ROUTE);
+            var poses = new ArrayList<CarPose>(cars.size());
+            for (int i = 0; i < cars.size(); i++) {
+                var car = cars.get(i);
+                double local = carProgress(progress, car.offset(), car.range());
+                poses.add(solveCar(window, train.cars().get(i), local, car.model()));
+            }
+            return new Candidate(progress, List.copyOf(poses));
+        }
+
+        double nextBoundary(TrackGraph graph, double from, double target) {
+            double next = nextStep(window.route(), window.sampler(), sampleOffsets, from, target);
+            return window.turnoutMovement(graph).nextBoundary(this, from, next);
+        }
+
         List<TrackOccupancyManager.Interval> footprint(double progress) {
             double min = progress, max = progress;
             for (var car : cars) {
@@ -39,6 +86,36 @@ final class TrainMotion {
         }
     }
 
+    static Candidate calculate(TrainConsist train, double progress) {
+        return prepare(train).calculate(train, progress);
+    }
+
+    static CarPose solveCar(TrainRouteWindow window, TrainCarState car, double progress, VehicleDefinition model) {
+        var solved = VehiclePoseSolver.solve(window.sampler(), progress, model.motionSpec(), car.direction());
+        if (solved.failure() != null) {
+            throw new StateException(switch (solved.failure()) {
+                case INSUFFICIENT_ROUTE -> StopReason.INSUFFICIENT_ROUTE;
+                case DEGENERATE_GEOMETRY -> StopReason.DEGENERATE_GEOMETRY;
+            });
+        }
+        var bounds = solved.pose().boundsWithBogies(model);
+        return new CarPose(car, progress, solved.pose(), anchor(window.route(), window.sampler(), progress, car.direction()),
+                protectedArea(bounds, solved), bounds.inflate(0.01));
+    }
+
+    static AABB protectedArea(AABB bounds, VehiclePoseSolver.Result solved) {
+        for (var p : List.of(solved.frontTrackPosition(), solved.rearTrackPosition())) {
+            bounds = bounds.minmax(new AABB(p.x(), p.y(), p.z(), p.x(), p.y(), p.z()));
+        }
+        return bounds.inflate(0.01);
+    }
+
+    static List<AABB> swept(List<AABB> previous, List<AABB> next) {
+        var areas = new ArrayList<AABB>(previous.size());
+        for (int i = 0; i < previous.size(); i++) areas.add(previous.get(i).minmax(next.get(i)));
+        return areas;
+    }
+
     static Prepared prepare(TrainConsist train) {
         return prepare(train, train.window());
     }
@@ -50,6 +127,7 @@ final class TrainMotion {
         double leadingForward = Double.NEGATIVE_INFINITY, leadingReverse = Double.POSITIVE_INFINITY;
         for (var car : train.cars()) {
             var model = VehicleCatalog.find(car.modelId());
+            if (model == null) throw new StateException(StopReason.MISSING_MODEL);
             var spec = model.motionSpec();
             int direction = car.direction();
             var range = VehiclePoseSolver.range(window.route().getLength(), spec, direction);

@@ -29,7 +29,7 @@ public record VehicleDefinition(ResourceLocation id, String name, PackageAsset c
         if (ir != IrVehicleDefinition.NONE) ir = ir.withMaxSpeedKmh(performanceSpec.maxSpeed() * 3.6);
     }
     /**
-     * Bounds and pivot are source-local; offset retains the original static assembly. Door actions belong to
+     * Bounds and pivot are source-local; offset retains the original static assembly. RTM actions belong to
      * the body instance; bogie instances carry {@link VehicleActions#NONE}.
      */
     public record Instance(ModelSource source, ModelData.Position offset, VehiclePartRole role,

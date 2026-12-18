@@ -72,7 +72,7 @@ public final class TrainDriverManager {
                 player.displayClientMessage(Component.translatable("item.unrealtrainmod.key.driver_limit", MAX_DRIVERS), true);
                 return false;
             }
-            var train = manager.prepareDriving(entity);
+            var train = manager.prepareBoarding(entity, true);
             var local = TrainPassengerManager.boardingPoint(player, entity);
             var bounds = VehicleCatalog.find(entity.getModelId()).bounds();
             var front = local.z() >= bounds.centerZ() ? TrainCarEnd.FRONT : TrainCarEnd.REAR;
@@ -115,7 +115,7 @@ public final class TrainDriverManager {
         return player.serverLevel() == level && player.isAlive() && !player.isSpectator() && !player.hasDisconnected()
                 && !player.isRemoved() && !player.isChangingDimension()
                 && player.getVehicle() instanceof TrainEntity entity && entity.getUUID().equals(session.vehicle)
-                && manager.knownTrain(session.vehicle) == session.train && manager.drivingReady(session.train);
+                && manager.liveMemberReady(session.train, entity);
     }
 
     private TrainDriverSession acceptInput(ServerPlayer player, UUID id, long sequence) {
@@ -369,10 +369,12 @@ public final class TrainDriverManager {
                 .filter(value -> value == session || !valid(value) || value.silentTicks >= 60).toList());
     }
 
-    void stoppedAtEnd(TrainConsist train) {
+    void stopped(TrainConsist train) {
+        var message = Component.translatable("commands.unrealtrainmod.train.state."
+                + train.stopReason().name().toLowerCase(Locale.ROOT));
         for (var session : sessionsFor(train)) {
             send(session, true, Feedback.NONE);
-            session.player.displayClientMessage(Component.translatable("commands.unrealtrainmod.train.state.end_of_route"), true);
+            session.player.displayClientMessage(message, true);
         }
     }
 

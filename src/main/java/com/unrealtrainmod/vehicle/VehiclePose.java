@@ -6,11 +6,13 @@ package com.unrealtrainmod.vehicle;
 
 import com.unrealtrainmod.model.ModelBounds;
 import com.unrealtrainmod.track.geometry.TrackVector;
+import java.util.List;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.Tag;
 import net.minecraft.util.Mth;
 import net.minecraft.world.phys.AABB;
 import org.joml.Quaternionf;
+import org.joml.Vector3f;
 
 /** Immutable body frame and rail-datum bogie frames relative to that body. No mutable math is retained. */
 public record VehiclePose(Body body, Bogie frontBogie, Bogie rearBogie) {
@@ -81,6 +83,24 @@ public record VehiclePose(Body body, Bogie frontBogie, Bogie rearBogie) {
             result = result.minmax(transformedBounds(part.bounds(), body, local, rotation));
         }
         return result;
+    }
+
+    /** Use the same world-space bogie centres for a proposed pose and a loaded vehicle. */
+    public AABB boundsWithBogies(VehicleDefinition model) {
+        var p = body.position();
+        return withBogies(bounds(model), p.x(), p.y(), p.z(), body.yaw(), body.pitch());
+    }
+
+    public AABB withBogies(AABB bounds, double x, double y, double z, float yaw, float pitch) {
+        var rotation = Body.rotation(yaw, pitch);
+        var local = new Vector3f();
+        for (var bogie : List.of(frontBogie, rearBogie)) {
+            var p = bogie.position();
+            rotation.transform(local.set((float)p.x(), (float)p.y(), (float)p.z()));
+            double bx = x + local.x, by = y + local.y, bz = z + local.z;
+            bounds = bounds.minmax(new AABB(bx, by, bz, bx, by, bz));
+        }
+        return bounds;
     }
 
     public static AABB staticBounds(ModelBounds bounds, Body body) {

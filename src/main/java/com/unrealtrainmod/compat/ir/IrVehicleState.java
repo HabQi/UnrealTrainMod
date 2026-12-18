@@ -9,7 +9,6 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import net.minecraft.nbt.CompoundTag;
 
 /** Server-owned values and edge clocks; no animation matrices are loaded on the server. */
 public final class IrVehicleState {
@@ -23,7 +22,7 @@ public final class IrVehicleState {
     private final Map<String, IrControlSoundState> soundStates = new HashMap<>();
     private final Map<UUID, String> soundOwners = new HashMap<>();
     private final Map<String, Float> moveValues = new HashMap<>();
-    private boolean dirty, front, rear;
+    private boolean dirty, controlsChanged, front, rear;
     private boolean bellActive, bellPulse, hornActive, hornPulse;
     private long bellActivations, hornActivations, frontCouplings, rearCouplings;
 
@@ -36,6 +35,7 @@ public final class IrVehicleState {
         next.controls().forEach((group, control) -> {
             if (control.readOnly() || control.type() == IrControlDefinition.Type.PRESS) values.remove(group);
         });
+        controlsChanged = true;
         bellActive = soundMode(definition.sounds().bellGroups(), runtime) != SoundMode.OFF;
         hornActive = soundMode(definition.sounds().hornGroups(), runtime) != SoundMode.OFF;
         bellPulse = hornPulse = false;
@@ -58,6 +58,7 @@ public final class IrVehicleState {
         }
         if (values.getOrDefault(group, control.defaultValue()) == value) return false;
         values.put(group, value);
+        controlsChanged = true;
         if (value == 1 && !heldPresses.containsValue(group)
                 && (pulse || control.type() == IrControlDefinition.Type.PRESS)) releases.put(group, tick + 1);
         else releases.remove(group);
@@ -72,7 +73,7 @@ public final class IrVehicleState {
         while (iterator.hasNext()) {
             var entry = iterator.next();
             if (entry.getValue() > tick) continue;
-            values.put(entry.getKey(), 0f); iterator.remove(); dirty = true;
+            values.put(entry.getKey(), 0f); iterator.remove(); dirty = controlsChanged = true;
         }
         var mode = soundMode(definition.sounds().bellGroups(), runtime);
         boolean nextBell = mode != SoundMode.OFF;
@@ -196,23 +197,28 @@ public final class IrVehicleState {
                 bellActivations, bellPulse, hornActivations, hornPulse, frontCouplings, rearCouplings);
     }
 
-    public CompoundTag saveValues() {
+    public boolean controlsChanged() { return controlsChanged; }
+
+    /** Sound and animation edges alone never require a new persistent controls snapshot. */
+    public Map<String, Float> persistentValues() {
+        controlsChanged = false;
         var saved = new HashMap<>(values);
         definition.controls().forEach((group, control) -> {
             if (control.readOnly() || control.type() == IrControlDefinition.Type.PRESS) saved.remove(group);
         });
-        releases.keySet().forEach(group -> saved.put(group, 0f));
-        return IrVehicleSnapshot.saveValues(saved);
+        releases.keySet().forEach(group -> saved.replace(group, 0f));
+        return saved;
     }
 
-    public void loadValues(CompoundTag tag) {
+    public void loadValues(Map<String, Float> saved) {
         clear();
-        values.putAll(IrVehicleSnapshot.loadValues(tag));
+        values.putAll(saved);
         dirty = true;
     }
 
     public void clear() {
         definition = IrVehicleDefinition.NONE;
+        controlsChanged = false;
         values.clear(); releases.clear(); heldPresses.clear(); clocks.clear(); animationValues.clear();
         soundStates.clear(); soundOwners.clear(); moveValues.clear();
         front = rear = false;

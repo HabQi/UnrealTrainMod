@@ -101,7 +101,9 @@ public final class VehicleScriptRenderer extends RtmPartsRenderer {
         return entity instanceof RtmVehicleView view ? view.doorLeft() : 0;
     }
 
-    public float getPantographMovementFront(Object entity) { return 0.0f; }
+    public float getPantographMovementFront(Object entity) {
+        return entity instanceof RtmVehicleView view ? view.pantographMovement() : 0;
+    }
 
-    public float getPantographMovementBack(Object entity) { return 0.0f; }
+    public float getPantographMovementBack(Object entity) { return getPantographMovementFront(entity); }
 }

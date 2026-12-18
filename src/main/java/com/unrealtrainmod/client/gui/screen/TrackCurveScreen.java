@@ -33,6 +33,7 @@ import net.neoforged.neoforge.network.PacketDistributor;
 /** Both independent pages edit one reversible local draft and are submitted together. */
 public final class TrackCurveScreen extends Screen {
     private final OpenTrackCurvePayload open;
+    private final boolean horizontalLocked;
     private AngleSlider angle;
     private GradeSlider grade;
     private HandleLengthSlider lengthSlider, verticalLengthSlider;
@@ -51,6 +52,8 @@ public final class TrackCurveScreen extends Screen {
     public TrackCurveScreen(OpenTrackCurvePayload open) {
         super(label("title"));
         this.open = open;
+        horizontalLocked = open.turnout() ? open.turnoutConnection() != null
+                : ClientTrackConstruction.INSTANCE.horizontalDirected(open.start());
         automatic = open.automatic();
         verticalAutomatic = open.verticalAutomatic();
         parsed = open.initial();
@@ -174,8 +177,8 @@ public final class TrackCurveScreen extends Screen {
         verticalEdited = true;
         status = null;
         try {
-            double gradeValue = open.verticalLocked() ? 0 : grade.number();
-            if (Math.abs(gradeValue) > TrackVerticalCurveParameters.MAX_EDIT_GRADE) {
+            double gradeValue = grade.number();
+            if (!open.verticalLocked() && Math.abs(gradeValue) > TrackVerticalCurveParameters.MAX_EDIT_GRADE) {
                 throw new IllegalArgumentException("Grade outside editor range");
             }
             parsedVertical = new TrackVerticalCurveParameters(gradeValue,
@@ -193,7 +196,7 @@ public final class TrackCurveScreen extends Screen {
         if (open.turnout()) {
             var state = ClientTurnoutConstruction.INSTANCE;
             if (!state.matches(open.dimension(), open.revision())) return;
-            state.editPreview(open.endpoint(), automatic ? null : parsed, horizontalEdited);
+            state.editPreview(open.endpoint(), automatic ? open.turnoutConnection() : parsed, horizontalEdited);
             if (automatic) {
                 parsed = state.automaticParameters(open.endpoint());
                 updating = true;
@@ -207,6 +210,14 @@ public final class TrackCurveScreen extends Screen {
         var state = ClientTrackConstruction.INSTANCE;
         state.editPreview(open.start(), automatic ? null : parsed, verticalAutomatic ? null : parsedVertical,
                 horizontalEdited, verticalEdited);
+        if (automatic && horizontalEdited) {
+            parsed = state.previewHorizontal(open.start());
+            updating = true;
+            angle.setNumber(parsed.angle());
+            length.setValue(Double.toString(parsed.length()));
+            lengthSlider.setNumber(parsed.length());
+            updating = false;
+        }
         var tangent = state.endpointTangent(open.start(), open.initialVertical().referenceYaw());
         if (!verticalEdited || verticalAutomatic) {
             var effective = state.previewVertical(open.start());
@@ -228,7 +239,7 @@ public final class TrackCurveScreen extends Screen {
             grade.setNumber(parsedVertical.grade());
             verticalLength.setValue(Double.toString(parsedVertical.length()));
             verticalLengthSlider.setNumber(parsedVertical.length());
-            verticalAutomatic = !open.verticalLocked();
+            verticalAutomatic = true;
             verticalEdited = true;
             verticalValid = true;
         } else {
@@ -267,18 +278,18 @@ public final class TrackCurveScreen extends Screen {
         gradeIncreaseLarge.visible = verticalPage;
         verticalLengthSlider.visible = verticalPage;
         verticalLength.setVisible(verticalPage);
-        angle.active = !pending;
-        angleDecreaseLarge.active = !pending;
-        angleDecreaseSmall.active = !pending;
-        angleIncreaseSmall.active = !pending;
-        angleIncreaseLarge.active = !pending;
+        angle.active = !pending && !horizontalLocked;
+        angleDecreaseLarge.active = angle.active;
+        angleDecreaseSmall.active = angle.active;
+        angleIncreaseSmall.active = angle.active;
+        angleIncreaseLarge.active = angle.active;
         length.setEditable(!pending);
         lengthSlider.active = !pending;
         grade.active = !pending && !open.verticalLocked();
-        gradeDecreaseLarge.active = !pending && !open.verticalLocked();
-        gradeDecreaseSmall.active = !pending && !open.verticalLocked();
-        gradeIncreaseSmall.active = !pending && !open.verticalLocked();
-        gradeIncreaseLarge.active = !pending && !open.verticalLocked();
+        gradeDecreaseLarge.active = grade.active;
+        gradeDecreaseSmall.active = grade.active;
+        gradeIncreaseSmall.active = grade.active;
+        gradeIncreaseLarge.active = grade.active;
         verticalLengthSlider.active = !pending;
         verticalLength.setEditable(!pending);
     }
@@ -290,7 +301,7 @@ public final class TrackCurveScreen extends Screen {
         updateWidgets();
         PacketDistributor.sendToServer(new SetTrackCurvePayload(open.dimension(), open.revision(), open.editorId(),
                 open.kind(), open.endpoint(), horizontalEdited, verticalEdited, automatic, parsed.angle(), parsed.length(),
-                verticalAutomatic, parsedVertical.grade(), parsedVertical.length()));
+                verticalAutomatic, parsedVertical.grade(), parsedVertical.length(), SetTrackCurvePayload.Input.PANEL));
     }
 
     public void acceptResult(TrackCurveResultPayload result) {
@@ -347,16 +358,20 @@ public final class TrackCurveScreen extends Screen {
         Feedback feedback = open.turnout() ? ClientTurnoutConstruction.INSTANCE.previewFeedback()
                 : ClientTrackConstruction.INSTANCE.previewFeedback();
         if (feedback != null && feedback != Feedback.START && feedback != Feedback.READY) {
+            if (open.turnout() && !horizontalEdited) {
+                var detail = ClientTurnoutConstruction.INSTANCE.failureDetail();
+                if (detail != null) return detail;
+            }
             return Component.translatable(feedback.translationKey());
         }
+        if (!verticalPage && horizontalLocked) return label("outward_hint");
         if (open.turnout() && !automatic) return label("turnout_handle_hint");
         if (open.turnout() && automatic) return label("turnout_automatic_hint");
-        if (verticalPage && verticalAutomatic && !open.verticalLocked()) return label("automatic_vertical_hint");
+        if (verticalPage && open.verticalLocked()) return label(ClientTrackConstruction.INSTANCE.flatPort(open.start())
+                ? "flat_port_hint" : "locked_grade_hint");
+        if (verticalPage && verticalAutomatic) return label("automatic_vertical_hint");
         if (!open.turnout() && !verticalPage && automatic) return label("automatic_horizontal_hint");
-        if (!open.turnout() && !verticalPage && !automatic && ClientTrackConstruction.INSTANCE.horizontalDirected(open.start())) {
-            return label("outward_hint");
-        }
-        return label(verticalPage ? open.verticalLocked() ? "flat_port_hint" : "vertical_hint" : "hint");
+        return label(verticalPage ? "vertical_hint" : "hint");
     }
 
     @Override

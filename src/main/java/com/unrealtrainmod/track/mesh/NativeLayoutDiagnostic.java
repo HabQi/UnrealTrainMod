@@ -7,6 +7,9 @@ public record NativeLayoutDiagnostic(String stage, String control, String path, 
     public static NativeLayoutDiagnostic at(String stage, String path, int side, double from, double to, double required) {
         return new NativeLayoutDiagnostic(stage, "standalone", path, side, from, to, required);
     }
+    public static NativeLayoutDiagnostic angle(String stage, double degrees) {
+        return at(stage, "layout", 0, 0, degrees, degrees < .5 ? .5 : 45);
+    }
     public NativeLayoutDiagnostic in(String control, String path) {
         return new NativeLayoutDiagnostic(stage, control, path, side, from, to, required);
     }

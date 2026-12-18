@@ -59,6 +59,10 @@ final class NativeDoubleSlipFittingMeshes {
     record Prepared(NativeDoubleSlipLayout layout, List<Source> sources) {}
 
     static Prepared prepare(NativeDoubleSlipLayout layout, Map<String,List<Source>> originals) {
+        return prepare(layout, originals, false);
+    }
+
+    static Prepared prepare(NativeDoubleSlipLayout layout, Map<String,List<Source>> originals, boolean separateRigid) {
         var fixed = NativeDoubleSlipFittings.railheads(layout.fixed(),layout.scale()).stream()
                 .map(clearance -> Cut.of(clearance,layout.origin())).toList();
         var result = new ArrayList<Source>();
@@ -68,7 +72,7 @@ final class NativeDoubleSlipFittingMeshes {
         }
         var controls = NativeDoubleSlipGuardClearance.resolve(layout,originals,result);
         for (var fitting : layout.fittings().parts()) {
-            if (fitting.guard()) continue;
+            if (fitting.guard() || (separateRigid && fitting.bed() == null)) continue;
             appendFitting(result, layout, fitting, sources(originals,fitting.part().name()));
         }
         return new Prepared(new NativeDoubleSlipLayout(layout.origin(),layout.scale(),layout.fixed(),controls,layout.fittings()),
@@ -84,7 +88,7 @@ final class NativeDoubleSlipFittingMeshes {
             var sources = alternatives.get(fitting.part().name());
             if (sources == null) continue;
             if (fitting.guard()) appendGuard(reduced, layout, fitting, sources, fixed);
-            else appendFitting(reduced, layout, fitting, sources);
+            else if (!TurnoutParts.ENABLED || fitting.bed() != null) appendFitting(reduced, layout, fitting, sources);
         }
         return List.copyOf(reduced);
     }

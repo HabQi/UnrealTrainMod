@@ -14,22 +14,18 @@ import net.minecraft.client.renderer.RenderType;
 import net.minecraft.client.renderer.ShaderInstance;
 import net.neoforged.neoforge.client.GlStateBackup;
 import org.joml.Matrix4f;
-import org.joml.Vector3f;
 import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL13;
 import org.lwjgl.opengl.GL20;
 
 /**
- * One track draw pass: reuses RenderType, shader program, samplers and light directions across
+ * One track draw pass: reuses RenderType, shader program and samplers across
  * consecutive cached meshes, then restores the caller's render state, program, textures and buffers.
  *
  * <p>Render types are still entered and left in submission order, and every mesh uploads its own
  * model-view matrix because the world renderer reuses a single mutable matrix instance.
  */
 final class TrackRenderState implements AutoCloseable {
-    // Vertex normals are already in world space. Do not inherit the previous GUI/entity light directions.
-    private static final Vector3f LIGHT_0 = new Vector3f(0.2f, 1, -0.7f).normalize();
-    private static final Vector3f LIGHT_1 = new Vector3f(-0.2f, 1, 0.7f).normalize();
     // Samplers 0..2 are the surface, overlay and lightmap textures touched by the track render types.
     private static final int TEXTURE_UNITS = 3;
 
@@ -43,9 +39,9 @@ final class TrackRenderState implements AutoCloseable {
     private final int[] previousShaderTextures = new int[TEXTURE_UNITS];
     private final int[] previousBoundTextures = new int[TEXTURE_UNITS];
     private final Matrix4f appliedProjection = new Matrix4f();
+    private final Matrix4f appliedView = new Matrix4f();
     private RenderType activeType;
     private ShaderInstance appliedShader;
-    private ShaderInstance lightShader;
     private int appliedProgram = -1;
     private boolean projectionApplied;
 
@@ -101,20 +97,22 @@ final class TrackRenderState implements AutoCloseable {
             // Refresh default uniforms and samplers whenever the shader or RenderType changes.
             shader.setDefaultUniforms(mode, modelView, projection, Minecraft.getInstance().getWindow());
             boolean programSwitch = shader != appliedShader && appliedProgram != -1 && appliedProgram != shader.getId();
-            applyLights(shader);
             shader.apply();
             appliedShader = shader;
             appliedProgram = shader.getId();
             appliedProjection.set(projection);
+            appliedView.set(modelView);
             projectionApplied = true;
             if (stats != null) stats.shaderBind(programSwitch);
             return true;
         }
         // Same program and render state: only the per-mesh model-view matrix changes.
         var viewUniform = shader.MODEL_VIEW_MATRIX;
-        if (viewUniform != null) {
+        if (viewUniform != null && (!RailInstanceBuffer.OPTIMIZE || shader != RailInstanceShader.shader()
+                || !appliedView.equals(modelView))) {
             viewUniform.set(modelView);
             viewUniform.upload();
+            appliedView.set(modelView);
         }
         if (!projectionApplied || !appliedProjection.equals(projection)) {
             var projectionUniform = shader.PROJECTION_MATRIX;
@@ -128,29 +126,10 @@ final class TrackRenderState implements AutoCloseable {
         return true;
     }
 
-    /** Keeps the rail model's fixed world direction lights while the scope is open. */
-    private void applyLights(ShaderInstance shader) {
-        if (shader.LIGHT0_DIRECTION == null && shader.LIGHT1_DIRECTION == null) return;
-        if (shader.LIGHT0_DIRECTION != null) shader.LIGHT0_DIRECTION.set(LIGHT_0);
-        if (shader.LIGHT1_DIRECTION != null) shader.LIGHT1_DIRECTION.set(LIGHT_1);
-        lightShader = shader;
-    }
-
-    /**
-     * Restores the engine's shader light directions on the shader this scope overrode. Only the uniform
-     * values are reset; the caller reapplies them, as in the shared model state handling.
-     */
-    private void restoreLights() {
-        if (lightShader == null) return;
-        RenderSystem.setupShaderLights(lightShader);
-        lightShader = null;
-    }
-
     /** Clears the active batch before restoring the caller's render state. */
     private void endBatch() {
         if (activeType != null) { activeType.clearRenderState(); activeType = null; }
         if (appliedShader != null) {
-            restoreLights();
             appliedShader.clear();
             appliedShader = null;
         }

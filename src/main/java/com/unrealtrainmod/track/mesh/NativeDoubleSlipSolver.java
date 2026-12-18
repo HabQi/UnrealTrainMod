@@ -12,16 +12,18 @@ import java.util.List;
 
 /** Solves tangent slip connections between the two main lines. */
 public final class NativeDoubleSlipSolver {
-    private static final double INSET_STEP = .05;
-    private static final int INSET_STEPS = 7;
-    static final double MAX_INSET = INSET_STEPS * INSET_STEP;
+    static final double MAX_INSET = .35;
     private NativeDoubleSlipSolver() {}
     public enum Problem { INTERSECTION, ANGLE, SPACE }
     public static final class InvalidLayout extends IllegalArgumentException {
         private final Problem problem;
-        public InvalidLayout(Problem problem) { super("DOUBLE_SLIP_" + problem.name()); this.problem = problem; }
+        private final NativeLayoutDiagnostic diagnostic;
+        public InvalidLayout(Problem problem) { this(problem, null); }
+        public NativeLayoutDiagnostic diagnostic() { return diagnostic; }
         public InvalidLayout(Problem problem, NativeLayoutDiagnostic diagnostic) {
-            super("DOUBLE_SLIP_" + problem.name() + ": " + diagnostic); this.problem = problem;
+            super("DOUBLE_SLIP_" + problem.name() + (diagnostic == null ? "" : ": " + diagnostic));
+            this.problem = problem;
+            this.diagnostic = diagnostic;
         }
         public Problem problem() { return problem; }
     }
@@ -31,29 +33,16 @@ public final class NativeDoubleSlipSolver {
 
     public static Solution solve(BezierTrackGeometry first, BezierTrackGeometry second, double gauge) {
         var ends = ends(first, second, gauge);
-        double scale = gauge / 1.435;
-        for (int step = INSET_STEPS; step > 0; step--) {
-            double inset = INSET_STEP * step * scale;
-            try {
-                return candidate(first,second,ends,gauge,scale,inset);
-            } catch (IllegalArgumentException rejected) {
-                // Try a smaller paired inset before reporting the original layout's diagnostic.
-            }
-        }
-        return candidate(first,second,ends,gauge,scale,0);
-    }
-
-    private static Solution candidate(BezierTrackGeometry first, BezierTrackGeometry second,
-                                      NativeDiamondLayout.SlipEnds ends, double gauge, double scale, double inset) {
-        var solution = new Solution(path(first,second,ends,true,gauge,inset),path(second,first,ends,false,gauge,inset));
-        NativeDoubleSlipLayout.validateBlades(first,second,solution,ends,scale);
-        return solution;
+        // Use the nominal transition on both ends. Saved layouts retain their original stations.
+        double inset = MAX_INSET * gauge / 1.435;
+        return new Solution(path(first, second, ends, true, gauge, inset),
+                path(second, first, ends, false, gauge, inset));
     }
 
     private static NativeDiamondLayout.SlipEnds ends(TrackGeometry first, TrackGeometry second, double gauge) {
         try { return NativeDiamondLayout.slipEnds(first, second, gauge); }
         catch (NativeDiamondLayout.InvalidLayout failure) {
-            throw new InvalidLayout(Problem.valueOf(failure.problem().name()));
+            throw new InvalidLayout(Problem.valueOf(failure.problem().name()), failure.diagnostic());
         }
     }
 
@@ -71,7 +60,8 @@ public final class NativeDoubleSlipSolver {
         var a = entry.sample(from); var b = exit.sample(to);
         var delta = add(b.position(), a.position(), -1);
         double alignment = dot(a.tangent(), b.tangent());
-        if (alignment <= 0 || inner * dot(b.tangent(), a.lateral()) >= 0) throw new InvalidLayout(Problem.SPACE);
+        if (alignment <= 0 || inner * dot(b.tangent(), a.lateral()) >= 0) throw new InvalidLayout(Problem.SPACE,
+                NativeLayoutDiagnostic.at("double_slip_tangent_order", name, inner, from, to, 0));
         double determinant = cross(a.tangent(), b.tangent());
         double entryArm = cross(delta, b.tangent()) / determinant;
         double exitArm = cross(a.tangent(), delta) / determinant;

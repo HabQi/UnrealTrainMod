@@ -10,6 +10,7 @@ import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -20,7 +21,7 @@ import org.joml.Matrix4f;
 
 /** Centre-out crossing layout with rigid core components and ordinary outward-facing path sections. */
 public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> parts,
-                                  List<OrdinaryRun> ordinary, Set<Long> chunks, AABB bounds, int samples) {
+                                  Map<Long, List<OrdinarySupport>> ordinary, Set<Long> chunks, AABB bounds, int samples) {
     public static final double RAIL_X = 0.74875;
     public static final double ORDINARY_PERIOD = 1.5;
     public static final double SLEEPER_HALF_WIDTH = 1.239434;
@@ -31,7 +32,7 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
     private static final double WING_INNER_HEAD_X = -0.00419823, MIDDLE_WORK_X = 1.32916428;
     private static final double WING_REAR_END = -1.00021492;
     private static final double NOSE_TIP_X = 0.000016;
-    private static final double RAIL_START = -0.8101502, RAIL_END = 0.80895454;
+    private static final double RAIL_START = -0.8101502;
     private static final double JOINT_OVERLAP = 0.005;
     private static final double NOSE_X = 0.03129997, NOSE_END = 1.9996259;
 
@@ -76,15 +77,22 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
     }
 
     public NativeDiamondLayout {
-        parts = List.copyOf(parts); ordinary = List.copyOf(ordinary); chunks = Set.copyOf(chunks);
+        parts = List.copyOf(parts); ordinary = Map.copyOf(ordinary); chunks = Set.copyOf(chunks);
     }
-    /** A path section directed from the crossing towards its outer endpoint. */
-    public record OrdinaryRun(TrackGeometry geometry, int modules) {}
-    public int partCount() { return parts.size()+ordinary.stream().mapToInt(OrdinaryRun::modules).sum(); }
+    /** Source origin on the outward-facing path, with chunk ownership at the group center. */
+    public record OrdinarySupport(TrackGeometry geometry, String name, double station, TrackVector center) {}
+    public int partCount() { return parts.size()+ordinary.values().stream().mapToInt(List::size).sum(); }
     public enum Problem { INTERSECTION, ANGLE, SPACE }
     public static final class InvalidLayout extends IllegalArgumentException {
         private final Problem problem;
-        public InvalidLayout(Problem problem) { super(problem.name()); this.problem = problem; }
+        private final NativeLayoutDiagnostic diagnostic;
+        public InvalidLayout(Problem problem) { this(problem, null); }
+        public InvalidLayout(Problem problem, NativeLayoutDiagnostic diagnostic) {
+            super(problem.name());
+            this.problem = problem;
+            this.diagnostic = diagnostic;
+        }
+        public NativeLayoutDiagnostic diagnostic() { return diagnostic; }
         public Problem problem() { return problem; }
     }
     public record Part(String name, TrackVector position, double yaw, double localX, double localZ, long chunk,
@@ -254,8 +262,8 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
             double degrees = angle(pa, pb);
             if (dot(pa.tangent(), pb.tangent()) <= 0 || 1-sa*RAIL_X*scale*pa.curvature() <= 0
                     || 1-sb*RAIL_X*scale*pb.curvature() <= 0) throw new InvalidLayout(Problem.SPACE);
-            requireSpace(a, joint.first(), 3.5*scale);
-            requireSpace(b, joint.second(), 3.5*scale);
+            requireSpace(a, "first_straight", joint.first(), 3.5*scale);
+            requireSpace(b, "second_straight", joint.second(), 3.5*scale);
             if (sa != sb) acute(parts, a, b, joint, center, sa, sb, degrees, scale);
             else {
                 var middleAnchor = middle(parts, joint.point(), pa, pb, sa, scale);
@@ -267,7 +275,7 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
         }
         connections(parts, a, scale); connections(parts, b, scale);
         var core = parts.stream().map(part -> coreFootprint(part, scale)).toList();
-        var ordinary = new ArrayList<OrdinaryRun>();
+        var ordinary = new ArrayList<OrdinarySupport>();
         var sleeperGroups = result == null ? null : new ArrayList<SleeperGroup>();
         if (result == null) {
             for (var path : List.of(a,b)) {
@@ -294,15 +302,16 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
             minX = Math.min(minX, part.position().x()-radius); maxX = Math.max(maxX, part.position().x()+radius);
             minZ = Math.min(minZ, part.position().z()-radius); maxZ = Math.max(maxZ, part.position().z()+radius);
         }
-        for (var run : ordinary) for (int index = 0; index < run.modules(); index++) {
-            double start = index*ORDINARY_PERIOD*scale;
-            double end = Math.min(run.geometry().getLength(), start+ORDINARY_PERIOD*scale);
-            var point = run.geometry().sample(start+(end-start)/2).position();
-            chunks.add(chunk(point));
+        var byChunk = new LinkedHashMap<Long, List<OrdinarySupport>>();
+        for (var support : ordinary) {
+            var point = support.center();
+            byChunk.computeIfAbsent(chunk(point), ignored -> new ArrayList<>()).add(support);
             minX = Math.min(minX, point.x()-radius); maxX = Math.max(maxX, point.x()+radius);
             minZ = Math.min(minZ, point.z()-radius); maxZ = Math.max(maxZ, point.z()+radius);
         }
-        var layout = new NativeDiamondLayout(a.at(0).position(), scale, parts, ordinary, chunks,
+        byChunk.replaceAll((key, values) -> List.copyOf(values));
+        chunks.addAll(byChunk.keySet());
+        var layout = new NativeDiamondLayout(a.at(0).position(), scale, parts, byChunk, chunks,
                 new AABB(minX, height-1.5*scale, minZ, maxX, height+0.25*scale, maxZ), a.poses.size()+b.poses.size()+reversedSamples);
         if (result != null) result.add(new Core(layout, List.copyOf(a.railEnds), List.copyOf(b.railEnds),
                 b.geometry != second, center.first(), center.second(), List.copyOf(sleeperGroups)));
@@ -324,11 +333,15 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
     }
 
     static Footprint moduleFootprint(Path path, double center, double halfWidth, double scale) {
+        return moduleFootprint(path, center, halfWidth, SLEEPER_HALF_LENGTH, scale);
+    }
+
+    static Footprint moduleFootprint(Path path, double center, double halfWidth, double halfLength, double scale) {
         // Allow for the flattening tolerance at the envelope edges.
         double width = (halfWidth+0.0005)*scale;
         var left = flatten(path, -width, scale);
         var right = flatten(path, width, scale);
-        double start = center-SLEEPER_HALF_LENGTH*scale, end = center+SLEEPER_HALF_LENGTH*scale;
+        double start = center-halfLength*scale, end = center+halfLength*scale;
         var points = new ArrayList<TrackVector>();
         for (int side : new int[]{-1, 1}) {
             double offset = side*width;
@@ -351,7 +364,7 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
         return add(add(pose.position(), pose.lateral(), offset), pose.tangent(), s-Math.clamp(s, 0, path.length()));
     }
 
-    private static void ordinaryRuns(Path a, Path b, Crossing center, List<Footprint> core, double scale, List<OrdinaryRun> runs, List<Part> parts) {
+    private static void ordinaryRuns(Path a, Path b, Crossing center, List<Footprint> core, double scale, List<OrdinarySupport> runs, List<Part> parts) {
         for (int direction : new int[]{-1, 1}) {
             boolean onA = false, onB = false;
             SleeperBoundary previousA = null, previousB = null;
@@ -393,26 +406,30 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
     }
 
     private static boolean ordinaryRun(Path path, Path other, SleeperBoundary candidate, SleeperBoundary retained, int direction,
-                                        List<Footprint> core, double scale, List<OrdinaryRun> runs, List<Part> parts) {
+                                        List<Footprint> core, double scale, List<OrdinarySupport> runs, List<Part> parts) {
         double period = ORDINARY_PERIOD*scale;
         double candidateCenter = ordinarySleeperCenter(path,candidate.distance(),candidate.yaw(),direction,scale);
         if (!separate(moduleFootprint(path, candidateCenter, scale), other.modules, core)) return false;
         // Replace the outermost special group: continue directly from the preceding retained row.
         double start = ordinarySleeperStart(path,retained.distance(),retained.yaw(),direction,scale);
         double length = direction < 0 ? start : path.length()-start;
-        if (length <= 0) return false;
         double firstCenter = start+direction*period/2;
-        if (direction < 0 ? firstCenter+SLEEPER_HALF_LENGTH*scale > path.firstJoint
-                : firstCenter-SLEEPER_HALF_LENGTH*scale < path.lastJoint) return false;
-        int count = (int)Math.ceil(length/period);
-        for (int index = 0; index < count; index++) {
-            // The replacement module may overlap the other path locally at this transition.
-            // Core components remain protected; every subsequent module must be fully separated.
-            if (!separate(moduleFootprint(path, firstCenter+direction*index*period, scale),
-                    index == 0 ? List.of() : other.modules, core)) return false;
+        double joint = direction < 0 ? path.firstJoint : path.lastJoint;
+        if (direction * (firstCenter - joint) < SLEEPER_HALF_LENGTH * scale) return false;
+        var groups = NativeTurnoutEnds.supports(length, scale);
+        if (groups.isEmpty()) return false;
+        for (int i = 0; i < groups.size(); i++) {
+            var group = groups.get(i);
+            double station = start + direction * group.center();
+            if (direction * (station - joint) < group.halfLength() * scale) return false;
+            var footprint = moduleFootprint(path, station, SLEEPER_HALF_WIDTH, group.halfLength(), scale);
+            if (!separate(footprint, i == 0 ? List.of() : other.modules, core)) return false;
         }
         var geometry = direction < 0 ? path.geometry.section(0, start).reversed() : path.geometry.section(start, path.length());
-        runs.add(new OrdinaryRun(geometry, count));
+        for (var group : groups) {
+            var point = path.at(start + direction * group.center()).position();
+            runs.add(new OrdinarySupport(geometry, group.name(), group.center() - group.pivot() * scale, point));
+        }
         if (direction < 0) {
             path.sleeperStart = retained.distance();
             path.coreStart = firstCenter-RAIL_START*scale;
@@ -420,9 +437,8 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
             path.sleeperEnd = retained.distance();
             path.coreEnd = firstCenter+RAIL_START*scale;
         }
-        double lastCenter = firstCenter+direction*(count-1)*period;
-        double outer = lastCenter+direction*RAIL_END*scale;
-        double from = direction < 0 ? outer : path.coreEnd, to = direction < 0 ? path.coreStart : outer;
+        // Keep the core rail joint independent of the sleeper count, and stop at the actual port.
+        double from = direction < 0 ? 0 : path.coreEnd, to = direction < 0 ? path.coreStart : path.length();
         for (int side : new int[]{-1,1}) addRails(parts,path.geometry,from,to,side,scale,0,0,null,null);
         return true;
     }
@@ -525,8 +541,8 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
         b.railEnds.add(new RailEnd(sb, joint.second()+direction*NOSE_END*scale,
                 shifted(joint.point(), yb, (right ? -1 : 1)*NOSE_X*scale, NOSE_END*scale), yb-(direction < 0 ? Math.PI : 0), 0));
         double gap = WING_SETBACK*scale/Math.sin(Math.toRadians(degrees));
-        requireSpace(a, joint.first(), 3.5*scale+gap);
-        requireSpace(b, joint.second(), 3.5*scale+gap);
+        requireSpace(a, "first_straight", joint.first(), 3.5*scale+gap);
+        requireSpace(b, "second_straight", joint.second(), 3.5*scale+gap);
         var wings = acuteWings(parts,a,b,joint.point(),joint.first(),joint.second(),direction,ya,yb,right,gap,scale);
         a.wingEnds.put(sa, innerStation(a, sa, wings[0],
                 joint.first()-direction*(gap-WING_REAR_END*scale), scale));
@@ -636,7 +652,8 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
     }
 
     private static String noseVariant(double degrees) {
-        if (degrees+1e-7 < 0.5 || degrees > 45+1e-7) throw new InvalidLayout(Problem.ANGLE);
+        if (degrees+1e-7 < 0.5 || degrees > 45+1e-7) throw new InvalidLayout(Problem.ANGLE,
+                NativeLayoutDiagnostic.angle("diamond_angle", degrees));
         double angle = degrees+1e-7;
         return angle < 5 ? "2_5" : angle < 10 ? "5" : angle < 20 ? "10" : "20";
     }
@@ -789,11 +806,12 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
             railApproach(parts, path, ends.getFirst(), true, scale);
             railApproach(parts, path, ends.getLast(), false, scale);
         }
-        int row = 0;
-        for (double s = 0; s < path.length(); s += 2*scale) {
-            var pose = path.at(s);
-            addPart(parts, "ballast0"+(row++%4+1), pose.position(), yaw(pose), 0, 0);
-        }
+        NativeTurnoutEnds.beds(path.length(), scale, (name, station) -> {
+            // Keep the cap face on the port plane even when the last few metres are curved.
+            double anchor = name.startsWith("ballast_end") ? (station < path.length() / 2 ? 0 : path.length()) : station;
+            var pose = path.at(anchor);
+            addPart(parts, name, add(pose.position(), pose.tangent(), station - anchor), yaw(pose), 0, 0);
+        });
     }
     private static void railApproach(List<Part> parts, Path path, RailEnd end, boolean fromStart, double scale) {
         double from = fromStart ? path.coreStart : end.distance(), to = fromStart ? end.distance() : path.coreEnd;
@@ -822,12 +840,15 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
         }
     }
 
-    private static void requireSpace(Path path, double s, double reach) {
-        if (s < reach || path.length()-s < reach) throw new InvalidLayout(Problem.SPACE);
+    private static void requireSpace(Path path, String line, double s, double reach) {
+        double margin = Math.min(s, path.length()-s);
+        if (margin < reach) throw new InvalidLayout(Problem.SPACE,
+                NativeLayoutDiagnostic.at("diamond_margin", line, 0, 0, margin, reach));
     }
     private static double angle(TrackPose a, TrackPose b) {
         double degrees = Math.toDegrees(Math.acos(Math.clamp(Math.abs(dot(a.tangent(), b.tangent())), 0, 1)));
-        if (degrees+1e-7 < 0.5 || degrees > 45+1e-7) throw new InvalidLayout(Problem.ANGLE);
+        if (degrees+1e-7 < 0.5 || degrees > 45+1e-7) throw new InvalidLayout(Problem.ANGLE,
+                NativeLayoutDiagnostic.angle("diamond_angle", degrees));
         return degrees;
     }
     private static void addPart(List<Part> parts, String name, TrackVector point, double yaw, double x, double z) {
@@ -863,10 +884,13 @@ public record NativeDiamondLayout(TrackVector origin, double scale, List<Part> p
             if (candidate.first() <= 1e-5*scale || candidate.first() >= a.length()-1e-5*scale
                     || candidate.second() <= 1e-5*scale || candidate.second() >= b.length()-1e-5*scale) continue;
             if (result != null && (Math.abs(result.first()-candidate.first()) > 0.01*scale
-                    || Math.abs(result.second()-candidate.second()) > 0.01*scale)) throw new InvalidLayout(Problem.INTERSECTION);
+                    || Math.abs(result.second()-candidate.second()) > 0.01*scale)) throw new InvalidLayout(Problem.INTERSECTION,
+                    NativeLayoutDiagnostic.at("multiple_crossings", "layout", 0, 0, 2, 1));
             result = candidate;
         }
-        if (result == null && required) throw new InvalidLayout(Problem.INTERSECTION);
+        if (result == null && required) throw new InvalidLayout(Problem.INTERSECTION,
+                NativeLayoutDiagnostic.at(offsetA == 0 && offsetB == 0 ? "missing_center" : "missing_joint",
+                        "layout", 0, 0, 0, 1));
         return result;
     }
     private static Crossing refine(Path a, Path b, double sa, double sb, double oa, double ob, double scale) {

@@ -90,7 +90,7 @@ public record IrVehicleSnapshot(Map<String, Float> values, List<Clock> clocks,
         return values;
     }
 
-    static CompoundTag saveValues(Map<String, Float> values) {
+    public static CompoundTag saveValues(Map<String, Float> values) {
         var tag = new CompoundTag();
         values.forEach(tag::putFloat);
         return tag;

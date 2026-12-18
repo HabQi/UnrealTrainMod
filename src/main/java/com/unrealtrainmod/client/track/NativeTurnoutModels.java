@@ -33,6 +33,7 @@ public final class NativeTurnoutModels {
     private static final String TEXTURES = "textures/native_turnout/r11_simplified/";
     public static final ResourceLocation TEXTURE = id(TEXTURES + "r11.png");
     static final ResourceLocation LOD_TEXTURE = id(TEXTURES + "lod1/r11.png");
+    static final ResourceLocation DISTANT_TEXTURE = id(TEXTURES + "lod2/r11.png");
     private static final String ROOT = "models/native_turnout/r11_simplified/";
     private static final List<String> PARAMETER_PARTS = List.of("L1", "R1", "railL", "railR");
     private static final Set<String> UNUSED_WORLD_PARTS = Set.of("L0", "R0", "redpoint");
@@ -66,6 +67,8 @@ public final class NativeTurnoutModels {
     static ClientRailModelManager.Model load(ResourceManager resources) throws IOException {
         var parts = new ArrayList<ClientRailModelManager.Part>();
         var lod = new LinkedHashMap<String, List<Source>>();
+        var distant = new LinkedHashMap<String, List<Source>>();
+        boolean complete = true;
         double padding = 0;
         for (var entry : files(resources)) {
             String file = entry.file();
@@ -107,13 +110,19 @@ public final class NativeTurnoutModels {
                     }
                     parts.add(new ClientRailModelManager.Part(part.name(), batches));
                     if (!UNUSED_WORLD_PARTS.contains(part.name())) {
-                        var alternatives = loadLod(resources, entry, part.name(), batches);
-                        // A missing far OBJ still uses the far atlas with the original geometry.
+                        var alternatives = loadLod(resources, entry, part.name(), batches, false);
+                        // LOD1 keeps the original UV layout, so a missing part can reuse LOD0 geometry.
                         if (alternatives.isEmpty()) {
                             alternatives = batches.stream().map(batch -> new Source(part.name(), LOD_TEXTURE,
                                     batch.doubleSided(), batch.mesh())).toList();
                         }
                         lod.put(part.name(), alternatives);
+                        // Joined crossover geometry uses a single atlas. Never mix UVs from different tiers.
+                        if (complete && !part.name().equals("L1") && !part.name().equals("R1")) {
+                            var proxy = loadLod(resources, entry, part.name(), batches, true);
+                            complete = !proxy.isEmpty();
+                            if (complete) distant.put(part.name(), proxy);
+                        }
                     }
                 }
             }
@@ -126,7 +135,8 @@ public final class NativeTurnoutModels {
         RailTrackMeshData example;
         try { example = NativeTurnoutMeshes.build(layout, sources, null, true, 0); }
         finally { NativeTurnoutMeshes.release(sources); }
-        return preview(example, parts, Math.max(padding, 6.5)).withNativeLod(lod);
+        if (!complete) LoggerFactory.getLogger(NativeTurnoutModels.class).warn("Incomplete R11 LOD2 set, using LOD1");
+        return preview(example, parts, Math.max(padding, 6.5)).withNativeLods(lod, complete ? distant : Map.of());
     }
 
     /** Frame the complete assembly in the same local coordinates as its vertices. */
@@ -140,7 +150,7 @@ public final class NativeTurnoutModels {
         var batches = data.batches().stream().map(batch ->
                 new ClientRailModelManager.Batch(batch.mesh(), batch.texture(), batch.doubleSided())).toList();
         return new ClientRailModelManager.Model(batches, parts, padding, bounds,
-                RailDefinition.Format.IR_OBJ, 0.5, false, null);
+                RailDefinition.Format.IR_OBJ, 0.5, false, null, null);
     }
 
     private static float[] readParameters(ResourceManager resources, String directory, PartResource entry,
@@ -157,8 +167,10 @@ public final class NativeTurnoutModels {
     }
 
     private static List<Source> loadLod(ResourceManager resources, PartResource entry, String name,
-                                        List<ClientRailModelManager.Batch> originals) {
-        var id = id(ROOT + "lod1/" + entry.file());
+                                        List<ClientRailModelManager.Batch> originals, boolean distant) {
+        String directory = distant ? "lod2/" : "lod1/";
+        var texture = distant ? DISTANT_TEXTURE : LOD_TEXTURE;
+        var id = id(ROOT + directory + entry.file());
         var resource = resources.getResource(id);
         if (resource.isEmpty()) {
             LoggerFactory.getLogger(NativeTurnoutModels.class).warn("Missing R11 far-detail part {}", id);
@@ -173,8 +185,13 @@ public final class NativeTurnoutModels {
             if (model.triangleCount() * 3L >= originalSize || renderParts.size() != 1
                     || !renderParts.getFirst().name().equals(name))
                 throw new IOException("R11 far-detail OBJ must contain one same-name part with fewer triangles: " + name);
-            var parameters = readParameters(resources, "lod1/", entry, renderParts);
-            if (parameters == null && PARAMETER_PARTS.contains(name)) throw new IOException("Missing far-detail rail parameters: " + name);
+            // LOD2 only sweeps fixed rail sections. Only tiers fitting blades need the rail profile parameters.
+            float[] parameters = null;
+            if (!distant) {
+                parameters = readParameters(resources, directory, entry, renderParts);
+                if (parameters == null && PARAMETER_PARTS.contains(name))
+                    throw new IOException("Missing LOD1 rail parameters: " + name);
+            }
             var result = new ArrayList<Source>();
             for (var batch : renderParts.getFirst().batches()) {
                 var original = batch.mesh();
@@ -183,7 +200,7 @@ public final class NativeTurnoutModels {
                 var mesh = new IndexedMesh(vertices, original.colors(), original.indices());
                 if (name.equals("railL") || name.equals("railR")) validateFixedProfile(mesh, name);
                 if (parameters != null) NativeTurnoutCurves.parameters(mesh, parameters);
-                result.add(new Source(name, LOD_TEXTURE, batch.material().doubleSided(), mesh));
+                result.add(new Source(name, texture, batch.material().doubleSided(), mesh));
             }
             return List.copyOf(result);
         } catch (IOException | RuntimeException exception) {

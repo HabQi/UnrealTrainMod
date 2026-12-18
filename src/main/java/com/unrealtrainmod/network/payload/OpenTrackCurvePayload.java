@@ -15,7 +15,8 @@ import net.minecraft.resources.ResourceLocation;
 
 public record OpenTrackCurvePayload(ResourceLocation dimension, UUID revision, UUID editorId,
                                     ConstructionKind kind, int endpoint, boolean automatic, TrackCurveParameters initial,
-                                    boolean verticalAutomatic, boolean verticalLocked, TrackVerticalCurveParameters initialVertical)
+                                    boolean verticalAutomatic, boolean verticalLocked, TrackVerticalCurveParameters initialVertical,
+                                    TrackCurveParameters turnoutConnection)
         implements CustomPacketPayload {
     public enum ConstructionKind { TRACK, TURNOUT }
     public boolean start() { return endpoint == 0; }
@@ -35,9 +36,11 @@ public record OpenTrackCurvePayload(ResourceLocation dimension, UUID revision, U
                 buffer.writeBoolean(payload.verticalAutomatic());
                 buffer.writeBoolean(payload.verticalLocked());
                 TrackPayloadCodec.writeVertical(buffer, payload.initialVertical());
+                TrackPayloadCodec.writeCurve(buffer, payload.turnoutConnection());
             }, buffer -> new OpenTrackCurvePayload(buffer.readResourceLocation(), buffer.readUUID(), buffer.readUUID(),
                     buffer.readEnum(ConstructionKind.class), buffer.readVarInt(), buffer.readBoolean(), new TrackCurveParameters(buffer.readDouble(), buffer.readDouble()),
-                    buffer.readBoolean(), buffer.readBoolean(), java.util.Objects.requireNonNull(TrackPayloadCodec.readVertical(buffer))));
+                    buffer.readBoolean(), buffer.readBoolean(), java.util.Objects.requireNonNull(TrackPayloadCodec.readVertical(buffer)),
+                    TrackPayloadCodec.readCurve(buffer)));
 
     @Override public Type<OpenTrackCurvePayload> type() { return TYPE; }
 }

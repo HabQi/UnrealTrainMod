@@ -8,6 +8,7 @@ import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.track.TrackPlacementEndpoint;
 import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackVerticalCurveParameters;
+import com.unrealtrainmod.track.construction.TrackCurveFit;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.Locale;
 import java.util.UUID;
@@ -19,10 +20,10 @@ import net.minecraft.resources.ResourceLocation;
 /** Private, server-authoritative draft; never inserted into the synchronized track cache. */
 public record TrackConstructionPayload(ResourceLocation dimension, Phase phase,
         TrackPlacementEndpoint start, TrackPlacementEndpoint end, double gauge, Feedback feedback,
-        UUID revision, TrackCurveParameters startCurve, TrackCurveParameters endCurve,
-        boolean startHorizontalDirected, boolean endHorizontalDirected,
+        UUID revision, TrackCurveParameters startManual, TrackCurveParameters endManual,
+        TrackCurveFit.Connection startContact, TrackCurveFit.Connection endContact,
         TrackVerticalCurveParameters startVertical, TrackVerticalCurveParameters endVertical,
-        boolean startVerticalLocked, boolean endVerticalLocked,
+        boolean startFlatPort, boolean endFlatPort,
         boolean startVerticalInferred, boolean endVerticalInferred, Feedback validation)
         implements CustomPacketPayload {
     public enum Phase { EMPTY, START, READY }
@@ -36,7 +37,7 @@ public record TrackConstructionPayload(ResourceLocation dimension, Phase phase,
         MODEL_UNSUPPORTED, NATIVE_FROG, NATIVE_SPACE,
         NATIVE_DIAMOND_INTERSECTION, NATIVE_DIAMOND_ANGLE, NATIVE_DIAMOND_SPACE,
         NATIVE_SCISSORS_INTERSECTION, NATIVE_SCISSORS_ANGLE, NATIVE_SCISSORS_SPACE,
-        NATIVE_CROSSOVER_SOLVING, NATIVE_CROSSOVER_ADJUSTED, NATIVE_CROSSOVER_NO_SOLUTION,
+        NATIVE_CROSSOVER_INVALID,
         NATIVE_DOUBLE_SLIP_INTERSECTION, NATIVE_DOUBLE_SLIP_ANGLE, NATIVE_DOUBLE_SLIP_SPACE,
         QUICK_SELECT_POINT, QUICK_RAY_UNLOADED, QUICK_READY, QUICK_STALE_DRAFT,
         QUICK_ADDED, QUICK_SELECT_ANCHOR, QUICK_SELECTED, QUICK_UNDO_EMPTY, QUICK_ANCHOR_LIMIT,
@@ -60,14 +61,14 @@ public record TrackConstructionPayload(ResourceLocation dimension, Phase phase,
                 buffer.writeDouble(payload.gauge());
                 buffer.writeEnum(payload.feedback());
                 buffer.writeUUID(payload.revision());
-                TrackPayloadCodec.writeCurve(buffer, payload.startCurve());
-                TrackPayloadCodec.writeCurve(buffer, payload.endCurve());
-                buffer.writeBoolean(payload.startHorizontalDirected());
-                buffer.writeBoolean(payload.endHorizontalDirected());
+                TrackPayloadCodec.writeCurve(buffer, payload.startManual());
+                TrackPayloadCodec.writeCurve(buffer, payload.endManual());
+                writeContact(buffer, payload.startContact());
+                writeContact(buffer, payload.endContact());
                 TrackPayloadCodec.writeVertical(buffer, payload.startVertical());
                 TrackPayloadCodec.writeVertical(buffer, payload.endVertical());
-                buffer.writeBoolean(payload.startVerticalLocked());
-                buffer.writeBoolean(payload.endVerticalLocked());
+                buffer.writeBoolean(payload.startFlatPort());
+                buffer.writeBoolean(payload.endFlatPort());
                 buffer.writeBoolean(payload.startVerticalInferred());
                 buffer.writeBoolean(payload.endVerticalInferred());
                 buffer.writeEnum(payload.validation());
@@ -75,9 +76,28 @@ public record TrackConstructionPayload(ResourceLocation dimension, Phase phase,
                     buffer.readEnum(Phase.class), readEndpoint(buffer), readEndpoint(buffer),
                     buffer.readDouble(), buffer.readEnum(Feedback.class), buffer.readUUID(),
                     TrackPayloadCodec.readCurve(buffer), TrackPayloadCodec.readCurve(buffer),
-                    buffer.readBoolean(), buffer.readBoolean(),
+                    readContact(buffer), readContact(buffer),
                     TrackPayloadCodec.readVertical(buffer), TrackPayloadCodec.readVertical(buffer),
                     buffer.readBoolean(), buffer.readBoolean(), buffer.readBoolean(), buffer.readBoolean(), buffer.readEnum(Feedback.class)));
+
+    public boolean startHorizontalDirected() { return startContact != null; }
+    public boolean endHorizontalDirected() { return endContact != null; }
+    public boolean flatPort(boolean start) { return start ? startFlatPort : endFlatPort; }
+    public boolean gradeLocked(boolean start) {
+        return TrackCurveFit.gradeLocked(start ? startContact : endContact, flatPort(start));
+    }
+
+    private static void writeContact(RegistryFriendlyByteBuf buffer, TrackCurveFit.Connection contact) {
+        buffer.writeBoolean(contact != null);
+        if (contact == null) return;
+        buffer.writeDouble(contact.yaw());
+        buffer.writeDouble(contact.curvature());
+        buffer.writeDouble(contact.grade());
+    }
+
+    private static TrackCurveFit.Connection readContact(RegistryFriendlyByteBuf buffer) {
+        return buffer.readBoolean() ? new TrackCurveFit.Connection(buffer.readDouble(), buffer.readDouble(), buffer.readDouble()) : null;
+    }
 
     public static void writeEndpoint(RegistryFriendlyByteBuf buffer, TrackPlacementEndpoint endpoint) {
         buffer.writeBoolean(endpoint != null);

@@ -164,23 +164,8 @@ final class TrainRouteWindow {
     }
 
     boolean pathsEnabledAt(TrackGraph graph, TrainConsist train, double at, TrackTraversalContext context) {
-        var occupied = core(train, at);
+        var occupied = core(span(train, at));
         return TrackTransitionResolver.isRouteEnabled(graph, route.connections().subList(occupied.first(), occupied.end()), context);
-    }
-
-    /** A longer preview must never rebase the live route or choose a different occupied occurrence. */
-    TrainRouteWindow lookahead(TrackGraph graph, TrainConsist train, int direction, double distance) {
-        var span = span(train);
-        double before = direction < 0 ? Math.max(0, distance - span.min()) : 0;
-        double after = direction > 0 ? Math.max(0, distance - (route.getLength() - span.max())) : 0;
-        if (before == 0 && after == 0) return this;
-        var extension = TrackRoute.extend(graph, route.connections(), before, after, context(train, true));
-        var preview = new TrainRouteWindow(graph, extension.route(), 0,
-                extension.startBoundary(), extension.endBoundary(), preparedSpeed);
-        var reference = sampler.locate(progress);
-        preview.setProgress(preview.sampler.distance(new TrackCursor(
-                reference.segmentIndex() + extension.prefixCount(), reference.distance())));
-        return preview;
     }
 
     TrainRouteWindow copyAt(TrackGraph graph, double reference) {
@@ -232,7 +217,7 @@ final class TrainRouteWindow {
         return copy;
     }
 
-    /** Returns a candidate only; the manager validates all member checkpoints before installing it. */
+    /** Returns a candidate only. The simulation validates member checkpoints before installing it. */
     TrainRouteWindow maintain(TrackGraph graph, TrainConsist train) {
         double speed = train.planningSpeed();
         var span = span(train);
@@ -245,9 +230,9 @@ final class TrainRouteWindow {
                 || ahead > Math.max(64, 2 * Math.abs(preparedSpeed))
                 || (!startBoundary && span.min() < before / 2 + Math.max(0, -movement))
                 || (!endBoundary && route.getLength() - span.max() < after / 2 + Math.max(0, movement));
-        if (!refill) return crop(graph, train);
+        if (!refill) return crop(graph, train, span);
 
-        var core = core(train);
+        var core = core(span);
         double coreStart = sampler.distance(new TrackCursor(core.first(), 0));
         double coreEnd = sampler.distance(new TrackCursor(core.end() - 1, route.segmentLength(core.end() - 1)));
         double extendBefore = Math.max(0, before - (span.min() - coreStart));
@@ -282,7 +267,8 @@ final class TrainRouteWindow {
     private Span span(TrainConsist train, double at) {
         double min = at, max = at;
         for (var car : train.cars()) {
-            var spec = VehicleCatalog.find(car.modelId()).motionSpec();
+            var model = VehicleCatalog.find(car.modelId());
+            var spec = model.motionSpec();
             int direction = car.direction();
             var range = VehiclePoseSolver.range(route.getLength(), spec, direction);
             double reference = TrainMotion.carProgress(at, car.offset(), range);
@@ -292,7 +278,6 @@ final class TrainRouteWindow {
             double rear = VehiclePoseSolver.sampleDistance(reference, direction * spec.rearBogieOffset(), route.getLength());
             min = Math.min(min, Math.min(reference, Math.min(front, rear)));
             max = Math.max(max, Math.max(reference, Math.max(front, rear)));
-            var model = VehicleCatalog.find(car.modelId());
             min = Math.min(min, reference + TrackOccupancyManager.rear(model, direction));
             max = Math.max(max, reference + TrackOccupancyManager.front(model, direction));
         }
@@ -300,10 +285,9 @@ final class TrainRouteWindow {
         return new Span(Math.clamp(min, 0, route.getLength()), Math.clamp(max, 0, route.getLength()));
     }
 
-    private Slice core(TrainConsist train) { return core(train, progress); }
+    private Slice core(TrainConsist train) { return core(span(train)); }
 
-    private Slice core(TrainConsist train, double at) {
-        var span = span(train, at);
+    private Slice core(Span span) {
         var first = sampler.locate(span.min());
         // Keep the previous side of an exact joint for saved endpoint aliases and committed choices.
         int begin = first.segmentIndex();
@@ -311,8 +295,7 @@ final class TrainRouteWindow {
         return new Slice(begin, sampler.locate(span.max()).segmentIndex() + 1);
     }
 
-    private TrainRouteWindow crop(TrackGraph graph, TrainConsist train) {
-        var span = span(train);
+    private TrainRouteWindow crop(TrackGraph graph, TrainConsist train, Span span) {
         double ahead = Math.max(64, 2 * Math.abs(preparedSpeed));
         double min = Math.max(0, span.min() - (preparedSpeed > 0 ? REAR_MARGIN : ahead));
         double max = Math.min(route.getLength(), span.max() + (preparedSpeed > 0 ? ahead : REAR_MARGIN));

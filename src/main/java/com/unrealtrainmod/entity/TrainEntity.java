@@ -6,14 +6,16 @@ package com.unrealtrainmod.entity;
 
 import com.unrealtrainmod.UnrealTrainMod;
 import com.unrealtrainmod.client.TrainPoseClient;
+import com.unrealtrainmod.item.ModelPlacerItem;
 import com.unrealtrainmod.model.ModelBounds;
-import com.unrealtrainmod.registry.ModDataComponents;
 import com.unrealtrainmod.train.TrainAnchor;
 import com.unrealtrainmod.train.TrainCarEnd;
 import com.unrealtrainmod.train.TrainDriverManager;
 import com.unrealtrainmod.train.TrainManager;
 import com.unrealtrainmod.train.TrainPassengerClientState;
 import com.unrealtrainmod.train.TrainPassengerManager;
+import com.unrealtrainmod.train.TrainVehicleData;
+import com.unrealtrainmod.train.TrainVehicleData.Movement;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.vehicle.VehicleDoor;
 import com.unrealtrainmod.vehicle.VehiclePose;
@@ -25,12 +27,13 @@ import com.unrealtrainmod.compat.ir.IrVehicleSnapshot;
 import com.unrealtrainmod.compat.ir.IrVehicleState;
 import com.unrealtrainmod.compat.ir.IrReadout;
 import com.unrealtrainmod.compat.ir.IrControlSound;
-import com.unrealtrainmod.compat.rtm.E353Pantograph;
+import com.unrealtrainmod.compat.rtm.RtmPantograph;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.UUID;
 import java.util.Locale;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.Comparator;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
@@ -51,9 +54,11 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.RelativeMovement;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.portal.DimensionTransition;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3f;
@@ -85,24 +90,21 @@ public final class TrainEntity extends Entity {
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
     private static final EntityDataAccessor<CompoundTag> RTM_CONTROLS =
             SynchedEntityData.defineId(TrainEntity.class, EntityDataSerializers.COMPOUND_TAG);
-    /** Legacy RTM advances a door by one unit per tick for {@code MAX_DOOR_MOVE = 60} ticks. */
-    private static final int DOOR_MOVE_TICKS = 60;
+    // New and legacy entities supply initial values until the level binds the UUID's authoritative data.
+    private TrainVehicleData vehicleData = new TrainVehicleData();
+    private boolean dataManaged;
     private ResourceLocation modelId;
     private TrainAnchor railAnchor;
     private UUID trainId;
     private Tag invalidTrainId;
     private boolean invalidAnchor;
-    private boolean frontCouplingEnabled, rearCouplingEnabled;
     private int lerpSteps;
     private double targetX, targetY, targetZ;
     private float targetYaw, targetPitch;
     private VehiclePose railPose, motionStartPose;
     private long motionStartTick = Long.MIN_VALUE, poseRevision;
     private VehiclePosePlayback playback;
-    /** Server-side transition bookkeeping shared by the synced state and late observers. */
-    private final TimedMovement leftDoor = new TimedMovement(DOOR_MOVE_TICKS), rightDoor = new TimedMovement(DOOR_MOVE_TICKS);
-    private final TimedMovement pantograph = new TimedMovement(E353Pantograph.STEPS);
-    private boolean doorStateLoaded;
+    private Movement clientLeft = Movement.CLOSED, clientRight = Movement.CLOSED, clientPantograph = Movement.CLOSED;
     private long doorOpenSounds, doorCloseSounds;
     private VehicleRuntimeState runtimeState = VehicleRuntimeState.IDLE;
     private final IrVehicleState irState = new IrVehicleState();
@@ -141,31 +143,98 @@ public final class TrainEntity extends Entity {
         builder.define(RTM_CONTROLS, new CompoundTag());
     }
 
-    public String getLivery() { return entityData.get(LIVERY); }
-    public void setLivery(String key) { entityData.set(LIVERY, key); }
+    public TrainVehicleData vehicleData() { return vehicleData; }
+
+    public boolean dataManaged() { return dataManaged; }
+    public void setDataManaged(boolean managed) { dataManaged = managed; }
+
+    private boolean boundToTrack() {
+        return dataManaged || railAnchor != null;
+    }
+
+    public boolean atRailPose(VehiclePose pose) {
+        var body = pose.body();
+        var p = body.position();
+        return distanceToSqr(p.x(), p.y(), p.z()) <= 1.0e-8
+                && Math.abs(Mth.wrapDegrees(getYRot() - body.yaw())) <= 0.001f
+                && Math.abs(getXRot() - body.pitch()) <= 0.001f;
+    }
+
+    // Leave shouldBeSaved() alone: vanilla also uses it to choose entities for chunk unload.
+    @Override
+    public boolean save(CompoundTag tag) {
+        // A sole player saves its root vehicle separately. The UUID index rejects a second copy.
+        return (!dataManaged || hasExactlyOnePlayerPassenger()) && super.save(tag);
+    }
+
+    @Override
+    public boolean canUsePortal(boolean allowPassengers) {
+        return !boundToTrack() && super.canUsePortal(allowPassengers);
+    }
+
+    @Override
+    public Entity changeDimension(DimensionTransition transition) {
+        return boundToTrack() ? null : super.changeDimension(transition);
+    }
+
+    @Override
+    public boolean teleportTo(ServerLevel level, double x, double y, double z, Set<RelativeMovement> relative,
+                              float yaw, float pitch) {
+        return !boundToTrack() && super.teleportTo(level, x, y, z, relative, yaw, pitch);
+    }
+
+    @Override
+    public void teleportTo(double x, double y, double z) {
+        if (!boundToTrack()) super.teleportTo(x, y, z);
+    }
+
+    /** Publish restored equipment without replaying transient sound, animation or driver input events. */
+    public void applyVehicleData(TrainVehicleData data) {
+        vehicleData = data;
+        entityData.set(LIVERY, data.livery());
+        entityData.set(LIGHTS, data.lights());
+        entityData.set(ROLLSIGN, data.rollsign());
+        entityData.set(PANTOGRAPH, data.pantographTag());
+        entityData.set(RTM_CONTROLS, data.rtmControls());
+        var announcement = new CompoundTag();
+        if (data.announcement() > 0) announcement.putInt("Index", data.announcement());
+        entityData.set(RTM_SOUND_EVENTS, announcement);
+        irState.loadValues(data.irControls());
+        irSnapshot = IrVehicleSnapshot.EMPTY;
+        entityData.set(IR_STATE, new CompoundTag());
+        doorOpenSounds = doorCloseSounds = 0;
+        syncDoorState();
+    }
+
+    public String getLivery() { return level().isClientSide ? entityData.get(LIVERY) : vehicleData.livery(); }
+    public void setLivery(String key) {
+        vehicleData.setLivery(key);
+        entityData.set(LIVERY, key);
+    }
 
     public ResourceLocation getModelId() { return modelId; }
 
     public void setModelId(ResourceLocation id) {
         if (!id.equals(getModelId())) {
-            entityData.set(ROLLSIGN, 0);
-            entityData.set(RTM_CONTROLS, new CompoundTag());
             if (announcementIndex() != 0) {
                 var announcement = entityData.get(RTM_SOUND_EVENTS).copy();
                 announcement.remove("Index");
                 entityData.set(RTM_SOUND_EVENTS, announcement);
             }
-            var folded = new CompoundTag();
-            pantograph.load(folded, "", level().getGameTime());
-            entityData.set(PANTOGRAPH, folded);
+            vehicleData.resetModelControls();
+            entityData.set(ROLLSIGN, 0);
+            entityData.set(RTM_CONTROLS, new CompoundTag());
+            entityData.set(PANTOGRAPH, new CompoundTag());
         }
         entityData.set(MODEL_ID, id.toString());
     }
 
-    public int rollsignIndex() { return entityData.get(ROLLSIGN); }
+    public int rollsignIndex() { return level().isClientSide ? entityData.get(ROLLSIGN) : vehicleData.rollsign(); }
 
     public void setRollsignIndex(int index) {
-        if (!level().isClientSide) entityData.set(ROLLSIGN, index);
+        if (level().isClientSide) return;
+        vehicleData.setRollsign(index);
+        entityData.set(ROLLSIGN, index);
     }
 
     public TrainAnchor getRailAnchor() { return railAnchor; }
@@ -194,6 +263,7 @@ public final class TrainEntity extends Entity {
         if (definition == null || definition.ir() == IrVehicleDefinition.NONE) return;
         irState.bind(definition.ir(), runtimeState, front, rear);
         if (irState.update(runtimeState, front, rear, level().getGameTime())) {
+            if (irState.controlsChanged()) vehicleData.setIrControls(irState.persistentValues());
             irSnapshot = irState.snapshot();
             entityData.set(IR_STATE, irSnapshot.save());
         }
@@ -253,33 +323,39 @@ public final class TrainEntity extends Entity {
     }
 
     /** Per-car switches for RTM texture layers and ungrouped IR lamps, persisted and tracked for every observer. */
-    public int lights() { return entityData.get(LIGHTS); }
+    public int lights() { return level().isClientSide ? entityData.get(LIGHTS) : vehicleData.lights(); }
     public boolean isHeadLightOn() { return (lights() & 1) != 0; }
     public boolean isTailLightOn() { return (lights() & 2) != 0; }
 
     public void setLight(boolean head, boolean enabled) {
         if (level().isClientSide) return;
-        int bit = head ? 1 : 2;
-        entityData.set(LIGHTS, (byte) (enabled ? lights() | bit : lights() & ~bit));
+        vehicleData.setLight(head, enabled);
+        entityData.set(LIGHTS, vehicleData.lights());
     }
 
     public boolean hasPantographControl() {
-        return E353Pantograph.equipped(VehicleCatalog.find(getModelId()));
+        return RtmPantograph.equipped(VehicleCatalog.find(getModelId()));
     }
 
-    public boolean pantographTargetRaised() { return pantograph.target; }
+    private Movement pantograph() {
+        return level().isClientSide ? clientPantograph : vehicleData.pantograph();
+    }
+
+    public boolean pantographTargetRaised() { return pantograph().target(); }
+
+    public float pantographMovement(float partialTick) {
+        double time = level().getGameTime() - 1.0 + partialTick;
+        return pantograph().pantographProgress(time);
+    }
 
     public int pantographStep(float partialTick) {
-        double time = level().getGameTime() - 1.0 + partialTick;
-        return Math.round(pantograph.progressAt(time) * E353Pantograph.STEPS);
+        return Math.round(pantographMovement(partialTick) * RtmPantograph.STEPS);
     }
 
     public void setPantographRaised(boolean raised) {
-        if (level().isClientSide || pantograph.target == raised || !hasPantographControl()) return;
-        pantograph.changeTarget(raised, level().getGameTime());
-        var tag = new CompoundTag();
-        pantograph.save(tag, "");
-        entityData.set(PANTOGRAPH, tag);
+        if (level().isClientSide || pantographTargetRaised() == raised || !hasPantographControl()) return;
+        vehicleData.setPantographRaised(raised, level().getGameTime());
+        entityData.set(PANTOGRAPH, vehicleData.pantographTag());
     }
 
     /** Server publication and lifecycle reset; equal values do not dirty tracking data. Never persisted in NBT. */
@@ -294,26 +370,20 @@ public final class TrainEntity extends Entity {
     public long poseRevision() { return poseRevision; }
     public boolean hasInvalidAnchor() { return invalidAnchor; }
     public boolean isCouplingEnabled(TrainCarEnd end) {
-        return end == TrainCarEnd.FRONT ? frontCouplingEnabled : rearCouplingEnabled;
+        return vehicleData.couplingEnabled(end);
     }
     public void setCouplingEnabled(TrainCarEnd end, boolean enabled) {
-        if (end == TrainCarEnd.FRONT) frontCouplingEnabled = enabled;
-        else rearCouplingEnabled = enabled;
+        vehicleData.setCouplingEnabled(end, enabled);
     }
 
     /** Authoritative per-vehicle target; left and right use the vehicle's own forward direction. */
     public boolean isDoorOpen(VehicleDoor side) {
-        // A client that has not received an update yet must read the default synced state, not a stale local flag.
-        if (level().isClientSide) ensureDoorState();
-        return door(side).target;
+        return door(side).target();
     }
 
     /** Server-only transition. Returns false when the requested target is already current. */
     public boolean setDoorOpen(VehicleDoor side, boolean open) {
-        if (level().isClientSide) return false;
-        var state = door(side);
-        if (state.target == open) return false;
-        state.changeTarget(open, level().getGameTime());
+        if (level().isClientSide || !vehicleData.setDoorOpen(side, open, level().getGameTime())) return false;
         var model = VehicleCatalog.find(getModelId());
         if (model != null && model.rtmSounds() != null) {
             if (open && model.rtmSounds().doorOpen() != null) doorOpenSounds++;
@@ -326,16 +396,13 @@ public final class TrainEntity extends Entity {
     /** Client render query, interpolated with the same partial tick as the vehicle pose. */
     public float doorMovement(VehicleDoor side, float partialTick) {
         if (!level().isClientSide) return isDoorOpen(side) ? 1.0f : 0.0f;
-        ensureDoorState();
         // Sample the previous-to-current world tick interval even when this entity has stopped ticking.
-        return door(side).progressAt(level().getGameTime() - 1.0 + partialTick);
+        return door(side).doorProgress(level().getGameTime() - 1.0 + partialTick);
     }
 
-    private TimedMovement door(VehicleDoor side) { return side == VehicleDoor.LEFT ? leftDoor : rightDoor; }
-
-    /** Client-side lazy read of the default state before the first synced update arrives. */
-    private void ensureDoorState() {
-        if (!doorStateLoaded) applyDoorState(entityData.get(DOOR_STATE));
+    private Movement door(VehicleDoor side) {
+        if (!level().isClientSide) return vehicleData.door(side);
+        return side == VehicleDoor.LEFT ? clientLeft : clientRight;
     }
 
     /**
@@ -344,15 +411,14 @@ public final class TrainEntity extends Entity {
      */
     private void applyDoorState(CompoundTag tag) {
         long now = level().getGameTime();
-        leftDoor.load(tag, "Left", now);
-        rightDoor.load(tag, "Right", now);
-        doorStateLoaded = true;
+        clientLeft = Movement.load(tag, "Left", now);
+        clientRight = Movement.load(tag, "Right", now);
     }
 
     private void syncDoorState() {
         var tag = new CompoundTag();
-        leftDoor.save(tag, "Left");
-        rightDoor.save(tag, "Right");
+        vehicleData.door(VehicleDoor.LEFT).save(tag, "Left");
+        vehicleData.door(VehicleDoor.RIGHT).save(tag, "Right");
         if (doorOpenSounds != 0) tag.putLong("OpenSounds", doorOpenSounds);
         if (doorCloseSounds != 0) tag.putLong("CloseSounds", doorCloseSounds);
         entityData.set(DOOR_STATE, tag);
@@ -364,11 +430,14 @@ public final class TrainEntity extends Entity {
     public long brakeReleaseSoundEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("BrakeRelease"); }
     public long brakeRelease2SoundEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("BrakeRelease2"); }
     public long announcementEvents() { return entityData.get(RTM_SOUND_EVENTS).getLong("Events"); }
-    public int announcementIndex() { return entityData.get(RTM_SOUND_EVENTS).getInt("Index"); }
+    public int announcementIndex() {
+        return level().isClientSide ? entityData.get(RTM_SOUND_EVENTS).getInt("Index") : vehicleData.announcement();
+    }
     public int playedAnnouncementIndex() { return entityData.get(RTM_SOUND_EVENTS).getInt("PlayedIndex"); }
 
     public void selectAnnouncement(int index) {
         if (level().isClientSide || announcementIndex() == index) return;
+        vehicleData.setAnnouncement(index);
         var tag = entityData.get(RTM_SOUND_EVENTS).copy();
         tag.putInt("Index", index);
         entityData.set(RTM_SOUND_EVENTS, tag);
@@ -400,6 +469,7 @@ public final class TrainEntity extends Entity {
 
     public void playAnnouncement(int index) {
         if (level().isClientSide) return;
+        vehicleData.setAnnouncement(index);
         var tag = entityData.get(RTM_SOUND_EVENTS).copy();
         tag.putInt("Index", index);
         tag.putInt("PlayedIndex", index);
@@ -407,19 +477,22 @@ public final class TrainEntity extends Entity {
         entityData.set(RTM_SOUND_EVENTS, tag);
     }
 
-    public int rtmInteriorLight() { return Math.clamp(entityData.get(RTM_CONTROLS).getInt("InteriorLight"), 0, 2); }
-    public CompoundTag rtmControlValues() { return entityData.get(RTM_CONTROLS); }
-    public int rtmCustomButton(int index) { return rtmControlValues().getInt("Button" + index); }
+    public int rtmInteriorLight() { return Math.clamp(rtmControl("InteriorLight"), 0, 2); }
+    public CompoundTag rtmControlValues() {
+        return level().isClientSide ? entityData.get(RTM_CONTROLS) : vehicleData.rtmControls();
+    }
+    public int rtmCustomButton(int index) { return rtmControl("Button" + index); }
+
+    private int rtmControl(String key) {
+        return level().isClientSide ? entityData.get(RTM_CONTROLS).getInt(key) : vehicleData.rtmControl(key);
+    }
 
     public void setRtmInteriorLight(int mode) { setRtmControl("InteriorLight", mode); }
     public void setRtmCustomButton(int index, int value) { setRtmControl("Button" + index, value); }
 
     private void setRtmControl(String key, int value) {
-        if (level().isClientSide || rtmControlValues().getInt(key) == value) return;
-        var next = rtmControlValues().copy();
-        if (value == 0) next.remove(key);
-        else next.putInt(key, value);
-        entityData.set(RTM_CONTROLS, next);
+        if (level().isClientSide || !vehicleData.setRtmControl(key, value)) return;
+        entityData.set(RTM_CONTROLS, vehicleData.rtmControls());
     }
 
     public void setRailAnchor(TrainAnchor anchor) {
@@ -448,6 +521,7 @@ public final class TrainEntity extends Entity {
 
     /** Capture once before the manager accepts any substep of a complete simulation tick. */
     public void beginRailMotionTick() {
+        if (motionStartTick == level().getGameTime()) return;
         motionStartPose = railPose;
         motionStartTick = level().getGameTime();
     }
@@ -489,8 +563,7 @@ public final class TrainEntity extends Entity {
             // Vanilla player NBT can restore a riding relationship, but never a driver or passenger session.
             for (var passenger : List.copyOf(getPassengers())) {
                 if (passenger instanceof ServerPlayer player
-                        && !TrainManager.get(server).drivers().isDriver(player, this)
-                        && !TrainManager.get(server).passengers().isPassenger(player, this)) {
+                        && !TrainManager.get(server).passengers().hasSession(player, this)) {
                     player.stopRiding();
                 }
             }
@@ -548,7 +621,7 @@ public final class TrainEntity extends Entity {
         railPose = null;
         lerpSteps = 0;
         poseRevision++;
-        doorStateLoaded = false;
+        applyDoorState(entityData.get(DOOR_STATE));
         setRuntimeState(VehicleRuntimeState.IDLE);
         setOldPosAndRot();
     }
@@ -578,7 +651,9 @@ public final class TrainEntity extends Entity {
             }
         }
         if (DOOR_STATE.equals(key) && level().isClientSide) applyDoorState(entityData.get(DOOR_STATE));
-        if (PANTOGRAPH.equals(key) && level().isClientSide) pantograph.load(entityData.get(PANTOGRAPH), "", level().getGameTime());
+        if (PANTOGRAPH.equals(key) && level().isClientSide) {
+            clientPantograph = Movement.load(entityData.get(PANTOGRAPH), "", level().getGameTime());
+        }
         if (RUNTIME_STATE.equals(key) && level().isClientSide) {
             runtimeState = VehicleRuntimeState.load(entityData.get(RUNTIME_STATE));
         }
@@ -604,20 +679,8 @@ public final class TrainEntity extends Entity {
     protected void readAdditionalSaveData(CompoundTag tag) {
         var id = ResourceLocation.tryParse(tag.getString("ModelId"));
         entityData.set(MODEL_ID, id == null ? "" : id.toString());
-        setLivery(tag.getString("Livery"));
-        entityData.set(LIGHTS, (byte) (tag.getByte("Lights") & 3));
-        var pantographTag = tag.getCompound("E353Pantograph");
-        pantograph.load(pantographTag, "", level().getGameTime());
-        entityData.set(PANTOGRAPH, pantographTag);
-        int rollsign = tag.getInt("Rollsign");
-        entityData.set(ROLLSIGN, rollsign >= 0 && rollsign <= 127 ? rollsign : 0);
-        try { irState.loadValues(tag.getCompound("IrControls")); }
-        catch (IllegalArgumentException exception) {
-            LOGGER.warn("Vehicle {} has invalid IR controls: {}", getUUID(), exception.getMessage());
-            irState.clear();
-        }
-        irSnapshot = IrVehicleSnapshot.EMPTY;
-        entityData.set(IR_STATE, new CompoundTag());
+        vehicleData.load(tag, getUUID(), level().getGameTime());
+        applyVehicleData(vehicleData);
         railPose = motionStartPose = null;
         motionStartTick = Long.MIN_VALUE;
         poseRevision++;
@@ -629,22 +692,6 @@ public final class TrainEntity extends Entity {
         invalidAnchor = false;
         trainId = null;
         invalidTrainId = null;
-        frontCouplingEnabled = tag.contains("FrontCouplingEnabled", Tag.TAG_BYTE)
-                ? tag.getBoolean("FrontCouplingEnabled") : tag.getBoolean("CouplingEnabled");
-        rearCouplingEnabled = tag.contains("RearCouplingEnabled", Tag.TAG_BYTE)
-                ? tag.getBoolean("RearCouplingEnabled") : tag.getBoolean("CouplingEnabled");
-        long doorNow = level().getGameTime();
-        leftDoor.load(tag, "DoorLeft", doorNow);
-        rightDoor.load(tag, "DoorRight", doorNow);
-        doorStateLoaded = false;
-        doorOpenSounds = doorCloseSounds = 0;
-        var announcement = new CompoundTag();
-        int announcementIndex = tag.getInt("RtmAnnouncementIndex");
-        if (announcementIndex > 0) announcement.putInt("Index", announcementIndex);
-        entityData.set(RTM_SOUND_EVENTS, announcement);
-        var rtmControls = tag.getCompound("RtmControls").copy();
-        rtmControls.remove("ChunkRadius");
-        entityData.set(RTM_CONTROLS, rtmControls);
         var storedTrainId = tag.get("TrainId");
         if (storedTrainId != null) {
             if (tag.hasUUID("TrainId")) trainId = tag.getUUID("TrainId");
@@ -675,7 +722,6 @@ public final class TrainEntity extends Entity {
                 LOGGER.warn("Invalid bogie pose for vehicle {}: {}", getUUID(), exception.getMessage());
             }
         }
-        if (!level().isClientSide) syncDoorState();
         setNoGravity(true);
         setBoundingBox(makeBoundingBox());
     }
@@ -683,24 +729,12 @@ public final class TrainEntity extends Entity {
     @Override
     protected void addAdditionalSaveData(CompoundTag tag) {
         tag.putString("ModelId", entityData.get(MODEL_ID));
-        if (!getLivery().isEmpty()) tag.putString("Livery", getLivery());
-        tag.putByte("Lights", entityData.get(LIGHTS));
-        var pantographTag = entityData.get(PANTOGRAPH);
-        if (!pantographTag.isEmpty()) tag.put("E353Pantograph", pantographTag.copy());
-        if (rollsignIndex() != 0) tag.putInt("Rollsign", rollsignIndex());
-        int announcementIndex = announcementIndex();
-        if (announcementIndex > 0) tag.putInt("RtmAnnouncementIndex", announcementIndex);
-        var rtmControls = rtmControlValues();
-        if (!rtmControls.isEmpty()) tag.put("RtmControls", rtmControls.copy());
-        tag.put("IrControls", irState.saveValues());
-        tag.putBoolean("FrontCouplingEnabled", frontCouplingEnabled);
-        tag.putBoolean("RearCouplingEnabled", rearCouplingEnabled);
+        // Keep a portable snapshot for unregistered entities and vanilla dimension transfers.
+        vehicleData.save(tag);
         if (trainId != null) tag.putUUID("TrainId", trainId);
         else if (invalidTrainId != null) tag.put("TrainId", invalidTrainId.copy());
         if (railAnchor != null) tag.put("RailAnchor", railAnchor.save());
         if (railPose != null) tag.put("BogiePose", railPose.saveBogies());
-        leftDoor.save(tag, "DoorLeft");
-        rightDoor.save(tag, "DoorRight");
     }
 
     /** A dimension transfer copies NBT before removing the source entity. Do not copy its rail binding. */
@@ -760,6 +794,11 @@ public final class TrainEntity extends Entity {
     @Override public boolean shouldRenderAtSqrDistance(double distance) { return distance < 256 * 256; }
 
     @Override
+    public ItemStack getPickResult() {
+        return ModelPlacerItem.withSelection(UnrealTrainMod.VEHICLE.get(), getModelId(), getLivery());
+    }
+
+    @Override
     public InteractionResult interactAt(Player player, Vec3 relativeHit, InteractionHand hand) {
         if (hand == InteractionHand.MAIN_HAND && !player.isShiftKeyDown()
                 && player.getMainHandItem().is(UnrealTrainMod.CROWBAR.get())) {
@@ -798,6 +837,8 @@ public final class TrainEntity extends Entity {
     @Override
     protected boolean canAddPassenger(Entity passenger) {
         return passenger instanceof Player
+                && (!(level() instanceof ServerLevel server) || passenger instanceof ServerPlayer player
+                && TrainManager.get(server).passengers().hasSession(player, this))
                 && getPassengers().size() < TrainDriverManager.MAX_DRIVERS + TrainPassengerManager.MAX_PASSENGERS;
     }
 
@@ -810,11 +851,12 @@ public final class TrainEntity extends Entity {
 
     @Override
     public Vec3 getPassengerRidingPosition(Entity passenger) {
+        return passengerPosition(passenger, currentBody());
+    }
+
+    public Vec3 passengerPosition(Entity passenger, VehiclePose.Body body) {
         var walking = walkingLocal(passenger);
-        if (walking != null) {
-            return localToWorld(currentBody(), walking);
-        }
-        return passengerRidingPosition(currentBody());
+        return walking == null ? passengerRidingPosition(body) : localToWorld(body, walking);
     }
 
     /** Body-only view of the interpolation shared with the train renderer. */
@@ -918,53 +960,8 @@ public final class TrainEntity extends Entity {
                     + exception.reason().name().toLowerCase(Locale.ROOT)), true);
             return false;
         }
-        if (!player.getAbilities().instabuild) {
-            var stack = new ItemStack(UnrealTrainMod.VEHICLE.get());
-            if (modelId != null) stack.set(ModDataComponents.SELECTED_MODEL.get(), modelId);
-            if (!getLivery().isEmpty()) stack.set(ModDataComponents.VEHICLE_LIVERY.get(), getLivery());
-            spawnAtLocation(stack);
-        }
+        if (!player.getAbilities().instabuild) spawnAtLocation(getPickResult());
         discard();
         return true;
-    }
-
-    /**
-     * Target plus the progress and tick when that target was last committed. Progress is a pure function of
-     * game time, so the server does not need to tick every vehicle just to answer observers.
-     */
-    private static final class TimedMovement {
-        private final int moveTicks;
-        private boolean target;
-        private long changeTick;
-        private float changeProgress;
-
-        private TimedMovement(int moveTicks) { this.moveTicks = moveTicks; }
-
-        private float progressAt(double now) {
-            double elapsed = Math.max(0.0, now - changeTick) / moveTicks;
-            double value = changeProgress + (target ? elapsed : -elapsed);
-            return Mth.clamp((float)value, 0.0f, 1.0f);
-        }
-
-        private void changeTarget(boolean target, long now) {
-            changeProgress = progressAt(now);
-            this.target = target;
-            changeTick = now;
-        }
-
-        private void save(CompoundTag tag, String prefix) {
-            tag.putBoolean(prefix + "Open", target);
-            tag.putLong(prefix + "Tick", changeTick);
-            tag.putFloat(prefix + "Progress", changeProgress);
-        }
-
-        private void load(CompoundTag tag, String prefix, long now) {
-            target = tag.getBoolean(prefix + "Open");
-            changeTick = tag.contains(prefix + "Tick", Tag.TAG_LONG) ? tag.getLong(prefix + "Tick") : now;
-            changeProgress = tag.contains(prefix + "Progress", Tag.TAG_FLOAT)
-                    ? tag.getFloat(prefix + "Progress") : (target ? 1.0f : 0.0f);
-            if (!Float.isFinite(changeProgress)) changeProgress = target ? 1.0f : 0.0f;
-            changeProgress = Mth.clamp(changeProgress, 0.0f, 1.0f);
-        }
     }
 }

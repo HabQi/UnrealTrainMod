@@ -44,6 +44,16 @@
       "triangles": 240
     },
     {
+      "name": "ballast_end50",
+      "file": "ballast_end50.obj",
+      "triangles": 72
+    },
+    {
+      "name": "ballast_end100",
+      "file": "ballast_end100.obj",
+      "triangles": 120
+    },
+    {
       "name": "guardL",
       "file": "guardl.obj",
       "triangles": 340

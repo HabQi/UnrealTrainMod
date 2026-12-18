@@ -34,19 +34,31 @@ public final class BatchPotential {
     }
 
     private final String scene;
+    private VehicleSourcePotential sources;
     private final Map<Key, Group> groups = new HashMap<>();
     private long started, views, calls, instances, sameTexture, crossGroups, crossCalls, crossInstances, crossSaved, arraySaved;
 
     public BatchPotential(String scene) { this.scene = scene; }
 
-    public void nativeDraw(Object mesh, int first, int count, RenderBatch batch, boolean directional,
+    private boolean sampling() { return (views & 15) == 0; }
+
+    /** Sample whole views so that repetitions across vehicles are preserved. */
+    public VehicleSourcePotential sample() {
+        if (!sampling()) return null;
+        if (sources == null) sources = new VehicleSourcePotential();
+        return sources;
+    }
+
+    public void nativeDraw(Object mesh, int first, int count, IntBuffer ranges, RenderBatch batch, boolean directional,
                            float emission, int instances) {
-        add(new Key(mesh, first, count, null, batch.alphaPass(false), batch.doubleSided(), directional,
+        var sample = sample();
+        if (sample != null) sample.nativeCall();
+        add(new Key(mesh, first, count, ranges, batch.alphaPass(false), batch.doubleSided(), directional,
                 emission, batch.decal(), 0, 0), batch.texture(), instances);
     }
 
-    public void irisDraw(Object storage, int first, int count, IntBuffer ranges, int rangeCount,
-                         RenderBatch batch, ResourceLocation texture, boolean emissive, int temporal, long identity) {
+    public IntBuffer irisDraw(Object storage, int first, int count, IntBuffer ranges, int rangeCount,
+                              RenderBatch batch, ResourceLocation texture, boolean emissive, int temporal, long identity) {
         // MultiDraw counts as one call. Match its complete ordered range list, never individual subdraws.
         IntBuffer copy = null;
         if (rangeCount > 1) {
@@ -55,6 +67,7 @@ public final class BatchPotential {
         }
         add(new Key(storage, first, count, copy, batch.alphaPass(false), batch.doubleSided(), false,
                 emissive ? 1 : 0, batch.decal(), temporal, identity), texture, 1);
+        return copy;
     }
 
     private void add(Key key, ResourceLocation texture, int count) {
@@ -64,6 +77,7 @@ public final class BatchPotential {
     }
 
     public void finishView() {
+        if (sources != null && sampling()) sources.finishView(!groups.isEmpty());
         if (groups.isEmpty()) return;
         long now = System.nanoTime();
         if (started == 0) started = now;
@@ -90,10 +104,12 @@ public final class BatchPotential {
                         + "crossTextureGroups={} crossTextureCalls={} crossTextureInstances={} crossTexturePotential={} "
                         + "arrayCompatiblePotential={} (window totals, hypothetical calls saved)",
                 scene, views, calls, instances, sameTexture, crossGroups, crossCalls, crossInstances, crossSaved, arraySaved);
+        if (sources != null) sources.log(scene);
         reset();
     }
 
     public void reset() {
+        sources = null;
         groups.clear();
         started = views = calls = instances = sameTexture = crossGroups = crossCalls = crossInstances = crossSaved = arraySaved = 0;
     }

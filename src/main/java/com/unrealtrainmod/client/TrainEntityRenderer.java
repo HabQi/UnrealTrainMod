@@ -7,8 +7,10 @@ package com.unrealtrainmod.client;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
 import com.unrealtrainmod.client.renderer.TrainModelRenderer;
+import com.unrealtrainmod.client.renderer.instancing.VehiclePartCulling;
 import com.unrealtrainmod.client.compat.iris.IrisCompat;
 import com.unrealtrainmod.client.compat.iris.IrisModelRenderer;
+import com.unrealtrainmod.client.compat.iris.IrisVehicleInstances;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.LoadedModel.Detail;
 import com.unrealtrainmod.entity.TrainEntity;
@@ -21,6 +23,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.LevelRenderer;
 import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.client.renderer.RenderType;
+import net.minecraft.client.renderer.culling.Frustum;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.EntityRendererProvider;
 import net.minecraft.resources.ResourceLocation;
@@ -31,6 +34,13 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
     private final Map<TrainEntity, Requested> distant = new WeakHashMap<>();
 
     public TrainEntityRenderer(EntityRendererProvider.Context context) { super(context); }
+
+    @Override
+    public boolean shouldRender(TrainEntity entity, Frustum frustum, double x, double y, double z) {
+        boolean visible = super.shouldRender(entity, frustum, x, y, z);
+        if (visible) VehiclePartCulling.capture(entity, frustum, x, y, z);
+        return visible;
+    }
 
     @Override
     public void render(TrainEntity entity, float yaw, float partialTick, PoseStack pose,
@@ -56,6 +66,7 @@ public final class TrainEntityRenderer extends EntityRenderer<TrainEntity> {
                 pose.mulPose(Axis.XP.rotationDegrees(Mth.lerp(partialTick, entity.xRotO, entity.getXRot())));
             }
             if (model == null) {
+                if (iris) IrisVehicleInstances.beforeExternalDraw();
                 var definition = VehicleCatalog.find(entity.getModelId());
                 if (vehiclePose != null && definition != null) {
                     for (var part : definition.parts()) {

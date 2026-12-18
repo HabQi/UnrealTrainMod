@@ -41,9 +41,14 @@ public final class WiringRenderCache {
             }
             GpuResidency.used(this); return gpu;
         }
-        void releaseNative() { if (gpu != null) { gpu.close(); gpu = null; } }
+        void releaseNative() {
+            if (gpu == null) return;
+            GpuResidency.released(this);
+            gpu.close();
+            gpu = null;
+        }
         public void close() {
-            GpuResidency.released(this); releaseNative();
+            releaseNative();
             int owners = MESH_OWNERS.get(batch.mesh()) - 1;
             if (owners == 0) { MESH_OWNERS.remove(batch.mesh()); IrisGeometryCache.releaseMesh(batch.mesh()); }
             else MESH_OWNERS.put(batch.mesh(), owners);

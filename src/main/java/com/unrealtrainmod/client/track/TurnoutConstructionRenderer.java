@@ -13,7 +13,6 @@ import com.mojang.blaze3d.vertex.ByteBufferBuilder;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.network.payload.TrackConstructionPayload.Feedback;
 import com.unrealtrainmod.track.construction.TrackConstructionType;
-import com.unrealtrainmod.track.geometry.BezierTrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipSolver;
@@ -25,7 +24,7 @@ import net.minecraft.client.renderer.MultiBufferSource;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.client.event.RenderLevelStageEvent;
 
-/** Construction paths, union footprint and station annotations; no rail model preparation. */
+/** Construction paths and station annotations, without rail model preparation. */
 public final class TurnoutConstructionRenderer {
     private static final int RAIL_BLUE = 0xFF3388FF;
 
@@ -57,16 +56,9 @@ public final class TurnoutConstructionRenderer {
             var lines = buffers.getBuffer(TrackRenderTypes.PREVIEW);
             for (var station : stations) TotalStationRenderer.beam(station, camera, lines, color);
             for (var path : state.wireframes()) path.render(lines, camera, RAIL_BLUE, WHITE);
-            for (var edge : state.outline()) edge.render(lines, camera, WHITE);
-            if (geometry != null) for (var parts : geometry.paths().values()) {
-                for (var part : parts) {
-                    if (part instanceof BezierTrackGeometry bezier) {
-                        var start = part.sample(0).position(); var end = part.sample(part.getLength()).position();
-                        line(lines, start, new TrackVector(bezier.control1().x(), start.y(), bezier.control1().z()), camera, 0xFF70C8FF);
-                        line(lines, end, new TrackVector(bezier.control2().x(), end.y(), bezier.control2().z()), camera, 0xFF70C8FF);
-                    }
-                }
-                if (draft.kind() == TrackConstructionType.DOUBLE_SLIP && parts.size() == 3) {
+            if (geometry != null && draft.kind() == TrackConstructionType.DOUBLE_SLIP) {
+                for (var parts : geometry.paths().values()) {
+                    if (parts.size() != 3) continue;
                     // The inner working edge meets both acute diamond vertices at the bend's ends.
                     double railOffset = NativeDoubleSlipSolver.workingOffset(draft.gauge());
                     double innerOffset = -Math.signum(parts.get(1).sample(parts.get(1).getLength() / 2).curvature()) * railOffset;
@@ -81,6 +73,7 @@ public final class TurnoutConstructionRenderer {
                 }
             }
             buffers.endBatch(TrackRenderTypes.PREVIEW);
+            WrenchHandles.render(buffers, camera, true);
             var font = Minecraft.getInstance().font;
             for (int i = 0; i < draft.points().size(); i++) {
                 String name = draft.ordered() ? String.valueOf((char) ('A' + i)) : Integer.toString(i + 1);
@@ -91,7 +84,9 @@ public final class TurnoutConstructionRenderer {
                 var port = geometry == null ? null : geometry.ports().get(name);
                 double direction = port == null ? 0 : ((port.outwardYaw() % 360) + 540) % 360 - 180;
                 String label = port == null ? name : String.format(Locale.ROOT, "%s  %.1f°", name, direction);
-                if (i == 0 && (feedback == Feedback.NATIVE_FROG || feedback == Feedback.NATIVE_SPACE
+                if (i == 0 && state.failureDetail() != null) {
+                    label += " " + state.failureDetail().getString();
+                } else if (i == 0 && (feedback == Feedback.NATIVE_FROG || feedback == Feedback.NATIVE_SPACE
                         || feedback == Feedback.NATIVE_DIAMOND_INTERSECTION
                         || feedback == Feedback.NATIVE_DIAMOND_ANGLE || feedback == Feedback.NATIVE_DIAMOND_SPACE
                         || feedback == Feedback.NATIVE_SCISSORS_INTERSECTION
@@ -99,7 +94,7 @@ public final class TurnoutConstructionRenderer {
                         || feedback == Feedback.MODEL_UNSUPPORTED || feedback == Feedback.MISSING_MODEL
                         || feedback == Feedback.NATIVE_DOUBLE_SLIP_INTERSECTION
                         || feedback == Feedback.NATIVE_DOUBLE_SLIP_ANGLE || feedback == Feedback.NATIVE_DOUBLE_SLIP_SPACE
-                        || feedback == Feedback.NATIVE_CROSSOVER_SOLVING || feedback == Feedback.NATIVE_CROSSOVER_NO_SOLUTION)) {
+                        || feedback == Feedback.NATIVE_CROSSOVER_INVALID)) {
                     label += " " + Component.translatable(feedback.translationKey()).getString();
                 }
                 if (draft.ordered() && draft.kind() != TrackConstructionType.SIMPLE_TURNOUT) {

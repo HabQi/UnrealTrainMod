@@ -12,7 +12,7 @@ import com.unrealtrainmod.track.mesh.NativeCrossoverLayout;
 import com.unrealtrainmod.track.mesh.NativeDiamondLayout;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipLayout;
 import com.unrealtrainmod.track.mesh.NativeDoubleSlipSolver;
-import com.unrealtrainmod.track.mesh.NativeSingleCrossoverSolver;
+import com.unrealtrainmod.track.mesh.NativeLayoutDiagnostic;
 import com.unrealtrainmod.track.mesh.NativeTurnoutLayout;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -34,61 +34,38 @@ final class TurnoutPlacementSolver {
     }
 
     record Layout(List<TrackPlacementEndpoint> points, List<TrackCurveParameters> curves, List<Boolean> edited,
-                  Geometry geometry, boolean adjusted) {
+                  Geometry geometry, List<TrackCurveParameters> connections) {
         Layout { curves = Collections.unmodifiableList(new ArrayList<>(curves)); }
+        int lockedPorts() {
+            int mask = 0;
+            for (int i = 0; i < connections.size(); i++) if (connections.get(i) != null) mask |= 1 << i;
+            return mask;
+        }
     }
 
-    record Result(Layout primary, Layout alternate, Feedback feedback) {}
+    record Result(Layout layout, Feedback feedback, NativeLayoutDiagnostic diagnostic) {}
 
     private record Order(List<Endpoint> ports, int topologyPenalty, double tangentPenalty, double shapePenalty) {}
-    private record Attempt(Layout layout, Feedback feedback) {
-        boolean found() { return layout != null && layout.geometry() != null; }
-    }
 
     private TurnoutPlacementSolver() {}
 
-    @SuppressWarnings("null") // The validated point count produces at least one candidate ordering.
     static Result solve(TrackConstructionType kind, boolean nativeModel, double gauge, List<Endpoint> points,
                         List<TrackPlacementEndpoint> preferred, BooleanSupplier cancelled) {
+        // Rank endpoints before looking at hardware. A failed layout must never change the selected routes.
+        List<Endpoint> ports;
         if (!preferred.isEmpty()) {
-            var ports = preferred.stream().map(point -> points.stream().filter(e -> e.point().equals(point))
+            ports = preferred.stream().map(point -> points.stream().filter(e -> e.point().equals(point))
                     .findFirst().orElseThrow()).toList();
-            var primary = attempt(kind, nativeModel, gauge, ports, cancelled);
-            var alternate = kind == TrackConstructionType.SINGLE_CROSSOVER
-                    ? attempt(kind, nativeModel, gauge, otherDiagonal(ports), cancelled) : null;
-            return new Result(primary.layout(), alternate != null && alternate.found() ? alternate.layout() : null,
-                    primary.feedback());
-        }
-
-        var sorted = points.stream().sorted(POSITION).toList();
-        var orders = kind == TrackConstructionType.SIMPLE_TURNOUT ? turnoutOrders(sorted) : mainLineOrders(kind, sorted);
-        Attempt firstFailure = null;
-        for (var order : orders) {
-            var ports = order.ports();
+        } else {
+            var sorted = points.stream().sorted(POSITION).toList();
+            var orders = kind == TrackConstructionType.SIMPLE_TURNOUT ? turnoutOrders(sorted) : mainLineOrders(kind, sorted);
+            ports = orders.getFirst().ports();
             if (kind == TrackConstructionType.SINGLE_CROSSOVER) {
                 var other = otherDiagonal(ports);
-                if (diagonalPenalty(other) < diagonalPenalty(ports)) {
-                    var first = ports;
-                    ports = other;
-                    other = first;
-                }
-                var first = attempt(kind, nativeModel, gauge, ports, cancelled);
-                var second = attempt(kind, nativeModel, gauge, other, cancelled);
-                if (first.found()) return new Result(first.layout(), second.found() ? second.layout() : null, Feedback.READY);
-                if (second.found()) return new Result(second.layout(), null, Feedback.READY);
-                if (firstFailure == null) firstFailure = first;
-            } else {
-                var candidate = attempt(kind, nativeModel, gauge, ports, cancelled);
-                if (candidate.found()) return new Result(candidate.layout(), null, Feedback.READY);
-                if (firstFailure == null) firstFailure = candidate;
-                if (kind == TrackConstructionType.SIMPLE_TURNOUT) {
-                    var reversedBranches = List.of(ports.get(0), ports.get(2), ports.get(1));
-                    var reversed = attempt(kind, nativeModel, gauge, reversedBranches, cancelled);
-                    if (reversed.found()) return new Result(reversed.layout(), null, Feedback.READY);
-                }
+                if (diagonalPenalty(other) < diagonalPenalty(ports)) ports = other;
             }
         }
-        return new Result(firstFailure.layout(), null, firstFailure.feedback());
+        return validate(kind, nativeModel, gauge, ports, cancelled);
     }
 
     private static List<Order> turnoutOrders(List<Endpoint> points) {
@@ -141,7 +118,7 @@ final class TurnoutPlacementSolver {
         return orders;
     }
 
-    private static List<Endpoint> otherDiagonal(List<Endpoint> p) {
+    static <T> List<T> otherDiagonal(List<T> p) {
         return List.of(p.get(1), p.get(0), p.get(3), p.get(2));
     }
 
@@ -153,54 +130,48 @@ final class TurnoutPlacementSolver {
         return 2 - dot(direction(a, b), direction(a, d)) - dot(direction(d, c), direction(d, a));
     }
 
-    private static Attempt attempt(TrackConstructionType kind, boolean nativeModel, double gauge,
+    private static Result validate(TrackConstructionType kind, boolean nativeModel, double gauge,
                                    List<Endpoint> ports, BooleanSupplier cancelled) {
         if (cancelled.getAsBoolean()) throw new CancellationException();
         var points = ports.stream().map(Endpoint::point).toList();
         var positions = ports.stream().map(Endpoint::position).toList();
         var edited = ports.stream().map(port -> port.manual() != null).toList();
         var curves = new ArrayList<TrackCurveParameters>(ports.size());
+        var connections = new ArrayList<TrackCurveParameters>(ports.size());
         for (int i = 0; i < ports.size(); i++) {
             var port = ports.get(i);
             var partner = ports.get(AssemblyPlacementGeometry.partner(kind, i));
-            curves.add(curve(port, partner));
+            var automatic = automaticCurve(port, partner);
+            connections.add(port.inward() == null ? null : automatic);
+            curves.add(port.manual() == null ? automatic : port.manual());
         }
         Feedback feedback;
+        NativeLayoutDiagnostic diagnostic = null;
+        Geometry geometry = null;
         try {
-            if (nativeModel && kind == TrackConstructionType.SINGLE_CROSSOVER) {
-                var constraints = ports.stream().map(port -> new NativeSingleCrossoverSolver.Constraint(
-                        port.manual() != null || port.point().nodeId() != null, port.manual() != null)).toList();
-                for (var port : ports) {
-                    if (port.manual() != null && port.inward() != null
-                            && Math.cos(Math.toRadians(port.manual().angle() - yaw(port.inward()))) < 1 - 1e-6) {
-                        throw new IllegalArgumentException("Manual handle must preserve the connected rail direction");
-                    }
-                }
-                var solved = NativeSingleCrossoverSolver.solve(new NativeSingleCrossoverSolver.Input(
-                        positions, gauge, curves, constraints, 0), cancelled);
-                if (solved.found()) {
-                    return new Attempt(new Layout(points, solved.curves(), edited, solved.geometry(), solved.adjusted()), Feedback.READY);
-                }
-                feedback = Feedback.NATIVE_CROSSOVER_NO_SOLUTION;
-            } else {
-                var geometry = AssemblyPlacementGeometry.create(kind, positions, gauge, curves, 0);
-                if (nativeModel) validateNative(kind, geometry, gauge);
-                AssemblyPlacementGeometry.validate(AssemblyPlacementGeometry.definition(kind), geometry);
-                return new Attempt(new Layout(points, curves, edited, geometry, false), Feedback.READY);
-            }
+            geometry = AssemblyPlacementGeometry.create(kind, positions, gauge, curves, 0);
+            if (cancelled.getAsBoolean()) throw new CancellationException();
+            if (nativeModel) validateNative(kind, geometry, gauge);
+            else if (kind == TrackConstructionType.DOUBLE_SLIP) NativeDoubleSlipLayout.validateBlades(geometry, gauge);
+            AssemblyPlacementGeometry.validate(AssemblyPlacementGeometry.definition(kind), geometry);
+            feedback = Feedback.READY;
         } catch (NativeDoubleSlipSolver.InvalidLayout failure) {
+            diagnostic = failure.diagnostic();
             feedback = switch (failure.problem()) {
                 case INTERSECTION -> Feedback.NATIVE_DOUBLE_SLIP_INTERSECTION;
                 case ANGLE -> Feedback.NATIVE_DOUBLE_SLIP_ANGLE;
                 case SPACE -> Feedback.NATIVE_DOUBLE_SLIP_SPACE;
             };
         } catch (NativeCrossoverLayout.InvalidLayout failure) {
-            feedback = switch (failure.problem()) {
+            diagnostic = failure.diagnostic();
+            feedback = kind == TrackConstructionType.SINGLE_CROSSOVER ? Feedback.NATIVE_CROSSOVER_INVALID
+                    : switch (failure.problem()) {
                 case INTERSECTION -> Feedback.NATIVE_SCISSORS_INTERSECTION;
                 case ANGLE -> Feedback.NATIVE_SCISSORS_ANGLE;
                 case SPACE -> Feedback.NATIVE_SCISSORS_SPACE;
             };
         } catch (NativeDiamondLayout.InvalidLayout failure) {
+            diagnostic = failure.diagnostic();
             feedback = switch (failure.problem()) {
                 case INTERSECTION -> kind == TrackConstructionType.DOUBLE_SLIP
                         ? Feedback.NATIVE_DOUBLE_SLIP_INTERSECTION : Feedback.NATIVE_DIAMOND_INTERSECTION;
@@ -210,15 +181,19 @@ final class TurnoutPlacementSolver {
                         ? Feedback.NATIVE_DOUBLE_SLIP_SPACE : Feedback.NATIVE_DIAMOND_SPACE;
             };
         } catch (NativeTurnoutLayout.InvalidLayout failure) {
+            diagnostic = failure.diagnostic();
             feedback = failure.problem() == NativeTurnoutLayout.Problem.FROG ? Feedback.NATIVE_FROG : Feedback.NATIVE_SPACE;
+        } catch (AssemblyPlacementGeometry.PathTooLong failure) {
+            diagnostic = NativeLayoutDiagnostic.at("path_length", failure.route, 0, 0, failure.length, TrackPlacementGeometry.MAX_LENGTH);
+            feedback = Feedback.INVALID_GEOMETRY;
         } catch (IllegalArgumentException failure) {
+            if (geometry == null) diagnostic = NativeLayoutDiagnostic.at("curve_constraints", "layout", 0, 0, 0, 0);
             feedback = Feedback.INVALID_GEOMETRY;
         }
-        return new Attempt(new Layout(points, curves, edited, null, false), feedback);
+        return new Result(new Layout(points, curves, edited, geometry, Collections.unmodifiableList(connections)), feedback, diagnostic);
     }
 
-    private static TrackCurveParameters curve(Endpoint port, Endpoint partner) {
-        if (port.manual() != null) return port.manual();
+    private static TrackCurveParameters automaticCurve(Endpoint port, Endpoint partner) {
         if (port.inward() == null) {
             return port.saved() == null ? null : TrackPlacementGeometry.facing(port.saved(), direction(port, partner));
         }
@@ -231,9 +206,8 @@ final class TurnoutPlacementSolver {
         switch (kind) {
             case SIMPLE_TURNOUT -> NativeTurnoutLayout.build(geometry, gauge);
             case DIAMOND_CROSSING -> NativeDiamondLayout.build(geometry, gauge);
-            case SCISSORS_CROSSOVER -> NativeCrossoverLayout.build(geometry, gauge);
+            case SINGLE_CROSSOVER, SCISSORS_CROSSOVER -> NativeCrossoverLayout.build(geometry, gauge);
             case DOUBLE_SLIP -> NativeDoubleSlipLayout.build(geometry, gauge);
-            case SINGLE_CROSSOVER -> throw new IllegalStateException("Single crossover is validated by its solver");
         }
     }
 

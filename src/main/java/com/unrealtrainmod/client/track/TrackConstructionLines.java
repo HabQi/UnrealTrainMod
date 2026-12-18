@@ -4,17 +4,17 @@
  */
 package com.unrealtrainmod.client.track;
 
-import static com.unrealtrainmod.track.mesh.TrackMeshBuilder.RAIL_HEIGHT;
 import static com.unrealtrainmod.track.mesh.TrackMeshBuilder.RAIL_WIDTH;
 
+import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackPose;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
-import net.minecraft.core.BlockPos;
+import net.minecraft.client.renderer.LevelRenderer;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /** World-space lines cached for the current construction draft. */
@@ -44,46 +44,46 @@ final class TrackConstructionLines {
         return poses;
     }
 
-    static Wireframe wireframe(List<TrackPose> poses, boolean capStart, boolean capEnd) {
+    static Wireframe wireframe(List<TrackPose> poses) {
         int steps = poses.size() - 1;
-        var rails = new ArrayList<Edge>(8 * steps + (capStart ? 8 : 0) + (capEnd ? 8 : 0));
+        var rails = new ArrayList<Edge>(4 * steps);
+        // Gauge measures the distance between the two inner edges at rail height.
+        double inner = poses.getFirst().gauge() / 2;
+        double outer = inner + RAIL_WIDTH;
+        addRailEdge(rails, poses, -outer);
+        addRailEdge(rails, poses, -inner);
+        addRailEdge(rails, poses, inner);
+        addRailEdge(rails, poses, outer);
         var center = new ArrayList<Edge>(steps);
-        var first = poses.getFirst();
-        double offset = (first.gauge() + RAIL_WIDTH) / 2;
-        TrackVector[][] previous = {section(first, -offset), section(first, offset)};
         for (int step = 1; step <= steps; step++) {
-            var pose = poses.get(step);
-            center.add(new Edge(poses.get(step - 1).position(), pose.position()));
-            for (int side = 0; side < 2; side++) {
-                var start = previous[side];
-                var end = section(pose, side == 0 ? -offset : offset);
-                for (int corner = 0; corner < 4; corner++) {
-                    rails.add(new Edge(start[corner], end[corner]));
-                    int next = (corner + 1) % 4;
-                    if (step == 1 && capStart) rails.add(new Edge(start[corner], start[next]));
-                    if (step == steps && capEnd) rails.add(new Edge(end[corner], end[next]));
-                }
-                previous[side] = end;
-            }
+            center.add(new Edge(poses.get(step - 1).position(), poses.get(step).position()));
         }
         return new Wireframe(List.copyOf(rails), List.copyOf(center));
     }
 
-    static List<Edge> outline(Map<BlockPos, Integer> volume) {
-        var edges = new ArrayList<Edge>();
-        for (var entry : volume.entrySet()) {
-            BlockPos p = entry.getKey();
-            double y = p.getY() + entry.getValue() / 16.0 + 0.015;
-            var a = new TrackVector(p.getX(), y, p.getZ());
-            var b = new TrackVector(p.getX() + 1, y, p.getZ());
-            var c = new TrackVector(p.getX() + 1, y, p.getZ() + 1);
-            var d = new TrackVector(p.getX(), y, p.getZ() + 1);
-            if (!volume.containsKey(p.north())) edges.add(new Edge(a, b));
-            if (!volume.containsKey(p.east())) edges.add(new Edge(b, c));
-            if (!volume.containsKey(p.south())) edges.add(new Edge(c, d));
-            if (!volume.containsKey(p.west())) edges.add(new Edge(d, a));
+    private static void addRailEdge(List<Edge> rails, List<TrackPose> poses, double offset) {
+        TrackVector previous = null;
+        for (var pose : poses) {
+            var p = pose.position();
+            var lateral = pose.lateral();
+            var point = new TrackVector(p.x() + lateral.x() * offset, p.y() + lateral.y() * offset,
+                    p.z() + lateral.z() * offset);
+            if (previous != null) rails.add(new Edge(previous, point));
+            previous = point;
         }
-        return List.copyOf(edges);
+    }
+
+    static AABB handleBox(TrackVector tip, double radius) {
+        return new AABB(tip.x() - radius, tip.y() - radius, tip.z() - radius,
+                tip.x() + radius, tip.y() + radius, tip.z() + radius);
+    }
+
+    static void handle(PoseStack pose, VertexConsumer lines, Vec3 camera, TrackVector node, TrackVector tip,
+                       AABB bounds, int color) {
+        line(lines, node, tip, camera, color);
+        LevelRenderer.renderLineBox(pose, lines, bounds.minX - camera.x, bounds.minY - camera.y, bounds.minZ - camera.z,
+                bounds.maxX - camera.x, bounds.maxY - camera.y, bounds.maxZ - camera.z,
+                ((color >> 16) & 255) / 255f, ((color >> 8) & 255) / 255f, (color & 255) / 255f, 1);
     }
 
     static void line(VertexConsumer lines, TrackVector a, TrackVector b, Vec3 camera, int color) {
@@ -95,19 +95,5 @@ final class TrackConstructionLines {
                 .setColor(color).setNormal(nx, ny, nz);
         lines.addVertex((float)(b.x() - camera.x), (float)(b.y() - camera.y), (float)(b.z() - camera.z))
                 .setColor(color).setNormal(nx, ny, nz);
-    }
-
-    private static TrackVector[] section(TrackPose pose, double center) {
-        double left = center - RAIL_WIDTH / 2, right = center + RAIL_WIDTH / 2;
-        return new TrackVector[]{corner(pose, left, 0), corner(pose, right, 0),
-                corner(pose, right, -RAIL_HEIGHT), corner(pose, left, -RAIL_HEIGHT)};
-    }
-
-    private static TrackVector corner(TrackPose pose, double lateral, double normal) {
-        var p = pose.position();
-        var l = pose.lateral();
-        var n = pose.normal();
-        return new TrackVector(p.x() + l.x() * lateral + n.x() * normal,
-                p.y() + l.y() * lateral + n.y() * normal, p.z() + l.z() * lateral + n.z() * normal);
     }
 }

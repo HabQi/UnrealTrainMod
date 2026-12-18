@@ -85,17 +85,20 @@ public final class InstancedModelShader {
 
     public record State(ShaderInstance shader, Uniform overlay, Uniform alphaPass,
                         Uniform directionalLighting, Uniform renderOrigin, Uniform emission, int[] attributes) {
-        /** Shared track callers have no surface emission. Always reset the previous vehicle value. */
-        public void prepare(int pass, boolean directional) {
-            prepare(pass, directional, 0);
+        public void prepareRail() {
+            prepare(StaticModelShader.LEGACY_CUTOUT, StaticModelShader.RAIL_LIGHTING, 0);
         }
 
         /** Batch-level values; matrices and light come from the instance attributes. */
         public void prepare(int pass, boolean directional, float strength) {
+            prepare(pass, directional ? 1 : 0, strength);
+        }
+
+        private void prepare(int pass, int lighting, float strength) {
             emission.set(strength);
             overlay.set(OverlayTexture.NO_OVERLAY & 0xffff, OverlayTexture.NO_OVERLAY >>> 16 & 0xffff);
             alphaPass.set(pass);
-            directionalLighting.set(directional ? 1 : 0);
+            directionalLighting.set(lighting);
             renderOrigin.set(0f, 0f, 0f);
         }
     }

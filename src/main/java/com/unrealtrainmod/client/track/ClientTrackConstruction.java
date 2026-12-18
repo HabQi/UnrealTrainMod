@@ -16,13 +16,14 @@ import com.unrealtrainmod.network.payload.TrackCurveResultPayload;
 import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackGraphException;
 import com.unrealtrainmod.track.TrackPlacementGeometry;
+import com.unrealtrainmod.track.construction.TrackCurveFit;
+import com.unrealtrainmod.track.construction.TrackHandle;
 import com.unrealtrainmod.track.TrackVerticalCurveParameters;
 import com.unrealtrainmod.track.block.TrackBlockVolume;
 import com.unrealtrainmod.track.construction.TrackConstructionManager;
 import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.geometry.VerticalTrackGeometry;
-import java.util.List;
 import java.util.UUID;
 import net.minecraft.ChatFormatting;
 import net.minecraft.client.Minecraft;
@@ -43,9 +44,9 @@ public final class ClientTrackConstruction {
     private TrackConstructionPayload draft;
     private TrackGeometry geometry;
     private TrackGeometry horizontalGeometry;
+    private TrackHandle[] handles;
     private TrackConstructionLines.Wireframe wireframe;
-    private List<TrackConstructionLines.Edge> outline = List.of();
-    private boolean startVerticalEdited, endVerticalEdited;
+    private boolean startLengthAutomatic, endLengthAutomatic;
     private TrackCurveParameters startCurve;
     private TrackCurveParameters endCurve;
     private TrackVerticalCurveParameters startVertical;
@@ -79,6 +80,7 @@ public final class ClientTrackConstruction {
             return;
         }
         if (event.payload() instanceof TrackCurveResultPayload result) {
+            WrenchHandles.result(result);
             if (Minecraft.getInstance().screen instanceof TrackCurveScreen screen) screen.acceptResult(result);
             return;
         }
@@ -119,16 +121,17 @@ public final class ClientTrackConstruction {
     public void editPreview(boolean start, TrackCurveParameters curve, TrackVerticalCurveParameters vertical,
                             boolean horizontalEdited, boolean verticalEdited) {
         if (draft == null) return;
-        startCurve = start && horizontalEdited ? curve : draft.startCurve();
-        endCurve = !start && horizontalEdited ? curve : draft.endCurve();
+        if (horizontalEdited) fit(start ? curve : draft.startManual(), start ? draft.endManual() : curve);
         if (verticalEdited && vertical != null) {
             var tangent = endpointTangent(start, vertical.referenceYaw());
             vertical = new TrackVerticalCurveParameters(vertical.grade(), vertical.length(), TrackVerticalCurveParameters.yaw(tangent));
         }
+        boolean reset = verticalEdited && vertical == null;
+        if (reset) vertical = TrackCurveFit.automaticVertical(start ? draft.startContact() : draft.endContact(), draft.flatPort(start), 1);
         startVertical = start && verticalEdited ? vertical : draft.startVertical();
         endVertical = !start && verticalEdited ? vertical : draft.endVertical();
-        startVerticalEdited = start && verticalEdited;
-        endVerticalEdited = !start && verticalEdited;
+        startLengthAutomatic = start && verticalEdited ? reset : draft.startVerticalInferred();
+        endLengthAutomatic = !start && verticalEdited ? reset : draft.endVerticalInferred();
         updateGeometry();
     }
 
@@ -138,12 +141,22 @@ public final class ClientTrackConstruction {
                 draft.startHorizontalDirected(), draft.endHorizontalDirected());
     }
 
+    public boolean flatPort(boolean start) {
+        return draft != null && draft.flatPort(start);
+    }
+
     public boolean horizontalDirected(boolean start) {
         return draft != null && (start ? draft.startHorizontalDirected() : draft.endHorizontalDirected());
     }
 
+    TrackHandle profileHandle(boolean start) {
+        return handles()[start ? 2 : 3];
+    }
+
     /** Both instruments look into the new track, including its endpoint grade. */
     TrackVector stationDirection(boolean start) {
+        var profile = profileHandle(start);
+        if (profile != null) return profile.opticalAxis();
         TrackVector tangent;
         if (geometry != null) {
             tangent = geometry.sample(start ? 0 : geometry.getLength()).tangent();
@@ -184,23 +197,34 @@ public final class ClientTrackConstruction {
         return new TrackVerticalCurveParameters(grade, length, TrackVerticalCurveParameters.yaw(tangent));
     }
 
+    private void fit(TrackCurveParameters first, TrackCurveParameters last) {
+        var handles = TrackCurveFit.ordinary(draft.start().position(), draft.end() == null ? null : draft.end().position(),
+                first, last, draft.startContact(), draft.endContact());
+        startCurve = handles.start();
+        endCurve = handles.end();
+    }
+
+    public TrackCurveParameters previewHorizontal(boolean start) {
+        return TrackPlacementGeometry.defaults(draft.start().position(), draft.end() == null ? null : draft.end().position(),
+                startCurve, endCurve, start, selectionYaw, draft.startHorizontalDirected(), draft.endHorizontalDirected());
+    }
+
     public void restorePreview() {
         if (draft == null) return;
-        startCurve = draft.startCurve();
-        endCurve = draft.endCurve();
+        fit(draft.startManual(), draft.endManual());
         startVertical = draft.startVertical();
         endVertical = draft.endVertical();
-        startVerticalEdited = false;
-        endVerticalEdited = false;
+        startLengthAutomatic = draft.startVerticalInferred();
+        endLengthAutomatic = draft.endVerticalInferred();
         updateGeometry();
         if (previewFeedback == Feedback.READY) previewFeedback = draft.validation();
     }
 
     private void updateGeometry() {
+        handles = null;
         geometry = null;
         horizontalGeometry = null;
         wireframe = null;
-        outline = List.of();
         previewFeedback = draft.end() == null ? Feedback.START : Feedback.READY;
         if (draft.end() == null) return;
         if (draft.validation() == Feedback.GAUGE_MISMATCH || draft.validation() == Feedback.SAME_NODE) {
@@ -220,23 +244,24 @@ public final class ClientTrackConstruction {
                         draft.startHorizontalDirected(), draft.endHorizontalDirected());
                 double length = Math.clamp(horizontalGeometry.getLength() / 3,
                         TrackCurveParameters.MIN_LENGTH, TrackCurveParameters.MAX_LENGTH);
-                if (draft.startVerticalInferred() && !startVerticalEdited && startVertical != null) {
+                if (startLengthAutomatic && startVertical != null) {
                     startVertical = new TrackVerticalCurveParameters(startVertical.grade(), length, startVertical.referenceYaw());
                 }
-                if (draft.endVerticalInferred() && !endVerticalEdited && endVertical != null) {
+                if (endLengthAutomatic && endVertical != null) {
                     endVertical = new TrackVerticalCurveParameters(endVertical.grade(), length, endVertical.referenceYaw());
                 }
                 geometry = TrackPlacementGeometry.withVertical(horizontalGeometry, a.y(), b.y(), startVertical, endVertical);
             } else geometry = TrackPlacementGeometry.create(a, b, draft.gauge(), startCurve, endCurve, null, null,
                     draft.startHorizontalDirected(), draft.endHorizontalDirected());
-            wireframe = TrackConstructionLines.wireframe(TrackConstructionLines.sample(geometry), true, true);
+            wireframe = TrackConstructionLines.wireframe(TrackConstructionLines.sample(geometry));
             if (geometry.getLength() > TrackPlacementGeometry.MAX_LENGTH) {
                 previewFeedback = Feedback.TOO_LONG;
             } else {
-                outline = TrackConstructionLines.outline(TrackBlockVolume.create(geometry));
+                // Keep local position and volume-limit feedback while editing.
+                TrackBlockVolume.create(geometry);
             }
-            if ((draft.startVerticalLocked() && (startVertical == null || startVertical.grade() != 0))
-                    || (draft.endVerticalLocked() && (endVertical == null || endVertical.grade() != 0))) {
+            if ((draft.startFlatPort() && (startVertical == null || startVertical.grade() != 0))
+                    || (draft.endFlatPort() && (endVertical == null || endVertical.grade() != 0))) {
                 previewFeedback = Feedback.FLAT_PORT;
             }
         } catch (VerticalTrackGeometry.InvalidHandlesException exception) {
@@ -250,6 +275,31 @@ public final class ClientTrackConstruction {
         } catch (IllegalArgumentException exception) {
             previewFeedback = Feedback.INVALID_GEOMETRY;
         }
+    }
+
+    /** Start/end pairs, horizontal first and then vertical. */
+    TrackHandle[] handles() {
+        if (handles != null) return handles;
+        var a = draft.start().position();
+        var b = draft.end() == null ? null : draft.end().position();
+        handles = new TrackHandle[4];
+        handles[0] = TrackHandle.horizontal(a, b, startCurve, draft.startHorizontalDirected());
+        if (b == null) return handles;
+        handles[1] = TrackHandle.horizontal(b, a, endCurve, draft.endHorizontalDirected());
+        if (horizontalGeometry == null) {
+            if (geometry == null) return handles;
+            horizontalGeometry = a.y() == b.y() ? geometry : TrackPlacementGeometry.horizontal(a, b, draft.gauge(),
+                    startCurve, endCurve, draft.startHorizontalDirected(), draft.endHorizontalDirected());
+        }
+        for (int i = 0; i < 2; i++) {
+            try {
+                handles[2 + i] = TrackHandle.vertical(horizontalGeometry, a, b, startVertical, endVertical,
+                        i == 0, draft.gradeLocked(i == 0));
+            } catch (VerticalTrackGeometry.InvalidHandlesException ignored) {
+                // The opposite explicit handle can still be shortened to restore the profile.
+            }
+        }
+        return handles;
     }
 
     public Feedback previewFeedback() { return previewFeedback; }
@@ -272,27 +322,26 @@ public final class ClientTrackConstruction {
 
     TrackConstructionPayload draft() { return draft; }
     TrackConstructionLines.Wireframe wireframe() { return wireframe; }
-    List<TrackConstructionLines.Edge> outline() { return outline; }
-    TrackGeometry horizontalGeometry() { return horizontalGeometry; }
-    TrackCurveParameters startCurve() { return startCurve; }
-    TrackCurveParameters endCurve() { return endCurve; }
 
     public void onLevelUnload(LevelEvent.Unload event) {
         if (event.getLevel() == world) clear();
     }
 
-    public void onClone(ClientPlayerNetworkEvent.Clone event) { clear(); }
+    public void onClone(ClientPlayerNetworkEvent.Clone event) {
+        clear();
+        ClientTrackCache.INSTANCE.endpoints.clear();
+    }
     public void onLogout(ClientPlayerNetworkEvent.LoggingOut event) { clear(); }
 
     public void clear() {
+        if (draft != null) WrenchHandles.clear(draft);
+        handles = null;
         world = null;
         draft = null;
         geometry = null;
         horizontalGeometry = null;
         wireframe = null;
-        outline = List.of();
-        startVerticalEdited = false;
-        endVerticalEdited = false;
+        startLengthAutomatic = endLengthAutomatic = false;
         startCurve = null;
         endCurve = null;
         startVertical = null;

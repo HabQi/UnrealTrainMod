@@ -131,13 +131,7 @@ public final class TrackBlockManager {
         var checked = new ArrayList<Map<BlockPos, Integer>>(pieces.size());
         var failures = new HashMap<Integer, TrackGraphException.Reason>();
         var cells = new HashSet<BlockPos>();
-        var trains = new ArrayList<AABB>();
-        for (var entity : level.getAllEntities()) {
-            if (entity instanceof TrainEntity train && !train.isRemoved()
-                    && (train.getRailAnchor() != null || train.hasInvalidAnchor())) {
-                trains.add(TrackReservationManager.area(train));
-            }
-        }
+        var trains = trainAreas();
         for (int i = 0; i < pieces.size(); i++) {
             if (cells.size() > TrackSavedData.MAX_VOLUME_BLOCKS) {
                 checked.add(Map.of());
@@ -161,6 +155,17 @@ public final class TrackBlockManager {
             checked.add(volume);
         }
         return new RouteFootprint(List.copyOf(checked), Map.copyOf(failures));
+    }
+
+    private List<AABB> trainAreas() {
+        var trains = new ArrayList<AABB>();
+        for (var entity : level.getAllEntities()) {
+            if (entity instanceof TrainEntity train && !train.isRemoved()
+                    && (train.getRailAnchor() != null || train.hasInvalidAnchor())) {
+                trains.add(TrackReservationManager.area(train));
+            }
+        }
+        return trains;
     }
 
     private static boolean hasRouteVehicle(Map<BlockPos, Integer> volume, List<AABB> trains) {
@@ -239,22 +244,13 @@ public final class TrackBlockManager {
         return batch;
     }
 
-    @SuppressWarnings("null") // Each prepared segment contributes cells to the batch bounds.
     private Map<UUID, Map<BlockPos, Integer>> prepareVolumes(List<TrackSegment> segments) {
         var batch = new HashMap<UUID, Map<BlockPos, Integer>>();
         for (var segment : segments) batch.put(segment.id(), prepareVolume(segment.geometry()));
         if (segments.size() > 1) {
-            AABB bounds = null;
+            var trains = trainAreas();
             for (var volume : batch.values()) {
-                for (var pos : volume.keySet()) {
-                    var cell = new AABB(pos).expandTowards(0, 4, 0);
-                    bounds = bounds == null ? cell : bounds.minmax(cell);
-                }
-            }
-            for (var entity : level.getAllEntities()) {
-                if (entity instanceof TrainEntity train && !train.isRemoved()
-                        && (train.getRailAnchor() != null || train.hasInvalidAnchor())
-                        && TrackReservationManager.area(train).intersects(bounds)) {
+                if (hasRouteVehicle(volume, trains)) {
                     throw new TrackGraphException(TrackGraphException.Reason.VEHICLE_PRESENT);
                 }
             }

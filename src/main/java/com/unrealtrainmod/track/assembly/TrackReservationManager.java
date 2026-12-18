@@ -7,7 +7,6 @@ package com.unrealtrainmod.track.assembly;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.track.TrackGraph;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
-import com.unrealtrainmod.vehicle.VehiclePose;
 import com.unrealtrainmod.train.TrackOccupancyManager.Interval;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,7 +24,6 @@ import java.util.function.Supplier;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.phys.AABB;
-import org.joml.Vector3f;
 
 /** Shared turnout protection, represented by one vehicle UUID until every consist has cleared. */
 public final class TrackReservationManager {
@@ -34,6 +32,7 @@ public final class TrackReservationManager {
     private final Function<UUID, List<UUID>> members;
     private final Predicate<UUID> confirmed;
     private final Function<UUID, List<Interval>> occupancy;
+    private final Function<UUID, List<AABB>> virtualAreas;
     private final Supplier<List<UUID>> representatives;
     private final Supplier<Set<UUID>> loadedVehicles;
     private final Set<UUID> indexed = new HashSet<>();
@@ -43,12 +42,14 @@ public final class TrackReservationManager {
 
     public TrackReservationManager(ServerLevel level, TrackGraph graph, Function<UUID, List<UUID>> members,
                                    Predicate<UUID> confirmed, Function<UUID, List<Interval>> occupancy,
+                                   Function<UUID, List<AABB>> virtualAreas,
                                    Supplier<List<UUID>> representatives, Supplier<Set<UUID>> loadedVehicles) {
         this.level = level;
         this.graph = graph;
         this.members = members;
         this.confirmed = confirmed;
         this.occupancy = occupancy;
+        this.virtualAreas = virtualAreas;
         this.representatives = representatives;
         this.loadedVehicles = loadedVehicles;
         for (var assembly : graph.assemblies()) indexAssembly(assembly);
@@ -124,27 +125,8 @@ public final class TrackReservationManager {
                 entity.getX(), entity.getY(), entity.getZ()));
         var pose = entity.getRailPose();
         if (pose == null) return bounds.inflate(0.01);
-        return withBogies(bounds, pose, entity.getX(), entity.getY(), entity.getZ(), entity.getYRot(), entity.getXRot())
+        return pose.withBogies(bounds, entity.getX(), entity.getY(), entity.getZ(), entity.getYRot(), entity.getXRot())
                 .inflate(0.01);
-    }
-
-    /** Include the same world-space bogie centres before and after a pose is committed. */
-    public static AABB withBogies(AABB bounds, VehiclePose pose) {
-        var body = pose.body();
-        var p = body.position();
-        return withBogies(bounds, pose, p.x(), p.y(), p.z(), body.yaw(), body.pitch());
-    }
-
-    private static AABB withBogies(AABB bounds, VehiclePose pose, double x, double y, double z, float yaw, float pitch) {
-        var rotation = VehiclePose.Body.rotation(yaw, pitch);
-        var local = new Vector3f();
-        for (var bogie : List.of(pose.frontBogie(), pose.rearBogie())) {
-            var p = bogie.position();
-            rotation.transform(local.set((float)p.x(), (float)p.y(), (float)p.z()));
-            double bx = x + local.x, by = y + local.y, bz = z + local.z;
-            bounds = bounds.minmax(new AABB(bx, by, bz, bx, by, bz));
-        }
-        return bounds;
     }
 
     public void refreshLoaded() {
@@ -152,6 +134,12 @@ public final class TrackReservationManager {
         var lockedAssemblies = owned.values().stream().flatMap(Set::stream).toList();
         for (UUID assemblyId : lockedAssemblies) {
             var assembly = graph.assembly(assemblyId);
+            var owner = assembly.occupant();
+            var areas = virtualAreas.apply(owner);
+            if (!areas.isEmpty()) {
+                if (!touches(assembly, areas, occupancy.apply(owner))) releaseOrTransfer(assembly, members.apply(owner));
+                continue;
+            }
             boolean complete = true, occupied = false;
             for (UUID id : members.apply(assembly.occupant())) {
                 if (!(level.getEntity(id) instanceof TrainEntity entity) || entity.isRemoved()
@@ -164,9 +152,9 @@ public final class TrackReservationManager {
             if (complete && !occupied) releaseOrTransfer(assembly, members.apply(assembly.occupant()));
         }
         // Persisted footprints protect a turnout even before its member entities are loaded.
-        for (UUID owner : representatives.get()) acquire(members.apply(owner), List.of(), occupancy.apply(owner));
+        for (UUID owner : representatives.get()) acquire(members.apply(owner), virtualAreas.apply(owner), occupancy.apply(owner));
         for (UUID id : loadedVehicles.get()) {
-            if (level.getEntity(id) instanceof TrainEntity train && !train.isRemoved()
+            if (virtualAreas.apply(id).isEmpty() && level.getEntity(id) instanceof TrainEntity train && !train.isRemoved()
                     && (train.getRailAnchor() != null || train.hasInvalidAnchor())) {
                 acquire(members.apply(train.getUUID()), List.of(area(train)), occupancy.apply(train.getUUID()));
             }
@@ -231,7 +219,9 @@ public final class TrackReservationManager {
     }
 
     private boolean groupTouches(TrackAssemblyInstance assembly, List<UUID> group) {
-        if (touches(assembly, List.of(), occupancy.apply(group.getFirst()))) return true;
+        var areas = virtualAreas.apply(group.getFirst());
+        if (touches(assembly, areas, occupancy.apply(group.getFirst()))) return true;
+        if (!areas.isEmpty()) return false;
         for (UUID member : group) {
             if (level.getEntity(member) instanceof TrainEntity entity && !entity.isRemoved()
                     && touches(assembly, List.of(area(entity)), List.of())) return true;
@@ -249,7 +239,7 @@ public final class TrackReservationManager {
         // Deferred/unregistered vehicles can still have a physical rail footprint.
         for (UUID id : loadedVehicles.get()) {
             if (members.apply(id).stream().anyMatch(excluded::contains)) continue;
-            if (level.getEntity(id) instanceof TrainEntity entity && !entity.isRemoved()
+            if (virtualAreas.apply(id).isEmpty() && level.getEntity(id) instanceof TrainEntity entity && !entity.isRemoved()
                     && (entity.getRailAnchor() != null || entity.hasInvalidAnchor())
                     && touches(assembly, List.of(area(entity)), occupancy.apply(id))) {
                 return id;

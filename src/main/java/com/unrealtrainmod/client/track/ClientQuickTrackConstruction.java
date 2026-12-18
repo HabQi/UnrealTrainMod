@@ -25,6 +25,7 @@ import com.unrealtrainmod.track.construction.QuickTrackGeometry;
 import com.unrealtrainmod.track.construction.QuickTrackGeometry.Controls;
 import com.unrealtrainmod.track.construction.QuickTrackGeometry.Side;
 import com.unrealtrainmod.track.geometry.TrackVector;
+import java.util.ArrayList;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.UUID;
@@ -134,7 +135,7 @@ public final class ClientQuickTrackConstruction {
             var controls = anchor.controls();
             if (controls == null) return false;
             var position = anchor.endpoint().position();
-            var cursor = planeHit(player, position.y() + QuickTrackGeometry.HANDLE_HEIGHT);
+            var cursor = planeHit(player, position.y());
             if (cursor == null) return false;
             var eye = player.getEyePosition();
             var end = eye.add(player.getLookAngle().normalize().scale(QuickTrackGeometry.HANDLE_REACH));
@@ -163,7 +164,7 @@ public final class ClientQuickTrackConstruction {
 
     private void updateDrag(LocalPlayer player) {
         var position = drag.position;
-        var cursor = planeHit(player, position.y() + QuickTrackGeometry.HANDLE_HEIGHT);
+        var cursor = planeHit(player, position.y());
         if (cursor == null) return;
         double x = (cursor.x + drag.offset.x - position.x()) * drag.side.sign();
         double z = (cursor.z + drag.offset.z - position.z()) * drag.side.sign();
@@ -177,12 +178,15 @@ public final class ClientQuickTrackConstruction {
         length = Math.clamp(length, TrackCurveParameters.MIN_LENGTH, TrackCurveParameters.MAX_LENGTH);
         if (Math.abs(length - drag.controls.length(drag.side)) < .001
                 && Math.abs(Mth.wrapDegrees(angle - drag.controls.yaw())) < .05) return;
-        var next = drag.controls.edit(drag.side, angle, length);
+        var curve = new TrackCurveParameters(angle, length);
+        var next = drag.controls.edit(drag.side, curve.angle(), curve.length());
         var endpoint = next.displayPoint(position, drag.side);
         if (player.getEyePosition().distanceToSqr(endpoint.x(), endpoint.y(), endpoint.z())
                 > QuickTrackGeometry.HANDLE_REACH * QuickTrackGeometry.HANDLE_REACH) return;
-        drag.controls = next;
-        drag.preview = QuickTrackConstructionRenderer.prepareDrag(draft, preview, drag.index, next);
+        var edited = new ArrayList<>(draft.anchors().stream().map(QuickTrackDraftPayload.Anchor::controls).toList());
+        edited.set(drag.index, next);
+        drag.preview = QuickTrackConstructionRenderer.prepareDrag(draft, preview, edited);
+        drag.controls = edited.get(drag.index);
     }
 
     private void finishDrag(LocalPlayer player) {

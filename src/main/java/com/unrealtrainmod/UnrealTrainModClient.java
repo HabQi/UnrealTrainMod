@@ -35,10 +35,13 @@ import com.unrealtrainmod.client.track.ClientTrackConstruction;
 import com.unrealtrainmod.client.track.ClientQuickTrackConstruction;
 import com.unrealtrainmod.client.track.TrackConstructionRenderer;
 import com.unrealtrainmod.client.track.ClientTurnoutConstruction;
+import com.unrealtrainmod.client.track.WrenchHandles;
 import com.unrealtrainmod.client.track.TurnoutConstructionRenderer;
 import com.unrealtrainmod.client.track.TrackWorldRenderer;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
+import com.unrealtrainmod.resource.PackageRegistration;
 import net.minecraft.ChatFormatting;
+import net.minecraft.client.Minecraft;
 import net.minecraft.network.chat.Component;
 import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.GameShuttingDownEvent;
@@ -51,6 +54,7 @@ import net.neoforged.fml.config.ModConfig;
 import net.neoforged.fml.event.config.ModConfigEvent;
 import net.neoforged.neoforge.client.gui.IConfigScreenFactory;
 import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
 import net.neoforged.neoforge.client.event.EntityRenderersEvent;
 import net.neoforged.neoforge.client.event.RegisterClientReloadListenersEvent;
 import net.neoforged.neoforge.client.event.RegisterShadersEvent;
@@ -66,6 +70,8 @@ import java.lang.management.ManagementFactory;
 @Mod(value = UnrealTrainMod.MODID, dist = Dist.CLIENT)
 @EventBusSubscriber(modid = UnrealTrainMod.MODID, value = Dist.CLIENT)
 public class UnrealTrainModClient {
+    private static boolean packageWarningShown;
+
     @SubscribeEvent
     static void registerSpriteSources(RegisterSpriteSourceTypesEvent event) {
         event.register(ClientModelManager.id("ir_smoke"), IrSmokeSprites.TYPE);
@@ -113,6 +119,7 @@ public class UnrealTrainModClient {
         StaticModelShader.register(event);
         InstancedModelShader.register(event);
         com.unrealtrainmod.client.track.TrackMorphShader.register(event);
+        com.unrealtrainmod.client.track.RailInstanceShader.register(event);
     }
 
     @SubscribeEvent
@@ -150,6 +157,7 @@ public class UnrealTrainModClient {
         container.registerExtensionPoint(IConfigScreenFactory.class, ModConfigScreen::new);
         NeoForge.EVENT_BUS.addListener(UnrealTrainModClient::onGameShuttingDown);
         NeoForge.EVENT_BUS.addListener(UnrealTrainModClient::onLogin);
+        NeoForge.EVENT_BUS.addListener(UnrealTrainModClient::showPackageWarning);
         NeoForge.EVENT_BUS.addListener(com.unrealtrainmod.client.track.NativeScissorsExport::register);
         NeoForge.EVENT_BUS.addListener(ActivationWarningOverlay::render);
         NeoForge.EVENT_BUS.addListener(TrainDebugOverlay::render);
@@ -199,6 +207,7 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(TrainMapClient::onUnload);
         NeoForge.EVENT_BUS.addListener(TrainMapClient::onLogout);
         NeoForge.EVENT_BUS.addListener(TrainMapClient::onClone);
+        NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::pickEntityItem);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::openModelSelector);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::openTrainModelChange);
         NeoForge.EVENT_BUS.addListener(ClientPayloadHandlers::modelSelectionResult);
@@ -246,7 +255,20 @@ public class UnrealTrainModClient {
         NeoForge.EVENT_BUS.addListener(ClientTurnoutConstruction.INSTANCE::onUnload);
         NeoForge.EVENT_BUS.addListener(ClientTurnoutConstruction.INSTANCE::onLogout);
         NeoForge.EVENT_BUS.addListener(ClientTurnoutConstruction.INSTANCE::onClone);
+        NeoForge.EVENT_BUS.addListener(WrenchHandles::onMouse);
+        NeoForge.EVENT_BUS.addListener(WrenchHandles::onTick);
         NeoForge.EVENT_BUS.addListener(TurnoutConstructionRenderer::render);
+    }
+
+    private static void showPackageWarning(ClientTickEvent.Post event) {
+        if (packageWarningShown) return;
+        var id = PackageRegistration.rejectedId();
+        if (id == null) return;
+        var player = Minecraft.getInstance().player;
+        if (player == null) return;
+        player.displayClientMessage(Component.translatable("chat.unrealtrainmod.unsupported_package", id.toString())
+                .withStyle(ChatFormatting.RED), false);
+        packageWarningShown = true;
     }
 
     private static void onLogin(ClientPlayerNetworkEvent.LoggingIn event) {
@@ -261,6 +283,7 @@ public class UnrealTrainModClient {
     }
 
     private static void onGameShuttingDown(GameShuttingDownEvent event) {
+        com.unrealtrainmod.client.FrameRenderStats.reset();
         com.unrealtrainmod.client.RenderDiagnostics.stop();
         com.unrealtrainmod.client.wiring.WiringClient.clear();
         com.unrealtrainmod.client.wiring.WiringModelManager.INSTANCE.close();

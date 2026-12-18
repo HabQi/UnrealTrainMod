@@ -21,7 +21,6 @@ import com.unrealtrainmod.track.TrackVerticalCurveParameters;
 import com.unrealtrainmod.track.geometry.VerticalTrackGeometry;
 import com.unrealtrainmod.track.TrackGraph;
 import com.unrealtrainmod.track.TrackGraphException;
-import com.unrealtrainmod.track.TrackNode;
 import com.unrealtrainmod.track.TrackPlacementEndpoint;
 import com.unrealtrainmod.track.TrackPlacementGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
@@ -29,6 +28,7 @@ import com.unrealtrainmod.track.block.TrackBlockManager;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.network.chat.Component;
@@ -41,6 +41,7 @@ import net.minecraft.world.level.BlockGetter;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -57,7 +58,6 @@ import net.neoforged.neoforge.network.PacketDistributor;
 public final class TrackConstructionManager {
     private static final Logger LOGGER = LoggerFactory.getLogger(TrackConstructionManager.class);
     private static final double DEFAULT_GAUGE = 1.435;
-    private static final double SNAP_DISTANCE_SQUARED = 0.75 * 0.75;
     private static final double NODE_HIT_RADIUS = 0.2;
     private static final UUID EMPTY_REVISION = new UUID(0, 0);
     private static final Map<UUID, Session> SESSIONS = new HashMap<>();
@@ -110,20 +110,10 @@ public final class TrackConstructionManager {
             publish(player, session, Feedback.TOP_FACE);
             return;
         }
-        var hit = context.getClickLocation();
-        TrackVector target = new TrackVector(hit.x, hit.y + TrackPlacementGeometry.DEFAULT_RAIL_SURFACE_OFFSET, hit.z);
-        double reach = player.blockInteractionRange();
-        if (!player.canInteractWithBlock(context.getClickedPos(), 0)
-                || player.getEyePosition().distanceToSqr(hit) > reach * reach
-                || !TrackBlockManager.hasLoadedChunk(player.serverLevel(), context.getClickedPos())
-                || !validPosition(player.serverLevel(), target)) {
-            publish(player, session, Feedback.INVALID_POINT);
-            return;
-        }
         TrackGraph graph = graph(player);
         if (graph == null) return;
-        TrackPlacementEndpoint selected = snap(graph, target);
-        if (!validPosition(player.serverLevel(), selected.position())) {
+        TrackPlacementEndpoint selected = selectPoint(player, context, graph);
+        if (selected == null) {
             publish(player, session, Feedback.INVALID_POINT);
             return;
         }
@@ -132,76 +122,72 @@ public final class TrackConstructionManager {
             QuickTrackConstructionManager.cancel(player);
             session = new Session(player, selected);
             session.gauge = selected.nodeId() == null ? DEFAULT_GAUGE : graph.node(selected.nodeId()).gauge();
-            initializeHorizontal(graph, session, true);
-            session.startVertical = savedVertical(graph, selected);
-            session.startVerticalInferred = session.startVertical == null;
-            if (session.startVerticalInferred) session.startVertical = inferVertical(graph, selected, 1);
-            updateInferredVertical(graph, session);
+            initializeEndpoint(graph, session, true);
             SESSIONS.put(player.getUUID(), session);
             publish(player, session, Feedback.START);
         } else if (refreshStart(player, graph, session)) {
             session.end = selected;
-            initializeHorizontal(graph, session, false);
-            session.endEdited = false;
-            updateInferredHorizontal(session);
-            session.endVertical = savedVertical(graph, selected);
-            session.endVerticalEdited = false;
-            session.endVerticalInferred = session.endVertical == null;
-            if (session.endVerticalInferred) session.endVertical = inferVertical(graph, selected, 1);
-            updateInferredVertical(graph, session);
+            initializeEndpoint(graph, session, false);
             session.changed();
             Feedback result = validate(graph, session);
             publish(player, session, result);
         }
     }
 
-    private static void initializeHorizontal(TrackGraph graph, Session session, boolean start) {
+    private static void initializeEndpoint(TrackGraph graph, Session session, boolean start) {
         var endpoint = start ? session.start : session.end;
-        var saved = endpoint.nodeId() == null ? null : graph.node(endpoint.nodeId()).curve();
-        var outward = outwardHorizontal(graph, endpoint);
-        boolean inferred = saved == null && outward != null;
-        TrackCurveParameters curve = saved;
-        if (outward != null) {
-            curve = saved == null ? new TrackCurveParameters(TrackVerticalCurveParameters.yaw(outward), 1)
-                    : TrackPlacementGeometry.facing(saved, outward);
-        }
+        var joint = outwardJoint(graph, endpoint);
+        var contact = joint == null ? null : new TrackCurveFit.Connection(
+                TrackVerticalCurveParameters.yaw(joint.direction()), joint.curvature(), joint.grade());
+        boolean flat = flatPort(graph, endpoint);
+        var saved = savedVertical(graph, endpoint);
+        var inherited = TrackCurveFit.automaticVertical(contact, flat, saved == null ? 1 : saved.length());
+        var vertical = inherited == null ? saved : inherited;
+        // A saved handle belongs to the previous span. Use its actual exit geometry for a new continuation.
+        var manual = joint == null && endpoint.nodeId() != null ? graph.node(endpoint.nodeId()).curve() : null;
         if (start) {
-            session.startCurve = curve;
-            session.startHorizontalDirected = outward != null;
-            session.startHorizontalInferred = inferred;
+            session.startContact = contact;
+            session.startManual = manual;
+            session.startVertical = vertical;
+            session.startVerticalInferred = saved == null;
         } else {
-            session.endCurve = curve;
-            session.endHorizontalDirected = outward != null;
-            session.endHorizontalInferred = inferred;
+            session.endContact = contact;
+            session.endManual = manual;
+            session.endEdited = false;
+            session.endVertical = vertical;
+            session.endVerticalEdited = false;
+            session.endVerticalInferred = saved == null;
         }
+        session.fit();
+        updateInferredVertical(graph, session);
     }
 
-    /** Infer only a unique continuation direction; shared nodes never select an arbitrary neighbor. */
+    record Joint(TrackVector direction, double curvature, double grade) {}
+
     static TrackVector outwardHorizontal(TrackGraph graph, TrackPlacementEndpoint endpoint) {
+        var joint = outwardJoint(graph, endpoint);
+        return joint == null ? null : joint.direction();
+    }
+
+    /** A multi-route port can share a tangent without having a unique signed curvature. */
+    static Joint outwardJoint(TrackGraph graph, TrackPlacementEndpoint endpoint) {
         if (endpoint.nodeId() == null) return null;
-        TrackVector result = null;
+        Joint result = null;
         for (var connection : graph.connections(endpoint.nodeId())) {
             var geometry = graph.segment(connection.segmentId()).geometry();
-            var tangent = geometry.sample(connection.fromStart() ? 0 : geometry.getLength()).tangent();
-            double scale = (connection.fromStart() ? -1 : 1) / Math.hypot(tangent.x(), tangent.z());
-            var candidate = new TrackVector(tangent.x() * scale, 0, tangent.z() * scale);
-            if (result != null && result.x() * candidate.x() + result.z() * candidate.z() < 1 - 1e-12) return null;
-            result = candidate;
+            var pose = geometry.sample(connection.fromStart() ? 0 : geometry.getLength());
+            var tangent = pose.tangent();
+            double sign = connection.fromStart() ? -1 : 1;
+            double scale = sign / Math.hypot(tangent.x(), tangent.z());
+            var direction = new TrackVector(tangent.x() * scale, 0, tangent.z() * scale);
+            if (result != null && result.direction().x() * direction.x() + result.direction().z() * direction.z() < 1 - 1e-12) return null;
+            double grade = tangent.y() * scale * 1000;
+            if (result != null && (!Double.isFinite(result.grade()) || Math.abs(result.grade() - grade) > 1e-7)) {
+                grade = Double.NaN;
+            }
+            result = new Joint(direction, result == null ? sign * pose.curvature() : Double.NaN, grade);
         }
         return result;
-    }
-
-    private static void updateInferredHorizontal(Session session) {
-        double length = session.end == null ? 1 : Math.clamp(Math.hypot(
-                session.end.position().x() - session.start.position().x(),
-                session.end.position().z() - session.start.position().z()) / 3,
-                TrackCurveParameters.MIN_LENGTH, TrackCurveParameters.MAX_LENGTH);
-        if (session.startHorizontalInferred && !session.startEdited) {
-            session.startCurve = new TrackCurveParameters(session.startCurve.angle(), length);
-        }
-        if (session.endHorizontalInferred && !session.endEdited) {
-            session.endCurve = new TrackCurveParameters(session.endCurve.angle(), length);
-        }
     }
 
     private static TrackVerticalCurveParameters savedVertical(TrackGraph graph, TrackPlacementEndpoint endpoint) {
@@ -217,38 +203,22 @@ public final class TrackConstructionManager {
         try {
             return Math.clamp(TrackPlacementGeometry.horizontal(session.start.position(), session.end.position(),
                     session.gauge, session.startCurve, session.endCurve,
-                    session.startHorizontalDirected, session.endHorizontalDirected).getLength() / 3,
+                    session.startContact != null, session.endContact != null).getLength() / 3,
                     TrackCurveParameters.MIN_LENGTH, TrackCurveParameters.MAX_LENGTH);
         } catch (IllegalArgumentException exception) {
             return 1; // The horizontal draft remains editable while invalid.
         }
     }
 
-    static TrackVerticalCurveParameters inferVertical(TrackGraph graph, TrackPlacementEndpoint endpoint, double length) {
-        if (endpoint == null || endpoint.nodeId() == null) return null;
-        if (!graph.assembliesAtPort(endpoint.nodeId()).isEmpty()) {
-            var outward = outwardHorizontal(graph, endpoint);
-            return new TrackVerticalCurveParameters(0, length, outward == null ? 0 : TrackVerticalCurveParameters.yaw(outward));
-        }
-        var connections = graph.connections(endpoint.nodeId());
-        if (connections.size() != 1) return null;
-        var segment = graph.segment(connections.get(0).segmentId());
-        if (graph.assemblyForSegment(segment.id()) != null) return null;
-        boolean start = segment.startNodeId().equals(endpoint.nodeId());
-        var t = segment.geometry().sample(start ? 0 : segment.geometry().getLength()).tangent();
-        return new TrackVerticalCurveParameters(t.y() / Math.hypot(t.x(), t.z()) * 1000, length,
-                TrackVerticalCurveParameters.yaw(t));
-    }
-
     private static void updateInferredVertical(TrackGraph graph, Session session) {
         session.startFlatPort = flatPort(graph, session.start);
         session.endFlatPort = flatPort(graph, session.end);
         double length = defaultVerticalLength(session);
-        if (session.startVerticalInferred && !session.startVerticalEdited && session.startVertical != null) {
+        if (session.startVerticalInferred && session.startVertical != null) {
             var curve = session.startVertical;
             session.startVertical = new TrackVerticalCurveParameters(curve.grade(), length, curve.referenceYaw());
         }
-        if (session.endVerticalInferred && !session.endVerticalEdited && session.endVertical != null) {
+        if (session.endVerticalInferred && session.endVertical != null) {
             var curve = session.endVertical;
             session.endVertical = new TrackVerticalCurveParameters(curve.grade(), length, curve.referenceYaw());
         }
@@ -265,7 +235,7 @@ public final class TrackConstructionManager {
                                                 TrackCurveParameters startCurve, TrackCurveParameters endCurve) {
         return TrackPlacementGeometry.endpointTangent(session.start.position(),
                 session.end == null ? null : session.end.position(), startCurve, endCurve, start, session.editorYaw,
-                session.startHorizontalDirected, session.endHorizontalDirected);
+                session.startContact != null, session.endContact != null);
     }
 
     private static TrackVerticalCurveParameters editorVertical(Session session, boolean start) {
@@ -277,7 +247,7 @@ public final class TrackConstructionManager {
             try {
                 var horizontal = TrackPlacementGeometry.horizontal(session.start.position(), session.end.position(),
                         session.gauge, session.startCurve, session.endCurve,
-                        session.startHorizontalDirected, session.endHorizontalDirected);
+                        session.startContact != null, session.endContact != null);
                 grade = (session.end.position().y() - session.start.position().y()) / horizontal.getLength() * 1000;
                 return TrackPlacementGeometry.verticalDefaults(horizontal, session.start.position().y(), session.end.position().y(),
                         session.startVertical, session.endVertical, start);
@@ -324,15 +294,17 @@ public final class TrackConstructionManager {
         session.editorId = UUID.randomUUID();
         session.editorYaw = player.getYRot();
         session.editStart = start;
-        TrackCurveParameters curve = start ? session.startCurve : session.endCurve;
+        TrackCurveParameters curve = start ? session.startManual : session.endManual;
         TrackCurveParameters initial = TrackPlacementGeometry.defaults(session.start.position(),
                 session.end == null ? null : session.end.position(), session.startCurve, session.endCurve,
-                start, player.getYRot(), session.startHorizontalDirected, session.endHorizontalDirected);
+                start, player.getYRot(), session.startContact != null, session.endContact != null);
         Feedback feedback = session.end == null ? Feedback.START : validate(graph, session);
         publish(player, session, feedback);
         PacketDistributor.sendToPlayer(player, new OpenTrackCurvePayload(player.serverLevel().dimension().location(),
                 session.revision, session.editorId, OpenTrackCurvePayload.ConstructionKind.TRACK, start ? 0 : 1, curve == null, initial,
-                (start ? session.startVertical : session.endVertical) == null, flatPort(graph, selected), editorVertical(session, start)));
+                start ? session.startVerticalInferred : session.endVerticalInferred,
+                TrackCurveFit.gradeLocked(start ? session.startContact : session.endContact, flatPort(graph, selected)),
+                editorVertical(session, start), null));
     }
 
     public static void editOrSwitch(ServerPlayer player, UseOnContext context) {
@@ -345,7 +317,7 @@ public final class TrackConstructionManager {
         }
     }
 
-    static double hitDistance(TrackPlacementEndpoint endpoint, Vec3 eye, Vec3 end) {
+    public static double hitDistance(TrackPlacementEndpoint endpoint, Vec3 eye, Vec3 end) {
         var p = endpoint.position();
         AABB box = new AABB(p.x() - NODE_HIT_RADIUS, p.y() - NODE_HIT_RADIUS, p.z() - NODE_HIT_RADIUS,
                 p.x() + NODE_HIT_RADIUS, p.y() + NODE_HIT_RADIUS, p.z() + NODE_HIT_RADIUS);
@@ -353,12 +325,13 @@ public final class TrackConstructionManager {
         return box.clip(eye, end).map(eye::distanceToSqr).orElse(Double.POSITIVE_INFINITY);
     }
 
+    /** Wrench editing targets the point itself, independently of marker placement. */
     static boolean canEditPoint(ServerPlayer player, TrackPlacementEndpoint endpoint) {
         TrackVector position = endpoint.position();
-        if (!validPosition(player.serverLevel(), position)) return false;
-        Vec3 eye = player.getEyePosition(), point = new Vec3(position.x(), position.y(), position.z());
-        double distance = eye.distanceTo(point);
-        if (distance > player.blockInteractionRange() + NODE_HIT_RADIUS) return false;
+        Vec3 eye = player.getEyePosition();
+        Vec3 point = new Vec3(position.x(), position.y(), position.z());
+        double reach = player.blockInteractionRange() + NODE_HIT_RADIUS;
+        if (eye.distanceToSqr(point) > reach * reach || !validPosition(player.serverLevel(), position)) return false;
         var manager = TrackBlockManager.get(player.serverLevel());
         var hit = player.serverLevel().clip(new ClipContext(eye, point,
                 ClipContext.Block.OUTLINE, ClipContext.Fluid.NONE, player) {
@@ -371,7 +344,26 @@ public final class TrackConstructionManager {
                 return super.getBlockShape(state, level, pos);
             }
         });
-        return eye.distanceTo(hit.getLocation()) + 1e-6 >= distance;
+        return hit.getType() == HitResult.Type.MISS
+                || eye.distanceTo(hit.getLocation()) + 1e-6 >= eye.distanceTo(point);
+    }
+
+    /** Reset targets only the visible handle. Its automatic replacement may be farther away or absent. */
+    static boolean canUseHandle(ServerPlayer player, TrackHandle from, TrackHandle to) {
+        var eye = player.getEyePosition();
+        if (from == null || !from.withinReach(eye) || (to != null && !to.withinReach(eye))) return false;
+        var tip = from.tip();
+        return QuickTrackConstructionManager.clipLoaded(player, new Vec3(tip.x(), tip.y(), tip.z())) == null;
+    }
+
+    private static TrackHandle gradeHandle(Session session, boolean start) {
+        var a = session.start.position();
+        var b = session.end.position();
+        var flat = TrackPlacementGeometry.horizontal(a, b, session.gauge, session.startCurve, session.endCurve,
+                session.startContact != null, session.endContact != null);
+        boolean locked = TrackCurveFit.gradeLocked(start ? session.startContact : session.endContact,
+                start ? session.startFlatPort : session.endFlatPort);
+        return TrackHandle.vertical(flat, a, b, session.startVertical, session.endVertical, start, locked);
     }
 
     public static void setCurve(ServerPlayer player, SetTrackCurvePayload payload) {
@@ -380,12 +372,12 @@ public final class TrackConstructionManager {
         }
         Session session = SESSIONS.get(player.getUUID());
         Feedback error = null;
-        if (!player.isAlive() || !player.hasPermissions(2)) error = Feedback.NO_PERMISSION;
+        if (!player.isAlive() || player.isSpectator() || !player.hasPermissions(2)) error = Feedback.NO_PERMISSION;
         else if (!player.getMainHandItem().is(UnrealTrainMod.TRACK_WRENCH.get())) error = Feedback.INVALID_ITEM;
         else if (payload.endpoint() < 0 || payload.endpoint() > 1 || session == null || !session.matches(player)
                 || !player.serverLevel().dimension().location().equals(payload.dimension())
-                || !session.revision.equals(payload.revision()) || !payload.editorId().equals(session.editorId)
-                || payload.start() != session.editStart || (!payload.start() && session.end == null)) {
+                || !session.revision.equals(payload.revision()) || (!payload.start() && session.end == null)
+                || (!payload.fromHandle() && (!payload.editorId().equals(session.editorId) || payload.start() != session.editStart))) {
             error = Feedback.STALE_EDIT;
         }
         if (error != null) {
@@ -403,58 +395,87 @@ public final class TrackConstructionManager {
         }
         @SuppressWarnings("null") // The stale-edit check above rejects a missing session.
         var endpoint = payload.start() ? session.start : session.end;
-        if (!canEditPoint(player, endpoint)) {
+        if (!payload.fromHandle() && !canEditPoint(player, endpoint)) {
             curveResult(player, payload, false, Feedback.INVALID_POINT);
             return;
         }
         TrackCurveParameters curve;
-        TrackVerticalCurveParameters vertical;
+        TrackCurveFit.Handles fitted;
+        TrackVerticalCurveParameters vertical = null;
         try {
-            if (payload.verticalEdited() && !payload.verticalAutomatic()
-                    && Math.abs(payload.grade()) > TrackVerticalCurveParameters.MAX_EDIT_GRADE) {
-                throw new IllegalArgumentException("Grade outside editor range");
+            boolean start = payload.start();
+            var contact = start ? session.startContact : session.endContact;
+            var current = start ? session.startCurve : session.endCurve;
+            curve = payload.horizontalCurve(current, contact == null ? null : contact.yaw());
+            fitted = payload.horizontalEdited() ? session.fit(start ? curve : session.startManual,
+                    start ? session.endManual : curve) : new TrackCurveFit.Handles(session.startCurve, session.endCurve);
+            if (payload.verticalEdited()) {
+                boolean flat = flatPort(graph, endpoint);
+                var inherited = TrackCurveFit.automaticVertical(contact, flat, 1);
+                if (payload.verticalAutomatic()) {
+                    vertical = inherited;
+                } else {
+                    var tangent = endpointTangent(session, start, fitted.start(), fitted.end());
+                    double grade = payload.grade();
+                    if (inherited != null && (flat || payload.input() != SetTrackCurvePayload.Input.ALT_DRAG)) {
+                        var previous = start ? session.startVertical : session.endVertical;
+                        // A panel reset followed by a length edit can restore the original grade.
+                        double automatic = inherited.gradeAlong(tangent);
+                        boolean resetInPanel = !payload.fromHandle() && grade == automatic;
+                        grade = flat || previous == null || resetInPanel ? automatic : previous.gradeAlong(tangent);
+                    } else if (Math.abs(grade) > TrackVerticalCurveParameters.MAX_EDIT_GRADE) {
+                        throw new IllegalArgumentException("Grade outside editor range");
+                    }
+                    vertical = new TrackVerticalCurveParameters(grade, payload.verticalLength(),
+                            TrackVerticalCurveParameters.yaw(tangent));
+                }
             }
-            curve = new TrackCurveParameters(payload.angle(), payload.length());
-            TrackCurveParameters startCurve = session.startCurve, endCurve = session.endCurve;
-            if (payload.horizontalEdited()) {
-                if (payload.start()) startCurve = payload.automatic() ? null : curve;
-                else endCurve = payload.automatic() ? null : curve;
+            if (payload.fromHandle()) {
+                if (payload.horizontalEdited() == payload.verticalEdited() || (payload.verticalEdited() && session.end == null)) {
+                    curveResult(player, payload, false, Feedback.INVALID_PARAMETERS);
+                    return;
+                }
+                TrackHandle from, to;
+                var node = endpoint.position();
+                if (payload.verticalEdited()) {
+                    from = gradeHandle(session, start);
+                    to = payload.verticalAutomatic() ? null : from.withProfile(start, vertical.grade(), vertical.length());
+                } else {
+                    var other = start ? session.end : session.start;
+                    var position = other == null ? null : other.position();
+                    from = TrackHandle.horizontal(node, position, current, contact != null);
+                    to = curve == null ? null : TrackHandle.horizontal(node, position, curve, contact != null);
+                }
+                if (!canUseHandle(player, from, to)) {
+                    curveResult(player, payload, false, Feedback.INVALID_POINT);
+                    return;
+                }
             }
-            var tangent = endpointTangent(session, payload.start(), startCurve, endCurve);
-            vertical = new TrackVerticalCurveParameters(payload.grade(), payload.verticalLength(),
-                    TrackVerticalCurveParameters.yaw(tangent));
         } catch (IllegalArgumentException exception) {
             curveResult(player, payload, false, Feedback.INVALID_PARAMETERS);
             return;
         }
-        if (flatPort(graph, endpoint) && payload.verticalEdited()
-                && (payload.verticalAutomatic() || vertical.grade() != 0)) {
-            curveResult(player, payload, false, Feedback.FLAT_PORT);
-            return;
-        }
-        if (payload.automatic()) curve = null;
-        if (payload.verticalAutomatic()) vertical = null;
+        session.startCurve = fitted.start();
+        session.endCurve = fitted.end();
         if (payload.start()) {
             if (payload.horizontalEdited()) {
-                session.startCurve = curve;
+                session.startManual = curve;
                 session.startEdited = true;
-                session.startHorizontalInferred = false;
             }
             if (payload.verticalEdited()) {
                 session.startVertical = vertical;
                 session.startVerticalEdited = true;
-                session.startVerticalInferred = false;
+                session.startVerticalInferred = payload.verticalAutomatic();
             }
         } else {
             if (payload.horizontalEdited()) {
-                session.endCurve = curve;
+                session.endManual = curve;
                 session.endEdited = true;
-                session.endHorizontalInferred = false;
             }
             if (payload.verticalEdited()) {
                 session.endVertical = vertical;
                 session.endVerticalEdited = true;
-                session.endVerticalInferred = false;
+                session.endVerticalInferred = payload.verticalAutomatic();
             }
         }
         updateInferredVertical(graph, session);
@@ -510,30 +531,40 @@ public final class TrackConstructionManager {
         }
     }
 
-    static TrackPlacementEndpoint snap(TrackGraph graph, TrackVector point) {
-        TrackNode nearest = null;
-        double best = SNAP_DISTANCE_SQUARED;
-        for (TrackNode node : graph.nodes()) {
-            double distance = distanceSquared(node.position(), point);
-            if (distance < best || (distance == best && (nearest == null || node.id().compareTo(nearest.id()) < 0))) {
-                nearest = node;
-                best = distance;
-            }
-        }
-        return nearest == null ? new TrackPlacementEndpoint(null, point)
-                : new TrackPlacementEndpoint(nearest.id(), nearest.position());
+    /** Both markers use the clicked top face for reach, then snap to the nearest node. */
+    static TrackPlacementEndpoint selectPoint(ServerPlayer player, UseOnContext context, TrackGraph graph) {
+        var level = player.serverLevel();
+        var hit = context.getClickLocation();
+        if (!TrackSnap.withinReach(player, context.getClickedPos(), hit)
+                || !TrackBlockManager.hasLoadedChunk(level, context.getClickedPos())) return null;
+        var target = TrackSnap.target(hit);
+        if (!validPosition(level, target)) return null;
+        var selected = snap(graph, target);
+        return selected.nodeId() == null || validPosition(level, selected.position()) ? selected : null;
     }
 
-    private static double distanceSquared(TrackVector a, TrackVector b) {
-        double x = a.x() - b.x(), y = a.y() - b.y(), z = a.z() - b.z();
-        return x * x + y * y + z * z;
+    static TrackPlacementEndpoint snap(TrackGraph graph, TrackVector point) {
+        return new TrackSnap(point).resolve(graph);
+    }
+
+    static UUID draftRevision(ServerPlayer player) {
+        var session = SESSIONS.get(player.getUUID());
+        return session == null ? null : session.revision;
+    }
+
+    static Predicate<TrackPlacementEndpoint> snapFilter(ServerPlayer player, TrackGraph graph) {
+        var session = SESSIONS.get(player.getUUID());
+        if (session == null) return point -> true;
+        var start = currentStart(graph, session);
+        if (start == null) return point -> false;
+        if (start.nodeId() == null) return point -> true;
+        double gauge = graph.node(start.nodeId()).gauge();
+        return point -> connectionConflict(start, point, gauge, graph.node(point.nodeId()).gauge()) == null;
     }
 
     static boolean validPosition(ServerLevel level, TrackVector point) {
-        if (!Double.isFinite(point.x()) || !Double.isFinite(point.y()) || !Double.isFinite(point.z())
-                || point.y() < level.getMinBuildHeight() || point.y() >= level.getMaxBuildHeight()
-                || !level.getWorldBorder().isWithinBounds(point.x(), point.z())) return false;
-        return TrackBlockManager.hasLoadedChunk(level, BlockPos.containing(point.x(), point.y(), point.z()));
+        return TrackSnap.inBounds(level, point)
+                && TrackBlockManager.hasLoadedChunk(level, BlockPos.containing(point.x(), point.y(), point.z()));
     }
 
     private static TrackPlacementEndpoint refresh(TrackGraph graph, TrackPlacementEndpoint endpoint) {
@@ -541,15 +572,24 @@ public final class TrackConstructionManager {
                 : new TrackPlacementEndpoint(endpoint.nodeId(), graph.node(endpoint.nodeId()).position());
     }
 
-    private static boolean refreshStart(ServerPlayer player, TrackGraph graph, Session session) {
+    private static TrackPlacementEndpoint currentStart(TrackGraph graph, Session session) {
         try {
-            session.start = refresh(graph, session.start);
-            if (validPosition(player.serverLevel(), session.start.position())) return true;
+            var start = refresh(graph, session.start);
+            return validPosition(session.level, start.position()) ? start : null;
         } catch (TrackGraphException exception) {
             // A command or another player may have removed the selected node.
+            return null;
         }
-        clear(player, Feedback.STALE_START);
-        return false;
+    }
+
+    private static boolean refreshStart(ServerPlayer player, TrackGraph graph, Session session) {
+        var start = currentStart(graph, session);
+        if (start == null) {
+            clear(player, Feedback.STALE_START);
+            return false;
+        }
+        session.start = start;
+        return true;
     }
 
     private static Feedback validate(TrackGraph graph, Session session) {
@@ -557,18 +597,24 @@ public final class TrackConstructionManager {
         return session.validation;
     }
 
+    private static Feedback connectionConflict(TrackPlacementEndpoint a, TrackPlacementEndpoint b, double gaugeA, double gaugeB) {
+        if (a.nodeId() == null || b.nodeId() == null) return null;
+        if (a.nodeId().equals(b.nodeId())) return Feedback.SAME_NODE;
+        return gaugeA != gaugeB ? Feedback.GAUGE_MISMATCH : null;
+    }
+
     private static Feedback validateGeometry(TrackGraph graph, Session session) {
         var a = session.start;
         var b = session.end;
-        if (a.nodeId() != null && a.nodeId().equals(b.nodeId())) return Feedback.SAME_NODE;
         double gaugeA = a.nodeId() == null ? DEFAULT_GAUGE : graph.node(a.nodeId()).gauge();
         double gaugeB = b.nodeId() == null ? DEFAULT_GAUGE : graph.node(b.nodeId()).gauge();
         session.gauge = a.nodeId() != null ? gaugeA : gaugeB;
-        if (a.nodeId() != null && b.nodeId() != null && gaugeA != gaugeB) return Feedback.GAUGE_MISMATCH;
+        var conflict = connectionConflict(a, b, gaugeA, gaugeB);
+        if (conflict != null) return conflict;
         try {
             var geometry = TrackPlacementGeometry.create(a.position(), b.position(), session.gauge,
                     session.startCurve, session.endCurve, session.startVertical, session.endVertical,
-                    session.startHorizontalDirected, session.endHorizontalDirected);
+                    session.startContact != null, session.endContact != null);
             return geometry.getLength() <= TrackPlacementGeometry.MAX_LENGTH ? Feedback.READY : Feedback.TOO_LONG;
         } catch (VerticalTrackGeometry.InvalidHandlesException exception) {
             return Feedback.VERTICAL_HANDLES;
@@ -592,7 +638,7 @@ public final class TrackConstructionManager {
             graph.addPlacement(id, session.start, session.end, session.gauge, modelId,
                     session.startCurve, session.endCurve, session.startEdited, session.endEdited,
                     session.startVertical, session.endVertical, session.startVerticalEdited, session.endVerticalEdited,
-                    session.startHorizontalDirected, session.endHorizontalDirected);
+                    session.startContact != null, session.endContact != null, session.startManual, session.endManual);
         } catch (TrackGraphException exception) {
             Feedback feedback = switch (exception.reason()) {
                 case UNLOADED_VOLUME -> Feedback.UNLOADED_VOLUME;
@@ -625,15 +671,14 @@ public final class TrackConstructionManager {
 
     private static void rejectEnd(ServerPlayer player, Session session, Feedback feedback) {
         session.end = null;
-        session.endCurve = null;
+        session.endManual = null;
         session.endEdited = false;
-        session.endHorizontalDirected = false;
-        session.endHorizontalInferred = false;
+        session.endContact = null;
         session.endVertical = null;
         session.endVerticalEdited = false;
         session.endVerticalInferred = false;
         session.endFlatPort = false;
-        updateInferredHorizontal(session);
+        session.fit();
         session.validation = Feedback.START;
         session.changed();
         publish(player, session, feedback);
@@ -645,8 +690,8 @@ public final class TrackConstructionManager {
                 session == null ? null : session.start, session == null ? null : session.end,
                 session == null ? DEFAULT_GAUGE : session.gauge, feedback,
                 session == null ? EMPTY_REVISION : session.revision,
-                session == null ? null : session.startCurve, session == null ? null : session.endCurve,
-                session != null && session.startHorizontalDirected, session != null && session.endHorizontalDirected,
+                session == null ? null : session.startManual, session == null ? null : session.endManual,
+                session == null ? null : session.startContact, session == null ? null : session.endContact,
                 session == null ? null : session.startVertical, session == null ? null : session.endVertical,
                 session != null && session.startFlatPort, session != null && session.endFlatPort,
                 session != null && session.startVerticalInferred, session != null && session.endVerticalInferred,
@@ -706,10 +751,8 @@ public final class TrackConstructionManager {
         TrackCurveParameters endCurve;
         boolean startEdited;
         boolean endEdited;
-        boolean startHorizontalDirected;
-        boolean endHorizontalDirected;
-        boolean startHorizontalInferred;
-        boolean endHorizontalInferred;
+        TrackCurveParameters startManual, endManual;
+        TrackCurveFit.Connection startContact, endContact;
         TrackVerticalCurveParameters startVertical;
         TrackVerticalCurveParameters endVertical;
         boolean startVerticalEdited;
@@ -729,6 +772,17 @@ public final class TrackConstructionManager {
             this.player = player;
             level = player.serverLevel();
             this.start = start;
+        }
+
+        TrackCurveFit.Handles fit(TrackCurveParameters first, TrackCurveParameters last) {
+            return TrackCurveFit.ordinary(start.position(), end == null ? null : end.position(),
+                    first, last, startContact, endContact);
+        }
+
+        void fit() {
+            var handles = fit(startManual, endManual);
+            startCurve = handles.start();
+            endCurve = handles.end();
         }
 
         void changed() {

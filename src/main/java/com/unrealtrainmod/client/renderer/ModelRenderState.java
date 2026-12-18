@@ -45,6 +45,7 @@ final class ModelRenderState implements AutoCloseable {
     private ShaderInstance lastGpuShader;
     private int shaderBinds, shaderSwitches;
     private int stateSetups, textureRebinds, matrixUpdates;
+    long setupNanos, bindNanos, switchNanos, textureNanos;
     private boolean texturesDirty;
 
     ModelRenderState(boolean frontLighting) {
@@ -65,6 +66,7 @@ final class ModelRenderState implements AutoCloseable {
 
     void use(RenderType type, boolean blended, boolean doubleSided) {
         if (active != type) {
+            long start = collectStats ? System.nanoTime() : 0;
             if (collectStats) stateSetups++;
             if (active != null) active.clearRenderState();
             active = type;
@@ -76,6 +78,7 @@ final class ModelRenderState implements AutoCloseable {
             RenderSystem.colorMask(true, true, true, true);
             if (doubleSided) RenderSystem.disableCull();
             else RenderSystem.enableCull();
+            if (collectStats) setupNanos += System.nanoTime() - start;
         }
     }
 
@@ -83,6 +86,7 @@ final class ModelRenderState implements AutoCloseable {
     void prepareGpu(PoseStack.Pose pose, int light, int pass, boolean directionalLighting, float emission,
                     Matrix4f modelView, Matrix4f projection) {
         if (boundShader != custom.shader()) {
+            long start = collectStats ? System.nanoTime() : 0;
             // A previous instanced segment owns a different program; rebind this shader's common state.
             endGpu();
             custom.prepare(pose, light, pass, directionalLighting, emission);
@@ -91,7 +95,7 @@ final class ModelRenderState implements AutoCloseable {
                     Minecraft.getInstance().getWindow());
             setupLights(custom.shader());
             boundShader = custom.shader();
-            applyGpuShader();
+            applyGpuShader(start);
         } else {
             if (texturesDirty) bindGpuTextures();
             // Uniform.upload does not skip unchanged values in this engine version.
@@ -130,6 +134,7 @@ final class ModelRenderState implements AutoCloseable {
     /** Instance matrices and light come from the buffer; alpha and directional lighting belong to the batch. */
     void prepareInstanced(int pass, boolean directionalLighting, float emission, Matrix4f modelView, Matrix4f projection) {
         if (boundShader != instanced.shader()) {
+            long start = collectStats ? System.nanoTime() : 0;
             endGpu();
             instanced.prepare(pass, directionalLighting, emission);
             instanced.shader().setDefaultUniforms(VertexFormat.Mode.TRIANGLES, modelView, projection,
@@ -137,7 +142,7 @@ final class ModelRenderState implements AutoCloseable {
             setupLights(instanced.shader());
             boundShader = instanced.shader();
             instancedPass = pass;
-            applyGpuShader();
+            applyGpuShader(start);
         } else {
             if (texturesDirty) bindGpuTextures();
             if (instancedPass != pass) {
@@ -160,6 +165,7 @@ final class ModelRenderState implements AutoCloseable {
     }
 
     private void bindGpuTextures() {
+        long start = collectStats ? System.nanoTime() : 0;
         if (collectStats) textureRebinds++;
         int previous = GlStateManager._getActiveTexture();
         for (int i = 0; i < 3; i++) {
@@ -169,15 +175,21 @@ final class ModelRenderState implements AutoCloseable {
             RenderSystem.bindTexture(texture);
         }
         RenderSystem.activeTexture(previous);
+        if (collectStats) textureNanos += System.nanoTime() - start;
     }
 
-    private void applyGpuShader() {
+    private void applyGpuShader(long start) {
+        boundShader.apply();
         if (collectStats) {
+            long elapsed = System.nanoTime() - start;
+            bindNanos += elapsed;
             shaderBinds++;
-            if (lastGpuShader != null && lastGpuShader != boundShader) shaderSwitches++;
+            if (lastGpuShader != null && lastGpuShader != boundShader) {
+                shaderSwitches++;
+                switchNanos += elapsed;
+            }
             lastGpuShader = boundShader;
         }
-        boundShader.apply();
     }
 
     int shaderBinds() { return shaderBinds; }

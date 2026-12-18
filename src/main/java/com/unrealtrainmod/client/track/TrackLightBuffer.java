@@ -33,6 +33,7 @@ final class TrackLightBuffer implements AutoCloseable {
             int value = fullBright ? LightTexture.FULL_BRIGHT : lighting.value(level, samples[i]);
             staging.putInt(i * Integer.BYTES, value);
         }
+        if (handle == 0) handle = GlStateManager._glGenBuffers();
         GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, handle);
         if (first == 0) GL15.glBufferData(GL15.GL_ARRAY_BUFFER, staging.capacity(), GL15.GL_DYNAMIC_DRAW);
         GL15.glBufferSubData(GL15.GL_ARRAY_BUFFER, (long)first * 4,
@@ -96,6 +97,7 @@ final class TrackLightBuffer implements AutoCloseable {
         }
     }
 
+    int handle() { return handle; }
     int byteSize() { return staging == null ? 0 : staging.capacity(); }
 
     @Override public void close() {

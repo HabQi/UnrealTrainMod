@@ -34,9 +34,42 @@ public final class ModelUploads {
     public static void releaseWorkspace() {
         if (workspace != null) { workspace.close(); workspace = null; }
     }
-    public static void enqueuePreview(Task task) { PREVIEWS.addLast(task); }
-    public static void promote(Task task) {
-        if (PREVIEWS.remove(task)) TASKS.addLast(task);
+    /** A preview can borrow a world resource, but only a world request can promote a preview. */
+    public static final class Request {
+        private Task previewTask;
+        private boolean previewOnly;
+        private long requestedFrame = -1;
+        private int lastPriority;
+
+        public void touch(Object owner, boolean preview, boolean reduced) {
+            int priority = preview ? 0 : reduced ? 2 : 3;
+            if (requestedFrame == frame && priority <= lastPriority) return;
+            requestedFrame = frame;
+            lastPriority = priority;
+            if (!preview && previewOnly) {
+                if (previewTask != null && PREVIEWS.remove(previewTask)) TASKS.addLast(previewTask);
+                previewTask = null;
+                previewOnly = false;
+            }
+            GpuResidency.used(owner, priority);
+        }
+
+        public void enqueue(Task task) {
+            previewOnly = lastPriority == 0;
+            if (previewOnly) {
+                previewTask = task;
+                PREVIEWS.addLast(task);
+            } else TASKS.addLast(task);
+        }
+
+        public boolean previewOnly() { return previewOnly; }
+        public boolean abandoned() { return previewOnly && requestedFrame < frame - 1; }
+        public void finished() { previewTask = null; }
+        public void reset() {
+            previewTask = null;
+            previewOnly = false;
+            requestedFrame = -1;
+        }
     }
     public static long frame() { return frame; }
     static boolean worldPending() { return !TASKS.isEmpty(); }

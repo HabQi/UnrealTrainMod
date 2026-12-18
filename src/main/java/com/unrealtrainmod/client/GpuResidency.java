@@ -21,6 +21,9 @@ public final class GpuResidency {
     public interface SharedPage {
         int recentDrawSeconds();
     }
+    public interface TrackPage {
+        long retentionNanos(long defaultNanos);
+    }
     /** Both groups draw from BASE_TEXTURE. Only published RGBA storage is counted here. */
     public enum TextureGroup {
         ORIGINAL, DERIVED;
@@ -49,8 +52,11 @@ public final class GpuResidency {
         final BooleanSupplier protectedNow;
         int priority;
         long bytes, frame, nanos;
-        boolean quickReload, extraRetention;
+        boolean quickReload;
+        Reclaim reclaim;
         int drawSeconds;
+        long lastRequestSecond;
+        int requestHistory;
         Entry(Object owner, Kind kind, Runnable release, BooleanSupplier protectedNow, TextureGroup texture) {
             this.owner = owner;
             this.kind = kind;
@@ -59,13 +65,40 @@ public final class GpuResidency {
             this.protectedNow = protectedNow;
         }
 
-        int evictionOrder() {
-            if (priority == 0) return 0;
-            if (extraRetention) return 4;
-            if (drawSeconds >= FREQUENT_SECONDS) return 3;
-            return drawSeconds == 0 ? 1 : 2;
+        boolean exactIris() {
+            return kind == Kind.LIGHT || kind == Kind.IRIS && !(owner instanceof SharedPage);
+        }
+
+        // Exact ranges and lights have no shared page draw history. Count world hits only.
+        void worldHit() {
+            if (lastRequestSecond == second && requestHistory != 0) return;
+            long gap = second - lastRequestSecond;
+            requestHistory = gap >= Integer.SIZE ? 1 : (requestHistory << gap) | 1;
+            lastRequestSecond = second;
+        }
+
+        void rank(boolean emergency, boolean protectWorld, long cutoff, boolean lowIris) {
+            drawSeconds = !emergency && priority != 0 && owner instanceof SharedPage page
+                    ? page.recentDrawSeconds() : 1;
+            if (lowIris && exactIris()) {
+                long age = second - lastRequestSecond;
+                // A newly published range has not necessarily had its first cache hit yet.
+                if (age < Integer.SIZE) drawSeconds = Math.max(1, Integer.bitCount(requestHistory << age));
+            }
+            if (priority == 0) reclaim = Reclaim.PREVIEW;
+            else if (!emergency && nanos > cutoff - EXTRA_IDLE_NS
+                    && (quickReload || protectWorld && drawSeconds > 0)) reclaim = Reclaim.PROTECTED;
+            else if (drawSeconds == 0) reclaim = Reclaim.UNDRAWN;
+            // Change victim order only. These candidates still count against the normal budget.
+            else if (lowIris && nanos <= cutoff - EXTRA_IDLE_NS
+                    && !(quickReload && nanos > now - QUICK_RELOAD_NS)) reclaim = Reclaim.COLD;
+            else if (lowIris && (exactIris() && drawSeconds >= 2
+                    || owner instanceof SharedPage && nanos > now - EXTRA_IDLE_NS)) reclaim = Reclaim.FREQUENT;
+            else if (drawSeconds >= FREQUENT_SECONDS) reclaim = Reclaim.FREQUENT;
+            else reclaim = Reclaim.NORMAL;
         }
     }
+    private enum Reclaim { PREVIEW, UNDRAWN, COLD, NORMAL, FREQUENT, PROTECTED }
 
     /** Includes full allocations from their first slice up to publication or cancellation. */
     public static final class Reservation implements AutoCloseable {
@@ -98,10 +131,12 @@ public final class GpuResidency {
     private static final long[] BYTES = new long[KINDS.length], LIMITS = new long[KINDS.length];
     // Avoid evicting frequently drawn pages just because Iris borrowed another category's space.
     private static final int FREQUENT_SECONDS = 3;
-    private static final Comparator<Entry> ORDER = Comparator.comparingInt(Entry::evictionOrder)
-            .thenComparingInt(e -> e.drawSeconds).thenComparingLong(e -> e.nanos)
+    private static final Comparator<Entry> ORDER = Comparator.comparing((Entry e) -> e.reclaim)
+            .thenComparingInt(e -> e.drawSeconds)
+            .thenComparingInt(e -> e.reclaim == Reclaim.PROTECTED && e.quickReload ? 1 : 0)
+            .thenComparingLong(e -> e.nanos)
             .thenComparingInt(e -> e.priority).thenComparingLong(e -> e.bytes);
-    private static long frame, now = System.nanoTime(), lastLog = now, nextTrim;
+    private static long frame, now = System.nanoTime(), lastLog = now, nextTrim, second;
     private static boolean selectorOpen;
     private static long selectorReturnUntil = now;
     private static long budget, previewBytes, peakPreview, previewIrisRequests, previewWorldHits;
@@ -111,6 +146,7 @@ public final class GpuResidency {
     private static long deferredFrame = -1, deferredFrames, oversizedUploads, waitForOversizeUntil = -1;
     private static long uploads, uploadedBytes, evictions, evictedBytes, reuploads, reuploadedBytes;
     private static long crossCalls, crossSaved, rebuilds, rebuiltBytes, quickReloads;
+    private static long irisExactQuickReloadBytes, trimExcessAvoided;
 
     private GpuResidency() {}
 
@@ -145,6 +181,7 @@ public final class GpuResidency {
     public static void beginFrame() {
         frame++;
         now = System.nanoTime();
+        second = now / 1_000_000_000L;
         var client = Minecraft.getInstance();
         boolean open = client.screen instanceof TrainModelScreen;
         if (selectorOpen && !open) selectorReturnUntil = now + SELECTOR_RETURN_NS;
@@ -161,7 +198,7 @@ public final class GpuResidency {
         uploaded(owner, kind, bytes, release, null, kind == Kind.PBR ? 1 : 3);
     }
 
-    /** Only the first publication after eviction consumes its cause, including across log windows. */
+    /** The owner's release callback unregisters the allocation on both eviction and explicit disposal. */
     public static Eviction uploaded(Object owner, Kind kind, long bytes, Runnable release,
                                     BooleanSupplier protectedNow, int priority) {
         return uploaded(owner, kind, bytes, release, protectedNow, priority, null);
@@ -205,7 +242,10 @@ public final class GpuResidency {
             reuploads++;
             reuploadedBytes += uploaded;
             entry.quickReload = eviction.quickReload();
-            if (entry.quickReload) quickReloads++;
+            if (entry.quickReload) {
+                quickReloads++;
+                if (entry.exactIris()) irisExactQuickReloadBytes += uploaded;
+            }
         }
         entry.bytes = bytes;
         entry.frame = frame;
@@ -219,23 +259,20 @@ public final class GpuResidency {
         uploaded(owner, Kind.FIXED, bytes, null, null, 3);
     }
 
-    public static void used(Object owner) {
-        var entry = RESIDENT.get(owner);
-        if (entry != null) {
-            if (entry.priority == 0) PREVIEWS.addLast(entry);
-            entry.frame = frame;
-            entry.nanos = now;
-        }
-    }
+    public static void used(Object owner) { used(owner, 0); }
 
-    public static void worldUse(Object owner, boolean reduced) {
+    static void used(Object owner, int worldPriority) {
         var entry = RESIDENT.get(owner);
-        if (entry != null) {
+        if (entry == null) return;
+        if (worldPriority != 0) {
             if (entry.priority == 0) removePreview(entry);
-            entry.priority = reduced ? 2 : 3;
-            entry.frame = frame;
-            entry.nanos = now;
+            entry.priority = worldPriority;
+            if (entry.exactIris()) entry.worldHit();
         }
+        if (entry.frame == frame) return;
+        if (entry.priority == 0) PREVIEWS.addLast(entry);
+        entry.frame = frame;
+        entry.nanos = now;
     }
 
     public static void released(Object owner) {
@@ -270,7 +307,6 @@ public final class GpuResidency {
             if (reason != EvictionReason.LOW_VRAM) reason = EvictionReason.PREVIEW;
         } else if (reason == EvictionReason.SELECTOR) selectorWorldEvicted += entry.bytes;
         else if (reason == EvictionReason.SELECTOR_RETURN) selectorReturnWorldEvicted += entry.bytes;
-        released(entry.owner);
         EVICTED.put(entry.owner, new Eviction(now, reason));
         if (entry.texture != null) {
             entry.texture.evictions++;
@@ -319,7 +355,25 @@ public final class GpuResidency {
         return false;
     }
 
-    private static void trim(long shortfall) {
+    // Only the final eviction can overshoot. Stay in the same category and heat band,
+    // and never turn a single release into a sweep of smaller allocations.
+    private static Entry fitLast(int index, Entry first, long needed) {
+        if (first.bytes <= needed + ModelUploads.SLICE_BYTES) return first;
+        var best = first;
+        for (int i = index + 1; i < CANDIDATES.size(); i++) {
+            var other = CANDIDATES.get(i);
+            if (other.reclaim != first.reclaim || other.drawSeconds != first.drawSeconds) break;
+            if (other.kind != first.kind || other.priority != first.priority || other.quickReload != first.quickReload
+                    || other.nanos - first.nanos > EXTRA_IDLE_NS
+                    || other.bytes < needed || other.bytes >= best.bytes || !RESIDENT.containsKey(other.owner)) continue;
+            best = other;
+            if (best.bytes == needed) break;
+        }
+        trimExcessAvoided += first.bytes - best.bytes;
+        return best;
+    }
+
+    private static void trim(long shortfall, long retentionLimit) {
         boolean emergency = shortfall > 0;
         boolean separate = !emergency && GpuMemory.profile() == ClientConfig.MemoryProfile.CUSTOM;
         if (!emergency && (separate ? !categoryOverBudget() : resident + reserved <= budget)) return;
@@ -327,42 +381,47 @@ public final class GpuResidency {
         var reason = emergency ? EvictionReason.LOW_VRAM : selectorOpen ? EvictionReason.SELECTOR
                 : now < selectorReturnUntil ? EvictionReason.SELECTOR_RETURN : EvictionReason.BUDGET;
         boolean protectWorld = reason == EvictionReason.SELECTOR || reason == EvictionReason.SELECTOR_RETURN;
-        long normal = now - (long)(GpuMemory.retention(false) * 1e9);
-        long iris = now - (long)(GpuMemory.retention(true) * 1e9);
+        boolean lowIris = !emergency && GpuMemory.low()
+                && (BYTES[Kind.IRIS.ordinal()] > 0 || BYTES[Kind.LIGHT.ordinal()] > 0);
+        long normal = (long)(GpuMemory.retention(false) * 1e9);
+        long iris = (long)(GpuMemory.retention(true) * 1e9);
         for (var entry : RESIDENT.values()) {
             if (entry.release == null || entry.frame >= frame - 1 || entry.protectedNow != null && entry.protectedNow.getAsBoolean()) continue;
-            long cutoff = entry.kind == Kind.IRIS || entry.kind == Kind.LIGHT ? iris : normal;
+            long retention = entry.kind == Kind.IRIS || entry.kind == Kind.LIGHT ? iris : normal;
+            if (entry.owner instanceof TrackPage page) retention = page.retentionNanos(retention);
+            long cutoff = now - retention;
             if (!emergency && entry.priority != 0 && entry.nanos > cutoff) continue;
-            entry.drawSeconds = !emergency && entry.priority != 0 && entry.owner instanceof SharedPage page
-                    ? page.recentDrawSeconds() : 1;
-            // Reuse the quick-reload grace period and its existing high-water limit. Never pin
-            // an entire scene for the lifetime of a menu, or delay a physical shortage trim.
-            entry.extraRetention = !emergency && entry.priority != 0 && entry.nanos > cutoff - EXTRA_IDLE_NS
-                    && (entry.quickReload || protectWorld && entry.drawSeconds > 0);
+            entry.rank(emergency, protectWorld, cutoff, lowIris);
             CANDIDATES.add(entry);
         }
         CANDIDATES.sort(ORDER);
         try {
-            // Reclaim borrowed space before touching a category that still fits its own share.
+            // Reclaim undrawn pages and cold allocations across categories before
+            // asking ordinary borrowers to give space back.
             if (!separate && !emergency) {
-                for (var entry : CANDIDATES) {
+                for (int i = 0; i < CANDIDATES.size(); i++) {
+                    var entry = CANDIDATES.get(i);
                     if (resident + reserved <= budget) return;
-                    if (entry.extraRetention || entry.drawSeconds >= FREQUENT_SECONDS) break;
+                    if (entry.reclaim == Reclaim.FREQUENT || entry.reclaim == Reclaim.PROTECTED) break;
                     int slot = entry.kind.ordinal();
-                    if ((entry.priority == 0 || BYTES[slot] > LIMITS[slot]) && RESIDENT.containsKey(entry.owner)) evict(entry, reason);
+                    if ((entry.reclaim == Reclaim.UNDRAWN || entry.reclaim == Reclaim.COLD || BYTES[slot] > LIMITS[slot])
+                            && RESIDENT.containsKey(entry.owner)) {
+                        evict(lowIris ? fitLast(i, entry, resident + reserved - budget) : entry, reason);
+                    }
                 }
             }
-            for (var entry : CANDIDATES) {
+            for (int i = 0; i < CANDIDATES.size(); i++) {
+                var entry = CANDIDATES.get(i);
                 if (!RESIDENT.containsKey(entry.owner)) continue;
                 int slot = entry.kind.ordinal();
                 long limit = separate ? LIMITS[slot] : target;
                 long used = separate ? BYTES[slot] : resident + reserved;
-                if (entry.extraRetention) limit = GpuMemory.highBudget(limit);
+                if (entry.reclaim == Reclaim.PROTECTED) limit = separate ? GpuMemory.highBudget(limit) : retentionLimit;
                 if (used <= limit) {
                     if (separate) continue;
                     break;
                 }
-                evict(entry, reason);
+                evict(lowIris ? fitLast(i, entry, used - limit) : entry, reason);
             }
         } finally { CANDIDATES.clear(); }
     }
@@ -373,40 +432,48 @@ public final class GpuResidency {
     }
 
     public static void endFrame() {
-        boolean due = now >= nextTrim;
-        if (due) {
-            nextTrim = now + 1_000_000_000L;
-            budget = 0;
-            for (var kind : KINDS) {
-                LIMITS[kind.ordinal()] = GpuMemory.limit(kind);
-                budget += LIMITS[kind.ordinal()];
-            }
+        if (now < nextTrim) {
+            trimPreviews();
+            return;
         }
-        trimPreviews();
-        if (!due) return;
-        long shortfall = GpuMemory.sampleShortfall();
-        trim(shortfall);
+        nextTrim = now + 1_000_000_000L;
+        long shortfall = GpuMemory.sampleBudget(resident + reserved);
+        budget = 0;
+        for (var kind : KINDS) {
+            LIMITS[kind.ordinal()] = GpuMemory.limit(kind);
+            budget += LIMITS[kind.ordinal()];
+        }
+        long retentionLimit = GpuMemory.retentionLimit(budget);
+        // The emergency pass already takes idle previews first. Don't reclaim their bytes twice.
+        if (shortfall == 0) trimPreviews();
+        trim(shortfall, retentionLimit);
         GpuMemory.updatePressure(now, resident + reserved, budget, shortfall > 0);
         if (now - lastLog < 5_000_000_000L) return;
         if (loggingEnabled()) {
             LoggerFactory.getLogger("UnrealTrainMod/GPU").info(
                     "GPU residency: base={}B/{}B native={}B/{}B pbr={}B/{}B irisBase={}B/{}B irisLight={}B/{}B rail={}B/{}B fixed={}B "
                     + "resident={}B reserved={}B managed={}B budget={}B peakManaged={}B peakReserved={}B peakReplacement={}B "
+                    + "baseBudget={}B profileFreeMiB={} targetFreeMiB={} retentionLimit={}B "
                     + "previewOnly={}B/{}B peakPreview={}B previewIrisRequests={} previewWorldHits={} "
                     + "previewEvictions={} previewEvicted={}B thumbnailDeferredFrames={} "
                     + "selectorWorldEvicted={}B selectorReturnWorldEvicted={}B "
                     + "entries={} uploads={} upload={}B evictions={} evicted={}B reuploads={} reuploaded={}B reuploadPercent={} "
-                    + "quickReloads={} crossChunkCalls={} crossChunkSaved={} rebuiltPages={} rebuilt={}B "
+                    + "quickReloads={} irisExactQuickReloadBytes={}B trimExcessAvoided={}B "
+                    + "crossChunkCalls={} crossChunkSaved={} rebuiltPages={} rebuilt={}B "
                     + "uploadLimit={}B deferredFrames={} oversizedUploads={} "
                     + "renderer={} dedicatedMiB={} freeMiB={} source={} selected={} profile={} pressure={} budgetPressure={} lowVram={} reason={} recoveries={} "
                     + "(managed logical bytes, excludes game, shader targets and driver overhead)",
                     BYTES[0], LIMITS[0], BYTES[1], LIMITS[1], BYTES[2], LIMITS[2], BYTES[3], LIMITS[3],
                     BYTES[4], LIMITS[4], BYTES[5], LIMITS[5], BYTES[6], resident, reserved, resident + reserved, budget,
-                    peakManaged, peakReserved, peakReplacement, previewBytes, GpuMemory.previewLimit(), peakPreview,
+                    peakManaged, peakReserved, peakReplacement, budget - GpuMemory.budgetAdjustment,
+                    GpuMemory.profileFreeMiB, GpuMemory.targetFreeMiB,
+                    GpuMemory.profile() == ClientConfig.MemoryProfile.CUSTOM ? -1 : retentionLimit,
+                    previewBytes, GpuMemory.previewLimit(), peakPreview,
                     previewIrisRequests, previewWorldHits, previewEvictions, previewEvictedBytes, thumbnailDeferredFrames,
                     selectorWorldEvicted, selectorReturnWorldEvicted, RESIDENT.size(), uploads, uploadedBytes,
                     evictions, evictedBytes, reuploads, reuploadedBytes, uploadedBytes == 0 ? 0 : 100.0 * reuploadedBytes / uploadedBytes,
-                    quickReloads, crossCalls, crossSaved, rebuilds, rebuiltBytes,
+                    quickReloads, irisExactQuickReloadBytes, trimExcessAvoided,
+                    crossCalls, crossSaved, rebuilds, rebuiltBytes,
                     GpuMemory.uploadLimit(), deferredFrames, oversizedUploads, GpuMemory.renderer, GpuMemory.capacityMiB,
                     GpuMemory.availableMiB, GpuMemory.source, ClientConfig.GPU_MEMORY_PROFILE.get(), GpuMemory.profile(),
                     GpuMemory.pressure(), GpuMemory.budgetPressure, GpuMemory.critical(), GpuMemory.reason, GpuMemory.recoveries);
@@ -425,6 +492,7 @@ public final class GpuResidency {
         peakReplacement = replacing;
         uploads = uploadedBytes = evictions = evictedBytes = reuploads = reuploadedBytes = 0;
         quickReloads = crossCalls = crossSaved = rebuilds = rebuiltBytes = 0;
+        irisExactQuickReloadBytes = trimExcessAvoided = 0;
         deferredFrames = oversizedUploads = 0;
     }
 }

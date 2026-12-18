@@ -139,7 +139,8 @@ public record TrainMapUpdatePayload(UUID session, ResourceLocation dimension, Ch
                     var source = buffer.readEnum(PositionSource.class);
                     var position = buffer.readBoolean() ? readVector(buffer) : null;
                     double dx = finite(buffer.readDouble()), dz = finite(buffer.readDouble());
-                    if ((source == PositionSource.LIVE || source == PositionSource.SAVED) != (position != null)) {
+                    if ((source == PositionSource.LIVE || source == PositionSource.SAVED
+                            || source == PositionSource.VIRTUAL) != (position != null)) {
                         throw new IllegalArgumentException("Invalid map position source");
                     }
                     cars.add(new Car(carId, model, loaded, source, position, dx, dz));

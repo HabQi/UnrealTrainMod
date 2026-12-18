@@ -3,19 +3,33 @@ package com.unrealtrainmod.compat.rtm.script;
 
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
 import com.unrealtrainmod.track.assembly.TrackAssemblyInstance;
-import com.unrealtrainmod.track.geometry.TrackGeometry;
 import com.unrealtrainmod.track.geometry.TrackVector;
+import java.util.List;
 import java.util.UUID;
 
-/** Client script identity and geometry only: no graph nodes, segments, controls or saved ownership. */
-public record RailTurnoutView(UUID owner, String control, TrackGeometry main,
-                              TrackGeometry branch) {
-    public TrackVector origin() { return main.sample(0).position(); }
+/** One script instance shares the assembly's immutable geometry and ordered point controls. */
+public record RailTurnoutView(UUID owner, TrackAssemblyDefinition definition,
+                              TrackAssemblyDefinition.Geometry geometry, List<String> controls) {
+    public TrackVector origin() {
+        if (definition == TrackAssemblyDefinition.CUSTOM)
+            return geometry.paths().get("straight").getFirst().sample(0).position();
+        return geometry.ports().get("A").position();
+    }
+
+    RailScriptMap map(String path) {
+        return new RailScriptMap(geometry.paths().get(path).getFirst());
+    }
 
     public static RailTurnoutView of(TrackAssemblyInstance assembly) {
-        if (assembly.definition() != TrackAssemblyDefinition.CUSTOM) return null;
-        var paths = assembly.geometry().paths();
-        return new RailTurnoutView(assembly.id(), "main",
-                paths.get("straight").getFirst(), paths.get("diverging").getFirst());
+        var definition = assembly.definition();
+        if (definition == TrackAssemblyDefinition.CUSTOM)
+            return new RailTurnoutView(assembly.id(), definition, assembly.geometry(), List.of("main"));
+        if (assembly.modelId() == null || !assembly.modelId().startsWith("unrealtrainmod:rtm/rail/")) return null;
+        return switch (definition) {
+            case DIAMOND_CROSSING -> new RailTurnoutView(assembly.id(), definition, assembly.geometry(), List.of());
+            case SCISSORS_CROSSOVER -> new RailTurnoutView(assembly.id(), definition, assembly.geometry(),
+                    List.of("switch_one", "switch_two", "switch_three", "switch_four"));
+            default -> null;
+        };
     }
 }

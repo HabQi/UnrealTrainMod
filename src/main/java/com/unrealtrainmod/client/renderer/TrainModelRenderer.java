@@ -4,8 +4,12 @@
  */
 package com.unrealtrainmod.client.renderer;
 
+import com.unrealtrainmod.client.renderer.hiz.VehicleHiZPotential;
+
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.math.Axis;
+import com.unrealtrainmod.client.compat.iris.IrisCompat;
+import com.unrealtrainmod.client.compat.iris.IrisModelRenderer;
 import com.unrealtrainmod.client.model.LoadedModel;
 import com.unrealtrainmod.client.model.LoadedModel.Detail;
 import com.unrealtrainmod.client.model.TextureLoader;
@@ -14,6 +18,7 @@ import com.unrealtrainmod.client.model.VehicleScriptLod;
 import java.util.Map;
 import java.util.function.Predicate;
 import com.unrealtrainmod.client.renderer.instancing.InstancingStats;
+import com.unrealtrainmod.client.renderer.instancing.VehiclePartCulling;
 import com.unrealtrainmod.compat.rtm.script.VehicleScriptManager;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
@@ -37,17 +42,22 @@ public final class TrainModelRenderer {
     private TrainModelRenderer() {}
 
     public static InstancingStats worldStatistics() { return WORLD.statistics(); }
-    public static void resetStatistics() { WORLD.resetStatistics(); }
+    public static void resetWorldQueue() {
+        clearWorld();
+        WORLD.releaseVehicleBuffers();
+        WORLD.resetStatistics();
+    }
 
     /** Running or placed world vehicle: each source owns its part transform, then a script or the static geometry. */
     public static void render(LoadedModel model, VehiclePose vehiclePose, TrainEntity entity, float partialTick,
                               PoseStack pose, int light, Detail detail) {
         if (!model.livery().ready()) return;
-        submitWorld(WORLD, model, vehiclePose, entity, partialTick, pose, light, detail, false,
+        submitWorld(WORLD, model, vehiclePose, entity, partialTick, pose, light, detail, ShadowLevel.SHARED,
                 TrainModelRenderer::submitNativePart, instance -> !instance.model().resident(), Map.of());
     }
 
     public enum PartStatus { DRAWN, PENDING, LIGHT_PENDING, FAILED }
+    public enum ShadowLevel { SHARED, REDUCED, DEDICATED }
 
     @FunctionalInterface
     public interface PartSubmission {
@@ -56,7 +66,7 @@ public final class TrainModelRenderer {
 
     /** Reuses the entity's distance band while resolving readiness and fallback for each part. */
     public static Detail submitWorld(ModelDrawSink queue, LoadedModel model, VehiclePose vehiclePose, TrainEntity entity,
-                                     float partialTick, PoseStack pose, int light, Detail requested, boolean independentShadow,
+                                     float partialTick, PoseStack pose, int light, Detail requested, ShadowLevel shadow,
                                      PartSubmission submitter, Predicate<LoadedModel.Instance> waitForReduced,
                                      Map<LoadedModel.Instance, Detail> previousParts) {
         var stats = queue.statistics();
@@ -66,6 +76,7 @@ public final class TrainModelRenderer {
         queue.lights(lights);
         Detail highest = null;
         boolean forceFull = entity == null || forceFullDetail(entity);
+        boolean independentShadow = shadow != ShadowLevel.SHARED;
         var definition = entity == null ? null : VehicleCatalog.find(entity.getModelId());
         var controls = definition == null ? null : definition.rtmControls();
         int bodyLight = controls != null && controls.interiorLights() && entity.rtmInteriorLight() != 0
@@ -87,7 +98,8 @@ public final class TrainModelRenderer {
                     boolean full = forceFull || liveScript;
                     var previous = instance.irBinding() == null ? previousParts.get(instance) : null;
                     var actual = submitWorldPart(queue, model, instance, vehiclePose, entity, partialTick, pose, partLight,
-                            full ? Detail.FULL : requested, full, submitter, waitForReduced, previous);
+                            full ? Detail.FULL : requested, full, shadow == ShadowLevel.DEDICATED,
+                            submitter, waitForReduced, previous);
                     if (actual == null) continue;
                     if (highest == null || actual.ordinal() > highest.ordinal()) highest = actual;
                     if (body && showLamps) {
@@ -114,7 +126,7 @@ public final class TrainModelRenderer {
 
     private static Detail submitWorldPart(ModelDrawSink queue, LoadedModel model, LoadedModel.Instance instance,
                                           VehiclePose vehiclePose, TrainEntity entity, float partialTick, PoseStack pose,
-                                          int light, Detail requested, boolean forceFull, PartSubmission submitter,
+                                          int light, Detail requested, boolean forceFull, boolean dedicatedShadow, PartSubmission submitter,
                                           Predicate<LoadedModel.Instance> waitForReduced, Detail previous) {
         var script = instance.scriptLod();
         boolean rigid = !instance.hasRenderScript() || script != null && script.captured();
@@ -126,6 +138,12 @@ public final class TrainModelRenderer {
             if (rigid && requested == Detail.REDUCED) {
                 var lod = instance.lod();
                 lod.requestReduction();
+                if (dedicatedShadow) {
+                    var shadow = lod.requestShadow();
+                    if (shadow != null && submitter.submit(instance, Detail.REDUCED, shadow,
+                            () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, shadow))
+                            == PartStatus.DRAWN) return Detail.REDUCED;
+                }
                 var reduced = lod.result();
                 var status = reduced == null ? PartStatus.PENDING : submitter.submit(instance, Detail.REDUCED, reduced,
                         () -> submitRigidPart(queue, model, instance, vehiclePose, entity, partialTick, pose, light, script, reduced));
@@ -187,7 +205,9 @@ public final class TrainModelRenderer {
         }
         if (failed) return PartStatus.FAILED;
         if (!ready) return PartStatus.PENDING;
+        int first = WORLD.partStart();
         draw.run();
+        if (first >= 0) WORLD.finishPart(first, instance, detail);
         return PartStatus.DRAWN;
     }
 
@@ -274,7 +294,8 @@ public final class TrainModelRenderer {
                 ? IrModelRenderer.sampleDistant(model, entity, vehiclePose, partialTick) : null;
         if (reduced != null) {
             reduced.submit(queue, pose, light, irFrame);
-            submitRollsign(queue, instance, reduced.originalGeometry(queue, geometry), entity, pose, light);
+            if (!reduced.dedicatedShadow())
+                submitRollsign(queue, instance, reduced.originalGeometry(queue, geometry), entity, pose, light);
         } else {
             if (script != null) script.submit(queue, pose, light);
             else if (rigidIrParts.isEmpty()) queue.submitGeometry(geometry, instance.rigidParts(), pose, light);
@@ -282,7 +303,8 @@ public final class TrainModelRenderer {
             submitRollsign(queue, instance, script == null ? geometry : script.rollsignGeometry(queue), entity, pose, light);
         }
         if (hasDistantIrParts) IrModelRenderer.submitDistant(queue, instance, irFrame, pose, light, reduced);
-        if (script != null && script.hasPantograph()) script.submitPantograph(queue, pose, light, entity.pantographStep(partialTick));
+        if (script == null) VehicleActionRenderer.submitPantographs(queue, instance, entity, partialTick, pose, light, reduced);
+        else if (script.hasPantograph()) script.submitPantograph(queue, pose, light, entity.pantographStep(partialTick));
     }
 
     private static void submitRollsign(ModelDrawSink queue, LoadedModel.Instance instance, LoadedModel.Geometry geometry,
@@ -331,8 +353,8 @@ public final class TrainModelRenderer {
     /** Exact-name matches include hidden parts; submission never changes source visibility or geometry. */
     public static boolean renderPart(LoadedModel.Instance instance, String name, PoseStack pose,
                                      MultiBufferSource buffers, int light) {
-        if (com.unrealtrainmod.client.compat.iris.IrisCompat.active())
-            return com.unrealtrainmod.client.compat.iris.IrisModelRenderer.renderPart(instance, name, pose, buffers, light);
+        if (IrisCompat.active())
+            return IrisModelRenderer.renderPart(instance, name, pose, buffers, light);
         return submitPart(WORLD, instance, name, pose, light);
     }
 
@@ -349,16 +371,19 @@ public final class TrainModelRenderer {
     public static void onFramePre(RenderFrameEvent.Pre event) {
         clearWorld();
         IrModelRenderer.beginFrame();
-        com.unrealtrainmod.client.compat.iris.IrisModelRenderer.beginFrame();
+        IrisModelRenderer.beginFrame();
     }
 
     public static void onRenderStage(RenderLevelStageEvent event) {
-        if (com.unrealtrainmod.client.compat.iris.IrisCompat.active()) return;
+        if (IrisCompat.active()) return;
         var stage = event.getStage();
         if (stage == RenderLevelStageEvent.Stage.AFTER_SKY || stage == RenderLevelStageEvent.Stage.AFTER_LEVEL) {
             clearWorld();
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_ENTITIES) {
-            WORLD.drawOpaque();
+            try { WORLD.drawOpaque(); }
+            finally { VehicleHiZPotential.endView(); }
+            var stats = WORLD.statistics();
+            if (stats != null) VehiclePartCulling.nativeSubmitted(stats.opaqueGpuCalls());
         } else if (stage == RenderLevelStageEvent.Stage.AFTER_PARTICLES) {
             // Keep the event's active target, including the fabulous particles target.
             WORLD.drawTranslucent();
@@ -372,7 +397,7 @@ public final class TrainModelRenderer {
         com.unrealtrainmod.client.compat.iris.IrisMaterials.clear();
         WORLD.close();
         IrModelRenderer.clear();
-        com.unrealtrainmod.client.compat.iris.IrisModelRenderer.clear();
+        IrisModelRenderer.clear();
         com.unrealtrainmod.client.texture.MaterialTexture.releasePbr();
     }
 

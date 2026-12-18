@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.vehicle;
 
+import com.unrealtrainmod.resource.PackageRegistration;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -18,7 +19,8 @@ public final class VehicleCatalog {
     private VehicleCatalog() {}
 
     public static void register(List<VehicleDefinition> definitions) {
-        var snapshot = List.copyOf(definitions);
+        var snapshot = definitions.stream().filter(model -> PackageRegistration.allows(model.id(), model.config())).toList();
+        if (snapshot.isEmpty() && !definitions.isEmpty()) return;
         var index = snapshot.stream().collect(Collectors.toUnmodifiableMap(VehicleDefinition::id,
                 model -> new Entry(model, VehiclePicking.prepare(model))));
         models = snapshot;

@@ -37,6 +37,12 @@ final class SoundSequencePlayer {
         update(entity, requested, 0, false, false, false, volume, pitch, distanceSquared, enabled);
     }
 
+    /** Script events may start on the first audible tick and retain their own volume and pitch. */
+    void updateScript(TrainEntity entity, boolean looping, boolean start, float volume, float pitch,
+                      double distanceSquared, boolean enabled) {
+        update(entity, looping, 0, !looping, !looping, start, volume, pitch, distanceSquared, enabled);
+    }
+
     /** The server distinguishes held controls from auto-released pulses, even across multiple snapshots. */
     void updateTriggered(TrainEntity entity, boolean requested, long counter, boolean pulse, float volume, float pitch,
                          double distanceSquared, boolean enabled) {

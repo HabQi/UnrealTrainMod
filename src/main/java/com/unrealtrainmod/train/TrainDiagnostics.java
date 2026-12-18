@@ -4,7 +4,6 @@
  */
 package com.unrealtrainmod.train;
 
-import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.network.payload.TrainDebugPayload;
 import com.unrealtrainmod.track.block.TrackBlockManager;
 import com.unrealtrainmod.vehicle.VehicleCatalog;
@@ -41,9 +40,9 @@ public final class TrainDiagnostics {
         bus.addListener(TrainDiagnostics::serverStopped);
     }
 
-    public static void watch(ServerPlayer player, TrainEntity entity) {
-        WATCHERS.put(player, new Target(player.serverLevel(), entity.getUUID()));
-        send(player, lines(player.serverLevel(), entity));
+    public static void watch(ServerPlayer player, UUID vehicle) {
+        WATCHERS.put(player, new Target(player.serverLevel(), vehicle));
+        send(player, lines(player.serverLevel(), vehicle));
     }
 
     public static void stop(ServerPlayer player) {
@@ -65,24 +64,32 @@ public final class TrainDiagnostics {
                 stop(player);
                 continue;
             }
-            if (level.getEntity(target.entity()) instanceof TrainEntity entity) {
-                send(player, lines(level, entity));
-            } else send(player, List.of(Component.translatable(PREFIX + "missing", target.entity().toString())));
+            send(player, lines(level, target.entity()));
         }
     }
 
-    public static List<Component> lines(ServerLevel level, TrainEntity entity) {
+    private static List<Component> lines(ServerLevel level, UUID vehicle) {
         var lines = new ArrayList<Component>();
-        lines.add(Component.translatable(PREFIX + "vehicle", entity.getUUID().toString()));
+        lines.add(Component.translatable(PREFIX + "vehicle", vehicle.toString()));
         try {
             var manager = TrainManager.get(level);
-            var train = manager.knownTrain(entity.getUUID());
+            var train = manager.knownTrain(vehicle);
+            if ((train == null || train.virtual == null) && !manager.memberLoaded(vehicle)) {
+                return List.of(Component.translatable(PREFIX + "missing", vehicle.toString()));
+            }
             if (train == null) return List.of(Component.translatable(PREFIX + "unavailable"));
             var occupancy = manager.occupancy();
             lines.add(Component.translatable(PREFIX + "train", train.id().toString(), train.cars().size()));
             var state = Component.translatable("commands.unrealtrainmod.train.state."
                     + (train.running() ? "running" : train.stopReason().name().toLowerCase(Locale.ROOT)));
-            lines.add(Component.translatable(PREFIX + "state", state, manager.isRestored(train)));
+            if (train.snapshotsComplete() && !manager.isRestored(train)) {
+                long visible = train.cars().stream().filter(car -> manager.memberLoaded(car.entityId())).count();
+                lines.add(visible == 0 ? Component.translatable(PREFIX + "virtual", state)
+                        : Component.translatable("gui.unrealtrainmod.train_map.partial", visible, train.cars().size(), state));
+            } else {
+                lines.add(Component.translatable(PREFIX + "state", state, manager.isRestored(train)));
+                if (!train.snapshotsComplete()) lines.addAll(manager.chunkInfo(train));
+            }
             lines.add(Component.translatable(PREFIX + "speed", number(train.configuredSpeed()), number(train.actualSpeed())));
             var dynamics = train.dynamics();
             lines.add(Component.translatable(PREFIX + "forces", number(dynamics.tractionForce() / 1000),
@@ -96,7 +103,7 @@ public final class TrainDiagnostics {
             lines.add(Component.translatable(PREFIX + "window", number(train.progress()),
                     number(train.route() == null ? 0 : train.route().getLength()), train.routeDirty(),
                     train.window() != null && train.window().refreshRequested()));
-            var member = train.member(entity.getUUID());
+            var member = train.member(vehicle);
             lines.add(Component.translatable(PREFIX + "orientation", member.reversed()));
             var anchor = member.anchor();
             if (anchor != null) lines.add(Component.translatable(PREFIX + "anchor", anchor.segmentId().toString(),

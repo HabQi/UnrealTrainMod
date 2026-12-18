@@ -41,6 +41,9 @@ final class NativeCrossoverMeshes implements AutoCloseable {
     }
 
     FixedGeometry bakeFixed() {
+        return bakeFixed(null);
+    }
+    private FixedGeometry bakeFixed(Map<Long, TurnoutParts> rigid) {
         var fixed = new LinkedHashMap<String,IndexedMesh>();
         var kept = new ArrayList<NativeCrossoverLayout.Sleeper>();
         var output = new RailMeshAccumulator(layout.origin()); var position = new Vector3f(); var normal = new Vector3f();
@@ -58,7 +61,8 @@ final class NativeCrossoverMeshes implements AutoCloseable {
                 kept.add(sleeper);
                 var transform = new Matrix4f().translation((float)center.x(),(float)center.y(),(float)center.z())
                         .rotateY((float)sleeper.yaw()).translate(0,0,(float)(-.25*scale)).scale((float)scale);
-                for (var source : parts) NativeTurnoutMeshes.append(output,source,source.mesh(),transform,position,normal);
+                for (var source : parts) if (!capture(rigid, source, transform))
+                    NativeTurnoutMeshes.append(output,source,source.mesh(),transform,position,normal);
             }
             if (stage != null) { stage.value("sourceInstances",layout.sleepers().size()); stage.value("keptInstances",kept.size()); stage.value("removedInstances",layout.sleepers().size()-kept.size()); }
             fixed.put("sleepers",NativeTurnoutMeshes.concatenate(output.finish().batches().stream().map(RailTrackMeshData.Batch::mesh).toList()));
@@ -72,6 +76,7 @@ final class NativeCrossoverMeshes implements AutoCloseable {
                 var transform = part.transform(zero,layout.scale());
                 for (var source : parts) {
                     var mesh = NativeDiamondRenderState.mesh(part,source);
+                    if (mesh == source.mesh() && capture(rigid, source, transform)) continue;
                     NativeTurnoutMeshes.append(target,source,mesh,transform,position,normal);
                 }
             }
@@ -103,21 +108,35 @@ final class NativeCrossoverMeshes implements AutoCloseable {
     private final Key key;
     private final Shared shared;
     private final Map<String,List<Source>> sources = new LinkedHashMap<>();
-    private final Map<Long,RailTrackMeshData> chunks = new LinkedHashMap<>();
+    private final Map<Long,TrackPreparation.Mesh> chunks = new LinkedHashMap<>();
     private boolean closed;
     NativeCrossoverMeshes(NativeCrossoverLayout layout, ClientRailModelManager.Model model) {
         this(layout, NativeTurnoutModels.sources(model.parts()));
     }
     NativeCrossoverMeshes(NativeCrossoverLayout layout, Map<String,List<Source>> originals) {
+        this(layout, originals, true);
+    }
+
+    static Map<Long, TrackPreparation.Mesh> distantChunks(NativeCrossoverLayout layout, Map<String,List<Source>> originals) {
+        if (originals.isEmpty()) return Map.of();
+        try (var meshes = new NativeCrossoverMeshes(layout, originals, false)) {
+            meshes.prepareChunks();
+            return meshes.chunkData();
+        }
+    }
+
+    private NativeCrossoverMeshes(NativeCrossoverLayout layout, Map<String,List<Source>> originals, boolean moving) {
         this.originals = originals;
+        this.layout = layout;
         // All R11 parts in a tier share one atlas, including joined blades and clipped fixed chunks.
         texture = originals.get("railL").getFirst().texture();
+        if (!moving) { key = null; shared = null; return; }
         var names = new HashSet<String>();
         layout.sleepers().forEach(part -> names.add(part.name())); layout.fixedParts().forEach(part -> names.add(part.name()));
         names.addAll(List.of("railL","railR","L1","R1"));
         var resources = originals.entrySet().stream().filter(entry -> names.contains(entry.getKey()))
                 .sorted(Map.Entry.comparingByKey()).flatMap(entry -> entry.getValue().stream()).toList();
-        this.layout = layout; key = new Key(layout.kind(),layout.scale(),layout.paths(),layout.fixedRails(),layout.connections(),layout.fixedParts(),layout.sleepers(),resources);
+        key = new Key(layout.kind(),layout.scale(),layout.paths(),layout.fixedRails(),layout.connections(),layout.fixedParts(),layout.sleepers(),resources);
         Shared cached;
         synchronized (SHAPES) {
             cached = SHAPES.get(key);
@@ -137,7 +156,7 @@ final class NativeCrossoverMeshes implements AutoCloseable {
         } catch (RuntimeException | Error failure) { close(); throw failure; }
     }
     Map<String,List<Source>> sources() { return sources; }
-    Map<Long,RailTrackMeshData> chunkData() { return Map.copyOf(chunks); }
+    Map<Long,TrackPreparation.Mesh> chunkData() { return Map.copyOf(chunks); }
     Map<String, IndexedMesh> blades() { return shared.blades; }
     private static String bladeName(int control, int part) { return "crossover_blade_"+control+"_part_"+part; }
     Map<String,NativeTurnoutLayout> switches() {
@@ -154,9 +173,6 @@ final class NativeCrossoverMeshes implements AutoCloseable {
             result.put(name,new NativeTurnoutLayout(core.origin(),core.scale(),parts,0));
         }
         return result;
-    }
-    RailTrackMeshData build(long chunk) {
-        return chunks.getOrDefault(chunk,new RailTrackMeshData(chunkOrigin(chunk),new TrackMeshData.Bounds(0,0,0,0,0,0),List.of()));
     }
 
     RailTrackMeshData buildWhole() {
@@ -237,7 +253,27 @@ final class NativeCrossoverMeshes implements AutoCloseable {
     }
     /** World models need chunk ownership; whole-model icons do not. */
     void prepareChunks() {
-        chunks.putAll(partition(bakeFixed().meshes(), "ChunkClipping"));
+        var rigid = new LinkedHashMap<Long, TurnoutParts>();
+        var residual = partition(bakeFixed(TurnoutParts.ENABLED ? rigid : null).meshes(), "ChunkClipping");
+        residual.forEach((key, data) -> chunks.put(key, new TrackPreparation.Mesh(null, null, data)));
+        rigid.forEach((key, parts) -> {
+            var data = residual.get(key);
+            if (data == null) data = new RailMeshAccumulator(chunkOrigin(key)).finish();
+            chunks.put(key, parts.finish(data));
+        });
+    }
+
+    private boolean capture(Map<Long, TurnoutParts> rigid, Source source, Matrix4f local) {
+        if (rigid == null || source.doubleSided() || !source.texture().equals(texture)) return false;
+        // The clipping path uses a white atlas. Preserve it for coloured or boundary-crossing sources.
+        for (int color : source.mesh().colors()) if (color != -1) return false;
+        var key = NativeTurnoutMeshes.singleChunk(layout.origin(), local, source);
+        if (key == null) return false;
+        var base = chunkOrigin(key);
+        var origin = layout.origin();
+        var matrix = new Matrix4f(local).translateLocal((float)(origin.x()-base.x()),
+                (float)(origin.y()-base.y()), (float)(origin.z()-base.z()));
+        return rigid.computeIfAbsent(key, ignored -> new TurnoutParts()).capture(source, matrix);
     }
 
     private Map<Long,RailTrackMeshData> partition(Map<String,IndexedMesh> groups, String label) {
@@ -329,6 +365,6 @@ final class NativeCrossoverMeshes implements AutoCloseable {
         if (closed) return; closed = true;
         for (var group : sources.values()) for (var source : group) NativeTurnoutModels.release(source);
         sources.clear(); chunks.clear();
-        synchronized (SHAPES) { if (--shared.references == 0) SHAPES.remove(key); }
+        if (shared != null) synchronized (SHAPES) { if (--shared.references == 0) SHAPES.remove(key); }
     }
 }

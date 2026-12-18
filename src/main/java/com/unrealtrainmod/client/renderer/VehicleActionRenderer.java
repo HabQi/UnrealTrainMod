@@ -6,23 +6,23 @@ package com.unrealtrainmod.client.renderer;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.unrealtrainmod.client.model.LoadedModel;
+import com.unrealtrainmod.client.model.VehicleLod;
 import com.unrealtrainmod.compat.rtm.script.ScriptDiagnostics;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.vehicle.VehicleAction;
 import com.unrealtrainmod.vehicle.VehicleDoor;
 import com.unrealtrainmod.vehicle.VehiclePartRole;
-import java.util.List;
 import org.joml.Quaternionf;
 
 /**
- * Draws RTM {@code door_left}/{@code door_right} actions on the body. Progress comes from the vehicle
+ * Draws configured doors and pantographs. Progress comes from the vehicle
  * instance, while the action definition and part selections are shared by the model source.
  */
 public final class VehicleActionRenderer {
     private VehicleActionRenderer() {}
 
     /**
-     * @param scriptOwnsBody the body renderer took over this model instance and already drew the door objects,
+     * @param scriptOwnsBody the body renderer took over this model instance and already drew the moving objects,
      *                       so the configured actions must not submit them a second time
      */
     public static void submit(ModelDrawSink queue, LoadedModel.Instance instance, TrainEntity entity,
@@ -31,31 +31,36 @@ public final class VehicleActionRenderer {
         if (definition.role() != VehiclePartRole.BODY) return;
         var actions = definition.actions();
         if (actions.isEmpty()) return;
-        var source = instance.model();
-        String model = definition.source().model().toString();
         if (scriptOwnsBody) {
-            // The script draws the whole body, including any parts that also appear in door actions.
-            ScriptDiagnostics.actionIgnoredForScript(model);
+            ScriptDiagnostics.actionIgnoredForScript(definition.source().model().toString());
             return;
         }
-        submitSide(queue, source, model, actions.doors(VehicleDoor.LEFT),
-                movement(entity, VehicleDoor.LEFT, partialTick), pose, light);
-        submitSide(queue, source, model, actions.doors(VehicleDoor.RIGHT),
-                movement(entity, VehicleDoor.RIGHT, partialTick), pose, light);
+        submitDoors(queue, instance, entity, VehicleDoor.LEFT, partialTick, pose, light);
+        submitDoors(queue, instance, entity, VehicleDoor.RIGHT, partialTick, pose, light);
+        submitPantographs(queue, instance, entity, partialTick, pose, light, null);
     }
 
-    private static float movement(TrainEntity entity, VehicleDoor side, float partialTick) {
-        return entity == null ? 0.0f : entity.doorMovement(side, partialTick);
+    static void submitPantographs(ModelDrawSink queue, LoadedModel.Instance instance, TrainEntity entity,
+                                   float partialTick, PoseStack pose, int light, VehicleLod.Result reduced) {
+        var actions = instance.definition().actions().pantographs();
+        if (actions.isEmpty()) return;
+        // RTM authors the mesh raised. The configured transforms fold it down to the rest pose.
+        float fold = entity == null ? 1 : 1 - entity.pantographMovement(partialTick);
+        float move = sigmoid(fold);
+        for (var action : actions) submitAction(queue, instance, action, move, pose, light, reduced);
     }
 
-    private static void submitSide(ModelDrawSink queue, LoadedModel.Source source, String model, List<VehicleAction> actions,
-                                   float progress, PoseStack pose, int light) {
-        float move = sigmoid(progress);
-        for (var action : actions) submitAction(queue, source, model, action, move, pose, light);
+    private static void submitDoors(ModelDrawSink queue, LoadedModel.Instance instance, TrainEntity entity,
+                                    VehicleDoor side, float partialTick, PoseStack pose, int light) {
+        var actions = instance.definition().actions().doors(side);
+        if (actions.isEmpty()) return;
+        float move = entity == null ? 0 : sigmoid(entity.doorMovement(side, partialTick));
+        for (var action : actions) submitAction(queue, instance, action, move, pose, light, null);
     }
 
-    private static void submitAction(ModelDrawSink queue, LoadedModel.Source source, String model, VehicleAction action,
-                                     float move, PoseStack pose, int light) {
+    private static void submitAction(ModelDrawSink queue, LoadedModel.Instance instance, VehicleAction action,
+                                     float move, PoseStack pose, int light, VehicleLod.Result reduced) {
+        var source = instance.model();
         var pivot = action.pivot();
         pose.pushPose();
         try {
@@ -69,10 +74,14 @@ public final class VehicleActionRenderer {
             }
             pose.translate(-pivot.x(), -pivot.y(), -pivot.z());
             var prepared = source.actionSelections().get(action);
-            if (!prepared.selection().batches().isEmpty()) queue.submitGeometry(source, prepared.selection(), pose, light);
-            for (String name : prepared.missingNames()) ScriptDiagnostics.missingActionPart(model, name);
+            if (!prepared.selection().batches().isEmpty()) {
+                if (reduced == null) queue.submitGeometry(source, prepared.selection(), pose, light);
+                else reduced.submitOriginal(queue, source, prepared.selection(), pose.last(), light, SurfaceLighting.NONE);
+            }
+            for (String name : prepared.missingNames())
+                ScriptDiagnostics.missingActionPart(instance.definition().source().model().toString(), name);
             // Child actions inherit the parent pivot and movement, matching the legacy renderer.
-            for (var child : action.children()) submitAction(queue, source, model, child, move, pose, light);
+            for (var child : action.children()) submitAction(queue, instance, child, move, pose, light, reduced);
         } finally {
             pose.popPose();
         }

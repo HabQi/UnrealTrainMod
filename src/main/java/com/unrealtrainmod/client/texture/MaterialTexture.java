@@ -51,9 +51,7 @@ public final class MaterialTexture extends AbstractTexture {
     private boolean pending, uploadFailed, restoreFailed;
     private int uploadRow, generation;
     private int readers;
-    private boolean previewOnly;
-    private ModelUploads.Task previewTask;
-    private long previewFrame;
+    private final ModelUploads.Request request = new ModelUploads.Request();
     private GpuResidency.Reservation reservation;
 
     private void allocate(int texture) {
@@ -66,8 +64,8 @@ public final class MaterialTexture extends AbstractTexture {
     private void publishStorage() {
         reservation.close();
         reservation = null;
-        previewTask = null;
-        GpuResidency.uploadedTexture(this, group, (long)width * height * 4, this::releaseId, previewOnly);
+        request.finished();
+        GpuResidency.uploadedTexture(this, group, (long)width * height * 4, this::releaseId, request.previewOnly());
     }
 
     public MaterialTexture(PreparedTexture prepared) {
@@ -208,23 +206,15 @@ public final class MaterialTexture extends AbstractTexture {
     public boolean requestReady() { return requestReady(false); }
 
     private boolean requestReady(boolean preview) {
-        if (preview) previewFrame = ModelUploads.frame();
-        if (previewOnly && !preview) {
-            if (previewTask != null) ModelUploads.promote(previewTask);
-            previewTask = null;
-            previewOnly = false;
-            GpuResidency.worldUse(this, false);
-        } else GpuResidency.used(this);
-        if (material != null) material.used();
+        request.touch(this, preview, false);
         if (uploaded || uploadFailed) return true;
         if (!pending) {
             if (!requestPixels()) return false;
             pending = true;
             int version = generation;
-            previewOnly = preview;
-            ModelUploads.Task task = () -> {
+            request.enqueue(() -> {
                 if (version != generation || !OWNED.contains(this)) return true;
-                if (previewOnly && previewFrame < ModelUploads.frame() - 1) {
+                if (request.abandoned()) {
                     releaseId();
                     return true;
                 }
@@ -244,9 +234,7 @@ public final class MaterialTexture extends AbstractTexture {
                     org.slf4j.LoggerFactory.getLogger(MaterialTexture.class).warn("Cannot stage model texture; using standard upload", exception);
                 }
                 return true;
-            };
-            if (preview) { previewTask = task; ModelUploads.enqueuePreview(task); }
-            else ModelUploads.enqueue(task);
+            });
         }
         return false;
     }
@@ -285,7 +273,6 @@ public final class MaterialTexture extends AbstractTexture {
             }
         }
         GpuResidency.used(this);
-        if (material != null) material.used();
         return texture;
     }
 
@@ -303,7 +290,7 @@ public final class MaterialTexture extends AbstractTexture {
         if (reservation != null) { reservation.close(); reservation = null; }
         GpuResidency.released(this);
         uploaded = pending = false;
-        previewTask = null; previewOnly = false;
+        request.reset();
         uploadRow = 0; generation++;
         super.releaseId();
     }

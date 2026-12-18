@@ -26,6 +26,7 @@ import org.lwjgl.opengl.GL11;
 import org.lwjgl.opengl.GL15;
 import org.lwjgl.opengl.GL31;
 import org.lwjgl.opengl.GL33;
+import org.lwjgl.opengl.GL43;
 import org.lwjgl.system.MemoryUtil;
 
 /** Shared static vertices and canonical indices; only sorted triangle indices change during a scene. */
@@ -255,6 +256,8 @@ public final class GpuModel implements AutoCloseable {
         private final RangeVertexBuffer buffer;
         private int[] sorted = new int[0];
         private int sortedCount;
+        private int streamBuffer;
+        private long streamOffset;
         private ByteBuffer staging;
 
         private Mesh(RangeVertexBuffer buffer) {
@@ -294,10 +297,44 @@ public final class GpuModel implements AutoCloseable {
             buffer.draw();
         }
 
+        /** Canonical index buffer without per-instance VAO attributes. */
+        public void bindIndexedSource() {
+            buffer.bindIndices(false);
+        }
+
+        public void drawRailInstances(int indices, int instances) {
+            GL31.glDrawElementsInstanced(GL11.GL_TRIANGLES, indices, GL11.GL_UNSIGNED_INT, 0L, instances);
+        }
+
         /** The queue releases instance-buffer references once per mesh at the end of the opaque pass. */
         public void drawInstanced(int firstIndex, int count, int instanceBuffer, long instanceOffset,
                                   int instanceCount, int[] attributes) {
+            bindInstances(instanceBuffer, instanceOffset, attributes);
+            GL31.glDrawElementsInstanced(GL11.GL_TRIANGLES, count, GL11.GL_UNSIGNED_INT,
+                    (long)firstIndex * Integer.BYTES, instanceCount);
+        }
+
+        /** The vehicle queue owns the current VAO and reserves binding zero for static vertex data. */
+        public void bindStreamGeometry() {
+            GL43.glBindVertexBuffer(0, buffer.staticVertexBuffer, 0L, StaticModelShader.FORMAT.getVertexSize());
+            GlStateManager._glBindBuffer(GL15.GL_ELEMENT_ARRAY_BUFFER, buffer.canonicalIndexBuffer);
+        }
+
+        /** Returns true when the per-mesh VAO needed new pointers. */
+        public boolean bindInstanceStream(int instanceBuffer, long instanceOffset, int[] attributes) {
+            if (streamBuffer == instanceBuffer && streamOffset == instanceOffset && buffer.instanceAttributes == attributes) {
+                buffer.bindInstanced(attributes);
+                return false;
+            }
+            bindInstances(instanceBuffer, instanceOffset, attributes);
+            streamBuffer = instanceBuffer;
+            streamOffset = instanceOffset;
+            return true;
+        }
+
+        public void bindInstances(int instanceBuffer, long instanceOffset, int[] attributes) {
             RenderSystem.assertOnRenderThread();
+            streamBuffer = 0;
             buffer.bindInstanced(attributes);
             GlStateManager._glBindBuffer(GL15.GL_ARRAY_BUFFER, instanceBuffer);
             for (int column = 0; column < 4; column++) {
@@ -310,13 +347,11 @@ public final class GpuModel implements AutoCloseable {
             }
             GlStateManager._vertexAttribIPointer(attributes[7], 2, GL11.GL_UNSIGNED_SHORT,
                     InstanceBuffer.STRIDE, instanceOffset + InstanceBuffer.LIGHT_OFFSET);
-            // GL 3.3 has no base-instance draw; the batch offset lives in the attribute pointers.
-            GL31.glDrawElementsInstanced(GL11.GL_TRIANGLES, count, GL11.GL_UNSIGNED_INT,
-                    (long)firstIndex * Integer.BYTES, instanceCount);
         }
 
         public void releaseInstanceBuffer() {
             RenderSystem.assertOnRenderThread();
+            streamBuffer = 0;
             buffer.releaseInstanceBuffer();
         }
 

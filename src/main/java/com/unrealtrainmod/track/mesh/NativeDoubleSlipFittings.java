@@ -15,8 +15,6 @@ import static com.unrealtrainmod.track.mesh.NativeRailCurve.dot;
 
 /** Authored r11 fittings and the space their baked mesh must leave around the movable rails. */
 public record NativeDoubleSlipFittings(List<Placement> parts) {
-    private static final double SLEEPER_PITCH = NativeDiamondLayout.ORDINARY_PERIOD/3;
-    private static final double BED_PERIOD = 4*SLEEPER_PITCH;
     // The r11 support fasteners span ±0.894324 m, inside the wider concrete ends.
     private static final double FASTENER_HALF_WIDTH = .895;
     private static final double SLEEPER_OVERLAP_OFFSET = .002;
@@ -134,27 +132,30 @@ public record NativeDoubleSlipFittings(List<Placement> parts) {
                 var retained = rows.get(index);
                 double center = NativeDiamondLayout.ordinarySleeperCenter(path,retained.station(),retained.yaw(),direction,scale);
                 if (direction*(center-joint) < extent) continue;
-                int count = 1+(int)Math.floor((direction*(end-center)-SLEEPER_PITCH*scale)/period);
-                if (count <= 0) break;
+                double start = center - direction * period / 2;
+                double available = direction * (end - start);
+                if (available < .75 * scale) break;
                 var replaced = rows.get(index+direction);
                 double candidate = NativeDiamondLayout.ordinarySleeperCenter(path,replaced.station(),replaced.yaw(),direction,scale);
                 if (!NativeDiamondLayout.separate(NativeDiamondLayout.moduleFootprint(path,candidate,FASTENER_HALF_WIDTH,scale),
                         otherFasteners,core)) continue;
 
                 // Start one two-sleeper group earlier, keeping the transition module clear of the frog.
-                var run = new ArrayList<Placement>(count);
-                for (int group = 0; group < count; group++) {
-                    double station = center+direction*group*period;
-                    var full = NativeDiamondLayout.moduleFootprint(path,station,fullWidth,scale);
-                    var fasteners = NativeDiamondLayout.moduleFootprint(path,station,FASTENER_HALF_WIDTH,scale);
+                var groups = NativeTurnoutEnds.supports(available, scale);
+                var run = new ArrayList<Placement>(groups.size());
+                for (var group : groups) {
+                    double station = start + direction * group.center();
+                    if (direction * (station - joint) < group.halfLength() * scale) break;
+                    var full = NativeDiamondLayout.moduleFootprint(path,station,fullWidth,group.halfLength(),scale);
+                    var fasteners = NativeDiamondLayout.moduleFootprint(path,station,FASTENER_HALF_WIDTH,group.halfLength(),scale);
                     if (core.stream().anyMatch(full::intersects) || otherFasteners.stream().anyMatch(fasteners::intersects)) break;
                     var pose = path.at(station);
                     var point = pose.position();
                     if (otherSleepers.stream().anyMatch(full::intersects))
                         point = new TrackVector(point.x(),point.y()-SLEEPER_OVERLAP_OFFSET,point.z());
-                    run.add(new Placement(place("sleeper_support",point,NativeDoubleSlipLayout.yaw(pose.tangent()),0),1,null));
+                    run.add(new Placement(place(group.name(),point,NativeDoubleSlipLayout.yaw(pose.tangent()),group.pivot()),1,null));
                 }
-                if (run.size() != count) continue;
+                if (run.size() != groups.size()) continue;
                 parts.addAll(run);
                 if (direction < 0) first = index;
                 else last = index;
@@ -181,13 +182,11 @@ public record NativeDoubleSlipFittings(List<Placement> parts) {
     }
 
     private static void beds(List<Placement> parts, List<TrackGeometry> route, double drop, double scale) {
-        double pitch = BED_PERIOD*scale;
         double length = route.stream().mapToDouble(TrackGeometry::getLength).sum();
-        for (int index = 0; index*pitch < length-1e-5*scale; index++) {
-            var span = new BedSpan(route,index*pitch,drop);
-            String name = "ballast0"+(1+index%4);
+        NativeTurnoutEnds.beds(length, scale, (name, station) -> {
+            var span = new BedSpan(route,station,drop);
             parts.add(new Placement(place(name,span.sample(0).position(),0,0),1,span));
-        }
+        });
     }
 
     private static NativeDiamondLayout.Part place(String name, TrackVector center, double yaw, double localZ) {

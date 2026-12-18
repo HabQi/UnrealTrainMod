@@ -18,6 +18,7 @@ import net.minecraft.client.renderer.RenderType;
 final class TrackRenderTypes extends RenderStateShard {
     private record TextureKey(ResourceLocation texture, boolean doubleSided) {}
     private static final Map<TextureKey, RenderType> TEXTURED = new HashMap<>();
+    private static final Map<TextureKey, RenderType> RAIL_INSTANCES = new HashMap<>();
     private record PartKey(ResourceLocation texture, boolean doubleSided, boolean instanced) {}
     private static final Map<PartKey, RenderType> PARTS = new HashMap<>();
 
@@ -35,16 +36,22 @@ final class TrackRenderTypes extends RenderStateShard {
     }
 
     static RenderType textured(ResourceLocation texture, boolean doubleSided) {
-        return TEXTURED.computeIfAbsent(new TextureKey(texture, doubleSided), key -> RenderType.create(
-                "utm_rail_model", DefaultVertexFormat.NEW_ENTITY, VertexFormat.Mode.TRIANGLES, 1536, false, false,
-                RenderType.CompositeState.builder().setShaderState(RENDERTYPE_ENTITY_CUTOUT_SHADER)
+        return textured(texture, doubleSided, false);
+    }
+
+    static RenderType textured(ResourceLocation texture, boolean doubleSided, boolean instances) {
+        return (instances ? RAIL_INSTANCES : TEXTURED).computeIfAbsent(new TextureKey(texture, doubleSided), key -> RenderType.create(
+                instances ? "utm_rail_instances" : "utm_rail_model", instances ? StaticModelShader.FORMAT : DefaultVertexFormat.NEW_ENTITY,
+                VertexFormat.Mode.TRIANGLES, 1536, false, false, RenderType.CompositeState.builder()
+                        .setShaderState(instances ? new ShaderStateShard(RailInstanceShader::shader)
+                                : new ShaderStateShard(RailInstanceShader::staticShader))
                         .setTextureState(new TextureStateShard(texture, false, false))
                         .setTransparencyState(NO_TRANSPARENCY).setDepthTestState(LEQUAL_DEPTH_TEST)
                         .setWriteMaskState(COLOR_DEPTH_WRITE).setCullState(doubleSided ? NO_CULL : CULL)
                         .setLightmapState(LIGHTMAP).setOverlayState(OVERLAY).createCompositeState(false)));
     }
 
-    static void clearTextures() { TEXTURED.clear(); PARTS.clear(); }
+    static void clearTextures() { TEXTURED.clear(); RAIL_INSTANCES.clear(); PARTS.clear(); }
     static final RenderType MORPH = RenderType.create("utm_turnout_leaf", TrackMorphShader.FORMAT,
             VertexFormat.Mode.QUADS, 1536, false, false, RenderType.CompositeState.builder()
                     .setShaderState(new ShaderStateShard(TrackMorphShader::shader)).setLightmapState(LIGHTMAP)
@@ -61,14 +68,19 @@ final class TrackRenderTypes extends RenderStateShard {
                     .setCullState(CULL).createCompositeState(false));
 
     // Use the main world target in Fabulous graphics too; the later item target is cleared by vanilla.
-    static final RenderType PREVIEW = RenderType.create("utm_track_preview", DefaultVertexFormat.POSITION_COLOR_NORMAL,
-            VertexFormat.Mode.LINES, 4096, false, false, RenderType.CompositeState.builder()
-                    .setShaderState(RENDERTYPE_LINES_SHADER)
-                    .setLineState(new LineStateShard(OptionalDouble.of(2)))
-                    .setTransparencyState(NO_TRANSPARENCY)
-                    .setDepthTestState(LEQUAL_DEPTH_TEST)
-                    .setWriteMaskState(COLOR_WRITE)
-                    .setCullState(NO_CULL).createCompositeState(false));
+    static final RenderType PREVIEW = previewLines("utm_track_preview", 2);
+    static final RenderType HANDLES = previewLines("utm_track_handles", 3);
+
+    private static RenderType previewLines(String name, double width) {
+        return RenderType.create(name, DefaultVertexFormat.POSITION_COLOR_NORMAL,
+                VertexFormat.Mode.LINES, 4096, false, false, RenderType.CompositeState.builder()
+                        .setShaderState(RENDERTYPE_LINES_SHADER)
+                        .setLineState(new LineStateShard(OptionalDouble.of(width)))
+                        .setTransparencyState(NO_TRANSPARENCY)
+                        .setDepthTestState(LEQUAL_DEPTH_TEST)
+                        .setWriteMaskState(COLOR_WRITE)
+                        .setCullState(NO_CULL).createCompositeState(false));
+    }
 
     private TrackRenderTypes() { super("utm_track", () -> {}, () -> {}); }
 }

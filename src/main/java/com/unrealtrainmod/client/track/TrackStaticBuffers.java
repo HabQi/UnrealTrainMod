@@ -25,6 +25,9 @@ import com.unrealtrainmod.client.compat.iris.IrisRenderStats;
 import com.unrealtrainmod.client.compat.iris.IrisRenderTypes;
 import com.unrealtrainmod.model.IndexedMesh;
 import com.unrealtrainmod.track.geometry.TrackVector;
+import com.unrealtrainmod.track.mesh.RailInstanceLayout;
+import com.unrealtrainmod.track.mesh.RailMeshAccumulator;
+import com.unrealtrainmod.track.mesh.RailTrackMeshBuilder;
 import com.unrealtrainmod.track.mesh.RailTrackMeshData;
 import com.unrealtrainmod.track.mesh.TrackMeshData;
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap;
@@ -44,15 +47,18 @@ import org.joml.Vector3f;
 /** Region/material pages with source-local visibility and transactional replacement of range views. */
 final class TrackStaticBuffers implements AutoCloseable {
     static final TrackStaticBuffers WORLD = new TrackStaticBuffers(false);
-    private static final int MAX_REFERENCES = 262_143;
+    static final int MAX_REFERENCES = 262_143;
+    private static final int[] TURNOUT_RETENTION_SECONDS = {10, 15, 30};
     private static final int[] QUAD_INDICES = {0, 1, 2, 2, 3, 0};
     private static final int[] IRIS_CORNERS = {0, 1, 2, 0, 2, 3};
 
-    private record Key(long chunk, RenderType type, int source, int structure, TrackStaticMesh.PageDomain domain, int slot) {}
-    record Range(Page page, int first, int count, int storedVertices, long sourceChunk) {}
+    private record Key(long chunk, RenderType type, int source, int structure, TrackStaticMesh.PageDomain domain, int slot, RailPageSource instances) {}
+    record Range(Page page, int first, int count, int storedVertices, long sourceChunk, RailInstanceLayout.Batch batch) {}
 
     static final class Page implements AutoCloseable {
         final TrackPageBuffer buffer;
+        final RailPageSource instances;
+        final RailInstanceBuffer poses;
         final TrackLightBuffer light;
         final RenderType type;
         final TrackVector origin;
@@ -61,10 +67,13 @@ final class TrackStaticBuffers implements AutoCloseable {
         final long chunk;
         final boolean regional;
         final int source, structure, vertexBytes, indexBytes;
+        final int[] turnoutBytes;
         final TrackStaticMesh.PageDomain domain;
         long requested;
         Page(Group group, int vertexBytes, int indexBytes,
-             TrackPageBuffer buffer, TrackLightBuffer light) {
+             TrackPageBuffer buffer, TrackLightBuffer light, RailInstanceBuffer poses, PreparedPage prepared) {
+            this.instances = group.key.instances();
+            this.poses = poses;
             regional = group.regional;
             this.buffer = buffer;
             this.light = light;
@@ -76,45 +85,100 @@ final class TrackStaticBuffers implements AutoCloseable {
             domain = group.key.domain();
             this.vertexBytes = vertexBytes;
             this.indexBytes = indexBytes;
+            turnoutBytes = domain.nativeFixed() ? new int[NativeTurnoutStats.IDS.size()] : null;
+            if (turnoutBytes != null) {
+                // Stored samples follow vertices on static pages and full modules on instance pages.
+                // Keep ownership after the source parts are replaced, including during a page rebuild.
+                var last = prepared.fragments.getLast();
+                int indexStride = indexBytes / (last.first() + last.count());
+                for (var fragment : prepared.fragments) {
+                    var mesh = (RailTrackGpuMesh)fragment.part().owner;
+                    int bytes = (int)(((long)vertexBytes + light.byteSize()) * fragment.stored() / prepared.samples.length);
+                    turnoutBytes[mesh.turnoutIndex] += bytes + fragment.count() * indexStride;
+                }
+            }
         }
         long byteSize() { return (long)vertexBytes + indexBytes + light.byteSize(); }
         @Override public void close() {
-            try { light.close(); }
-            finally { buffer.close(); }
+            try {
+                if (poses != null) poses.close();
+                else buffer.close();
+            } finally { light.close(); }
         }
     }
 
-    private static final class Part {
+    static final class Part {
         final TrackStaticMesh owner;
         final long sourceChunk;
         final Group group;
         final IndexedMesh rail;
+        final RailInstanceLayout.Batch batch;
+        private final FloatArrayList placed;
+        private int module = -1;
+        private RailMeshAccumulator.VertexWriter writer;
         final TrackMeshData nativeData;
         final int[] nativeTriangles;
         List<Range> ranges = List.of();
+        // Only world turnout candidates can own a second representation while switching.
+        Part alternate;
+        RenderType staticType;
+        long lastUsed;
+        boolean instanced() { return group.key.instances() != null; }
+        boolean usable() {
+            var source = group.key.instances();
+            return !ranges.isEmpty() && (source == null || (source.ready && source.fallback == null));
+        }
+        long region() { return group.key.chunk(); }
+        Part variant(boolean compact) { return instanced() == compact ? this : alternate; }
         private int normalFace = -1;
         private final Vector3f normal = new Vector3f();
         private float nx, ny, nz;
-        Part(TrackStaticMesh owner, Group group, IndexedMesh rail, TrackMeshData nativeData, int[] nativeTriangles) {
+        Part(TrackStaticMesh owner, Group group, IndexedMesh rail, TrackMeshData nativeData, int[] nativeTriangles,
+             RailInstanceLayout.Batch batch) {
             this.owner = owner; sourceChunk = chunkOf(owner); this.group = group; this.rail = rail; this.nativeData = nativeData;
             this.nativeTriangles = nativeTriangles;
+            this.batch = batch;
+            staticType = group.key.type();
+            placed = batch == null ? null : new FloatArrayList(8);
         }
         int count() {
+            if (batch != null) return Math.multiplyExact(rail.indices().length, batch.layout().placements().size());
             if (rail != null) return rail.indices().length;
             return nativeTriangles == null ? nativeData.vertexCount() / 4 * 6 : nativeTriangles.length;
         }
         int index(int reference, boolean iris) {
+            if (batch != null) {
+                int[] indices = rail.indices();
+                return reference / indices.length * rail.colors().length + indices[reference % indices.length];
+            }
             if (rail != null) return rail.indices()[reference];
             if (nativeTriangles != null) return nativeTriangles[reference];
             return reference / 6 * 4 + (iris ? IRIS_CORNERS : QUAD_INDICES)[reference % 6];
         }
+        // Only the track worker reads this scratch space. The static fallback uses the same writer.
+        private float[] position(int placement, int index) {
+            if (module != placement) {
+                module = placement;
+                writer = RailTrackMeshBuilder.moduleWriter(batch, placement);
+            }
+            placed.clear();
+            writer.write(index, placed);
+            return placed.elements();
+        }
+
         void collect(int vertex, boolean iris, TrackVector origin, FloatArrayList output, IntArrayList colors, LongArrayList samples) {
             double x, y, z;
             float u, v;
             int color;
             if (rail != null) {
-                int i = vertex * 8;
                 float[] vertices = rail.vertices();
+                int i = vertex * 8;
+                if (batch != null) {
+                    int placement = vertex / rail.colors().length;
+                    vertex %= rail.colors().length;
+                    vertices = position(placement, vertex);
+                    i = 0;
+                }
                 x = vertices[i]; y = vertices[i + 1]; z = vertices[i + 2];
                 u = vertices[i + 3]; v = vertices[i + 4];
                 nx = vertices[i + 5]; ny = vertices[i + 6]; nz = vertices[i + 7];
@@ -141,7 +205,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
     }
 
-    private static final class Group implements AutoCloseable {
+    private static final class Group implements AutoCloseable, GpuResidency.TrackPage {
         final Key key;
         final TrackVector origin;
         final List<Part> parts = new ArrayList<>();
@@ -156,6 +220,16 @@ final class TrackStaticBuffers implements AutoCloseable {
             origin = new TrackVector((double)ChunkPos.getX(key.chunk()) * 16, 0,
                     (double)ChunkPos.getZ(key.chunk()) * 16);
         }
+        boolean managed() { return regional || key.domain().nativeTurnout(); }
+
+        long turnoutRetentionNanos() {
+            return TURNOUT_RETENTION_SECONDS[key.domain().trackTier()] * 1_000_000_000L;
+        }
+
+        @Override public long retentionNanos(long defaultNanos) {
+            return key.domain().nativeTurnout() ? turnoutRetentionNanos() : defaultNanos;
+        }
+
         void changed() {
             dirty = true; failed = false;
             if (pending != null) { pending.close(); pending = null; }
@@ -179,9 +253,11 @@ final class TrackStaticBuffers implements AutoCloseable {
         final int[] colors;
         final long[] samples;
         final ByteBuffer nativeVertices, indices;
+        final ByteBuffer poses;
         final List<Fragment> fragments;
         final int nextPart, nextReference;
         PreparedPage(List<Part> parts, int partIndex, int reference, boolean iris, boolean textured, TrackVector origin) {
+            poses = null;
             var data = new FloatArrayList(); var colors = new IntArrayList();
             var samples = new LongArrayList(); var indices = new IntArrayList(); var fragments = new ArrayList<Fragment>();
             var remap = new Int2IntOpenHashMap(); remap.defaultReturnValue(-1);
@@ -230,15 +306,97 @@ final class TrackStaticBuffers implements AutoCloseable {
             } catch (RuntimeException | Error exception) { MemoryUtil.memFree(packed); MemoryUtil.memFree(elements); throw exception; }
             nativeVertices = packed; this.indices = elements;
         }
+        /** Reference offsets remain comparable with static draws, but a split never cuts a module. */
+        PreparedPage(List<Part> parts, int partIndex, int reference, RailPageSource source, TrackVector origin) {
+            vertices = null; colors = null; nativeVertices = null; indices = null;
+            var fragments = new ArrayList<Fragment>();
+            int firstModule = reference / source.references;
+            int modules = 0;
+            while (partIndex < parts.size() && modules < source.pageModules) {
+                var part = parts.get(partIndex);
+                int available = (part.count() - reference) / source.references;
+                int count = Math.min(available, source.pageModules - modules);
+                fragments.add(new Fragment(part, modules * source.references, count * source.references,
+                        count * source.lightStride));
+                modules += count;
+                reference += count * source.references;
+                if (reference == part.count()) { partIndex++; reference = 0; }
+            }
+            nextPart = partIndex; nextReference = reference;
+            this.fragments = List.copyOf(fragments);
+            samples = new long[modules * source.lightStride];
+            int matrixBytes = modules * RailInstanceBuffer.STRIDE;
+            int boundsBytes = source.culling ? modules * RailInstanceBuffer.BOUNDS_BYTES : 0;
+            poses = MemoryUtil.memAlloc(matrixBytes + boundsBytes).order(ByteOrder.nativeOrder());
+            try {
+                int sample = 0;
+                var boxes = poses.duplicate().order(ByteOrder.nativeOrder()).position(matrixBytes);
+                for (var fragment : fragments) {
+                    var part = fragment.part();
+                    var layout = part.batch.layout();
+                    int start = fragment.first() == 0 ? firstModule : 0;
+                    int end = start + fragment.count() / source.references;
+                    var base = layout.origin();
+                    for (int m = start; m < end; m++) {
+                        var placement = layout.placements().get(m);
+                        if (placement instanceof RailInstanceLayout.Rigid rigid) {
+                            var a = rigid.transform();
+                            poses.putFloat(a.m00()).putFloat(a.m01()).putFloat(a.m02()).putFloat(0);
+                            poses.putFloat(a.m10()).putFloat(a.m11()).putFloat(a.m12()).putFloat(0);
+                            poses.putFloat(a.m20()).putFloat(a.m21()).putFloat(a.m22()).putFloat(0);
+                            poses.putFloat((float)(base.x() - origin.x() + a.m30())).putFloat((float)(base.y() + a.m31()))
+                                    .putFloat((float)(base.z() - origin.z() + a.m32())).putFloat(1);
+                        } else {
+                            var pose = ((RailInstanceLayout.Chord)placement).pose();
+                            double scale = layout.scale();
+                            axis(pose.lateral(), scale); axis(pose.normal(), scale); axis(pose.tangent(), scale);
+                            var p = pose.position();
+                            poses.putFloat((float)(p.x() - origin.x())).putFloat((float)p.y())
+                                    .putFloat((float)(p.z() - origin.z())).putFloat(1);
+                        }
+                        float x0 = Float.POSITIVE_INFINITY, y0 = x0, z0 = x0;
+                        float x1 = Float.NEGATIVE_INFINITY, y1 = x1, z1 = x1;
+                        for (int v = 0; v < source.lightStride; v++) {
+                            int index = source.iris ? source.mesh.indices()[v] : v;
+                            var data = part.position(m, index);
+                            if (source.culling) {
+                                x0 = Math.min(x0, data[0]); y0 = Math.min(y0, data[1]); z0 = Math.min(z0, data[2]);
+                                x1 = Math.max(x1, data[0]); y1 = Math.max(y1, data[1]); z1 = Math.max(z1, data[2]);
+                            }
+                            samples[sample++] = TrackLighting.key(base.x() + data[0], base.y() + data[1],
+                                    base.z() + data[2], data[5], data[6], data[7]);
+                        }
+                        if (source.culling) {
+                            // Same region-relative coordinates as the pose above. Two std430 vec4s per module.
+                            float dx = (float)(base.x() - origin.x()), dy = (float)base.y(), dz = (float)(base.z() - origin.z());
+                            boxes.putFloat(x0 + dx).putFloat(y0 + dy).putFloat(z0 + dz).putFloat(0);
+                            boxes.putFloat(x1 + dx).putFloat(y1 + dy).putFloat(z1 + dz).putFloat(0);
+                        }
+                    }
+                }
+                poses.position(boxes.position()).flip();
+            } catch (RuntimeException | Error failure) {
+                MemoryUtil.memFree(poses);
+                throw failure;
+            }
+        }
+        private void axis(TrackVector vector, double scale) {
+            poses.putFloat((float)(vector.x() * scale)).putFloat((float)(vector.y() * scale))
+                    .putFloat((float)(vector.z() * scale)).putFloat(0);
+        }
+
         private static byte normal(float value) { return (byte)(Math.clamp(value, -1f, 1f) * 127f); }
-        long bytes() { return (long)vertices.length * 4 + (long)colors.length * 4 + (long)samples.length * 8
+        long bytes() {
+            if (poses != null) return poses.capacity() + (long)samples.length * Long.BYTES;
+            return (long)vertices.length * 4 + (long)colors.length * 4 + (long)samples.length * 8
                 + (nativeVertices == null ? 0 : nativeVertices.capacity() + (long)indices.capacity()); }
         long allocation() {
+            if (poses != null) return poses.capacity() + (long)samples.length * Integer.BYTES;
             return (long)colors.length * 4 + (nativeVertices == null
                     ? (long)colors.length * IrisCompat.entityVertexSize()
                     : (long)nativeVertices.capacity() + indices.capacity());
         }
-        @Override public void close() { MemoryUtil.memFree(nativeVertices); MemoryUtil.memFree(indices); }
+        @Override public void close() { MemoryUtil.memFree(poses); MemoryUtil.memFree(nativeVertices); MemoryUtil.memFree(indices); }
     }
 
     private static final class PageUpload implements AutoCloseable {
@@ -246,6 +404,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         final Group group;
         final boolean iris, fullBright;
         TrackPageBuffer buffer;
+        RailInstanceBuffer poses;
         TrackLightBuffer light;
         int phase, offset, vertexBytes;
         boolean transferred;
@@ -254,18 +413,28 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
         boolean step(ClientLevel level, TrackRenderStats stats, Build build) {
             if (phase == 3) return false;
-            int stride = iris ? IrisCompat.entityVertexSize() : prepared.nativeVertices.capacity() / prepared.colors.length;
-            int remaining = phase == 0 ? prepared.colors.length * stride - offset : phase == 1 ? prepared.indices.capacity() - offset : 0;
-            int amount = Math.min(ModelUploads.SLICE_BYTES, remaining);
-            if (iris && phase == 0) amount = Math.min(prepared.colors.length - offset / stride,
-                    ModelUploads.SLICE_BYTES / stride / 3 * 3) * stride;
-            if (phase == 2) amount = Math.min(8192, prepared.colors.length - offset) * 4;
-            final int size = amount;
+            boolean instanced = prepared.poses != null;
+            int stride = instanced ? 0 : iris ? IrisCompat.entityVertexSize() : prepared.nativeVertices.capacity() / prepared.colors.length;
+            int size;
+            if (phase == 2) size = Math.min(8192, prepared.samples.length - offset) * Integer.BYTES;
+            else if (phase == 1) size = Math.min(ModelUploads.SLICE_BYTES, prepared.indices.capacity() - offset);
+            else if (instanced) size = prepared.poses.capacity();
+            else if (iris) size = Math.min(prepared.colors.length - offset / stride, ModelUploads.SLICE_BYTES / stride / 3 * 3) * stride;
+            else size = Math.min(ModelUploads.SLICE_BYTES, prepared.nativeVertices.capacity() - offset);
             return ModelUploads.run(size, build.reservation == null ? build.allocation : 0, () -> {
                 if (build.reservation == null)
                     build.reservation = new GpuResidency.Reservation(build.allocation, !group.pages.isEmpty());
                 try (var binding = new VertexBufferBinding()) {
-                    if (buffer == null) initialize(stride);
+                    if (instanced && phase == 0) {
+                        poses = new RailInstanceBuffer();
+                        poses.upload(prepared.poses, group.key.instances().culling);
+                        vertexBytes = size;
+                        light = new TrackLightBuffer(false);
+                        light.samples(prepared.samples);
+                        phase = 2;
+                        return;
+                    }
+                    if (!instanced && buffer == null) initialize(stride);
                     if (phase == 0) {
                         if (iris) {
                             int[] identity = IrisCompat.currentIdentity();
@@ -288,7 +457,10 @@ final class TrackStaticBuffers implements AutoCloseable {
                     } else {
                         light.initial(level, offset, size / 4, stats);
                         offset += size / 4;
-                        if (offset == prepared.colors.length) { phase = 3; offset = 0; }
+                        if (offset == prepared.samples.length) {
+                            if (instanced) poses.attach(light.handle());
+                            phase = 3;
+                        }
                     }
                 }
             });
@@ -327,14 +499,20 @@ final class TrackStaticBuffers implements AutoCloseable {
         }
         Page finish(TrackRenderStats stats) {
             transferred = true;
-            int indexBytes = iris ? 0 : prepared.indices.capacity();
+            int indexBytes = prepared.indices == null ? 0 : prepared.indices.capacity();
             if (stats != null) { stats.uploaded(vertexBytes, indexBytes, vertexBytes + indexBytes); stats.pageDomainUpload(group.key.domain(), vertexBytes + indexBytes); }
+            if (poses != null && stats != null) {
+                stats.railPoseUpload(vertexBytes - poses.boundsBytes());
+            }
             if (iris) IrisRenderStats.upload(vertexBytes);
             if (stats != null) stats.sharedPageBuilt(!group.pages.isEmpty());
-            return new Page(group, vertexBytes, indexBytes, buffer, light);
+            var page = new Page(group, vertexBytes, indexBytes, buffer, light, poses, prepared);
+            if (stats != null) stats.turnoutInstances.uploaded(page);
+            return page;
         }
         @Override public void close() {
             if (!transferred) {
+                if (poses != null) poses.close();
                 if (light != null) light.close();
                 if (buffer != null) buffer.close();
             }
@@ -359,8 +537,9 @@ final class TrackStaticBuffers implements AutoCloseable {
             try {
                 int part = 0, reference = 0;
                 while (part < parts.size()) {
-                    var page = new PreparedPage(parts, part, reference, iris,
-                            group.key.source() != TrackRenderStats.NATIVE, group.origin);
+                    var page = group.key.instances() == null
+                            ? new PreparedPage(parts, part, reference, iris, group.key.source() != TrackRenderStats.NATIVE, group.origin)
+                            : new PreparedPage(parts, part, reference, group.key.instances(), group.origin);
                     result.add(page);
                     part = page.nextPart;
                     reference = page.nextReference;
@@ -388,7 +567,8 @@ final class TrackStaticBuffers implements AutoCloseable {
             if (upload.phase == 3) {
                 var page = upload.finish(stats); pages.add(page); upload.close(); upload = null;
                 for (var fragment : data.fragments) ranges.computeIfAbsent(fragment.part(), ignored -> new ArrayList<>())
-                        .add(new Range(page, fragment.first(), fragment.count(), fragment.stored(), fragment.part().sourceChunk));
+                        .add(new Range(page, fragment.first(), fragment.count(), fragment.stored(),
+                                fragment.part().sourceChunk, fragment.part().batch));
                 if (pages.size() == prepared.size()) { pending.close(); pending = null; }
             }
             return true;
@@ -412,9 +592,13 @@ final class TrackStaticBuffers implements AutoCloseable {
     private boolean requestedBuilds;
     private long view;
     private long frameNanos, lastIdleLog = System.nanoTime();
-    private final long[] evictedPages = new long[2], evictedBytes = new long[2];
+    private final long[] evictedPages = new long[3], evictedBytes = new long[3], turnoutEvictedBytes = new long[3];
     private final IdentityHashMap<TrackStaticMesh, List<Part>> sources = new IdentityHashMap<>();
+    private final IdentityHashMap<TrackStaticMesh, List<Part>> compact = new IdentityHashMap<>();
+    private final IdentityHashMap<TrackStaticMesh, Boolean> viewSelection = new IdentityHashMap<>();
+    private final IdentityHashMap<IndexedMesh, RailPageSource> geometries = new IdentityHashMap<>();
     private final LinkedHashMap<Key, Group> groups = new LinkedHashMap<>();
+    private final TurnoutBatching turnouts = new TurnoutBatching();
 
     TrackStaticBuffers(boolean fullBright) { this.fullBright = fullBright; }
 
@@ -423,6 +607,8 @@ final class TrackStaticBuffers implements AutoCloseable {
     }
 
     void beginView() {
+        turnouts.clear();
+        viewSelection.clear();
         boolean backend = !fullBright && IrisCompat.active();
         if (iris != backend) {
             close();
@@ -432,20 +618,127 @@ final class TrackStaticBuffers implements AutoCloseable {
         requestedBuilds = false;
     }
 
-    void request(TrackStaticMesh mesh, int structure) {
-        if (!sources.containsKey(mesh)) mesh.register(this, structure);
+    private IdentityHashMap<TrackStaticMesh, List<Part>> partsFor(TrackStaticMesh mesh) {
+        if (mesh instanceof RailTrackGpuMesh rail && rail.canInstanceTrack()) {
+            if (RailInstanceBuffer.OPTIMIZE) {
+                var selected = viewSelection.get(mesh);
+                if (selected != null) return selected ? compact : sources;
+            }
+            // Switch all materials together, independently for the current main or shadow view.
+            for (var batch : rail.instances.batches()) {
+                var source = geometries.get(batch.source().mesh());
+                if (source == null || source.fallback != null) return sources;
+            }
+            return compact;
+        }
+        return sources;
+    }
+
+    void request(TrackStaticMesh mesh, int structure) { request(mesh, structure, null); }
+
+    void request(TrackStaticMesh mesh, int structure, TrackRenderStats stats) {
+        if (mesh instanceof RailTrackGpuMesh rail && rail.canInstanceTrack()) {
+            if (RailInstanceBuffer.OPTIMIZE && viewSelection.containsKey(mesh)) return;
+            var tier = stats == null ? null : stats.instanceStats(rail);
+            boolean enabled = true;
+            for (var batch : rail.instances.batches()) {
+                var source = geometries.computeIfAbsent(batch.source().mesh(), key -> new RailPageSource(key, iris));
+                source.request(view, stats);
+                enabled &= source.fallback == null;
+                if (tier != null) tier.requested(source);
+            }
+            if (RailInstanceBuffer.OPTIMIZE) viewSelection.put(mesh, enabled);
+        }
+        var active = partsFor(mesh);
+        if (!active.containsKey(mesh)) mesh.register(this, structure);
+        var parts = active.get(mesh);
+        if (mesh instanceof RailTrackGpuMesh rail && rail.turnout() && rail.instances != null) {
+            if (viewSelection.put(mesh, Boolean.FALSE) != null) return;
+            for (int i = 0; i < parts.size(); i++) {
+                var part = parts.get(i);
+                if (part.batch == null) continue;
+                var instance = part.variant(true);
+                if (instance == null) continue;
+                var source = instance.group.key.instances();
+                source.request(view, stats);
+                if (stats != null && source.fallback != null)
+                    stats.submissions.get(rail.kind).instanceReasons.add(source.fallback);
+                if ((!source.ready || source.fallback != null) && part.variant(false) == null) {
+                    part.alternate = turnoutPart(rail, part.batch, null);
+                }
+                var other = part.alternate;
+                if (other == null) continue;
+                // Both views touch the same descriptors. Drop only an unused variant of a ready pair.
+                long retention = part.group.turnoutRetentionNanos();
+                if (part.usable() && frameNanos - other.lastUsed > retention && part.lastUsed > other.lastUsed) {
+                    part.alternate = null;
+                    removePart(other);
+                } else if (other.usable() && frameNanos - part.lastUsed > retention && other.lastUsed > part.lastUsed) {
+                    parts.set(i, other);
+                    part.alternate = null;
+                    removePart(part);
+                }
+            }
+        }
         if (NativeTurnoutLoading.owner(mesh) != null) {
             if (ready(mesh)) NativeTurnoutLoading.ready(mesh); else NativeTurnoutLoading.pending(mesh);
         }
-        for (var part : sources.get(mesh)) {
-            var group = part.group;
-            if (group.requested != view) {
-                group.requested = view;
-                if (group.regional) GpuResidency.used(group);
-            }
-            requestedBuilds |= group.dirty;
-            for (var range : part.ranges) range.page().requested = view;
+        for (var part : parts) {
+            requestPart(part);
+            if (part.alternate != null) requestPart(part.alternate);
         }
+    }
+
+    private void requestPart(Part part) {
+        var group = part.group;
+        if (group.requested != view) {
+            group.requested = view;
+            if (group.managed()) GpuResidency.used(group);
+        }
+        requestedBuilds |= group.dirty;
+        for (var range : part.ranges) range.page().requested = view;
+    }
+
+    void visibleTurnout(RailTrackGpuMesh rail, TrackRenderStats stats) {
+        if (!ready(rail)) {
+            NativeTurnoutLoading.pending(rail);
+            if (stats != null) stats.pending();
+            return;
+        }
+        NativeTurnoutLoading.ready(rail);
+        turnouts.add(sources.get(rail));
+    }
+
+    void enqueueTurnouts(TrackDrawQueue queue, TrackRenderStats stats) {
+        turnouts.enqueue(this, queue, stats, frameNanos);
+    }
+
+    RailPageSource turnoutSource(IndexedMesh mesh) {
+        return geometries.computeIfAbsent(mesh, key -> new RailPageSource(key, iris));
+    }
+
+    void requestSource(RailPageSource source, TrackRenderStats stats) {
+        source.request(view, stats);
+    }
+
+    Part turnoutPart(RailTrackGpuMesh owner, RailInstanceLayout.Batch batch, RailPageSource source) {
+        var material = batch.source();
+        var type = iris ? IrisRenderTypes.get(material.texture(), material.doubleSided(), false, false)
+                : TrackRenderTypes.textured(material.texture(), material.doubleSided(), source != null);
+        var group = group(owner, TrackRenderStats.STRUCTURE_ASSEMBLY, type, Math.toIntExact(batch.triangles()*3), source);
+        var part = new Part(owner, group, material.mesh(), null, null, batch);
+        if (source != null && !iris) part.staticType = TrackRenderTypes.textured(material.texture(), material.doubleSided());
+        part.lastUsed = frameNanos;
+        group.parts.add(part);
+        group.references += part.count();
+        group.changed();
+        return part;
+    }
+
+    void addTurnout(RailTrackGpuMesh owner, int structure) {
+        add(owner, owner.data, structure);
+        var parts = sources.get(owner);
+        for (var batch : owner.instances.batches()) parts.add(turnoutPart(owner, batch, null));
     }
 
     boolean needsPageBuild() { return requestedBuilds; }
@@ -453,9 +746,29 @@ final class TrackStaticBuffers implements AutoCloseable {
     void add(TrackStaticMesh owner, TrackMeshData data, int[] triangles, int structure) {
         var group = group(owner, structure, iris
                 ? IrisRenderTypes.get(ClientModelManager.WHITE, false, false, true) : TrackRenderTypes.OPAQUE, 0);
-        var part = new Part(owner, group, null, data, triangles);
+        var part = new Part(owner, group, null, data, triangles, null);
         group.parts.add(part); group.references += part.count(); group.changed();
         sources.put(owner, List.of(part));
+    }
+
+    // Register an expanded part only when this view cannot use its instanced program or geometry.
+    void addRail(RailTrackGpuMesh owner, int structure) {
+        var active = partsFor(owner);
+        boolean instanced = active == compact;
+        var parts = new ArrayList<Part>(owner.instances.batches().size());
+        for (var batch : owner.instances.batches()) {
+            var source = batch.source();
+            var type = iris ? IrisRenderTypes.get(source.texture(), source.doubleSided(), false, false)
+                    : TrackRenderTypes.textured(source.texture(), source.doubleSided(), instanced);
+            var group = group(owner, structure, type, Math.toIntExact(batch.triangles() * 3),
+                    instanced ? geometries.get(source.mesh()) : null);
+            var part = new Part(owner, group, source.mesh(), null, null, batch);
+            group.parts.add(part);
+            group.references += part.count();
+            group.changed();
+            parts.add(part);
+        }
+        active.put(owner, parts);
     }
 
     void add(TrackStaticMesh owner, RailTrackMeshData data, int structure) {
@@ -465,7 +778,7 @@ final class TrackStaticBuffers implements AutoCloseable {
             var type = iris ? IrisRenderTypes.get(batch.texture(), batch.doubleSided(), false, false)
                     : TrackRenderTypes.textured(batch.texture(), batch.doubleSided());
             var group = group(owner, structure, type, batch.mesh().indices().length);
-            var part = new Part(owner, group, batch.mesh(), null, null);
+            var part = new Part(owner, group, batch.mesh(), null, null, null);
             group.parts.add(part); group.references += part.count(); group.changed(); parts.add(part);
         }
         sources.put(owner, parts);
@@ -477,24 +790,30 @@ final class TrackStaticBuffers implements AutoCloseable {
     }
 
     boolean regional(TrackStaticMesh owner, int structure) {
-        return !fullBright && structure == TrackRenderStats.STRUCTURE_TRACK
-                && owner.source() == TrackRenderStats.RAIL_MODEL;
+        return !fullBright && owner.source() == TrackRenderStats.RAIL_MODEL
+                && (structure == TrackRenderStats.STRUCTURE_TRACK
+                || (TurnoutParts.REGIONAL && owner.pageDomain().nativeTurnout()));
     }
 
     private Group group(TrackStaticMesh owner, int structure, RenderType type, int count) {
+        return group(owner, structure, type, count, null);
+    }
+
+    private Group group(TrackStaticMesh owner, int structure, RenderType type, int count, RailPageSource instances) {
+        int limit = instances == null ? MAX_REFERENCES : instances.pageModules * instances.references;
         long chunk = chunkOf(owner);
         boolean regional = regional(owner, structure);
         if (regional) chunk = ChunkPos.asLong(ChunkPos.getX(chunk) & ~3, ChunkPos.getZ(chunk) & ~3);
         // Stable slots bound replacements to one page. Oversize parts own their split pages.
         for (int slot = 0; ; slot++) {
-            var key = new Key(chunk, type, owner.source(), structure, owner.pageDomain(), slot);
+            var key = new Key(chunk, type, owner.source(), structure, owner.pageDomain(), slot, instances);
             var group = groups.get(key);
             if (group == null) {
                 group = new Group(key, regional);
                 groups.put(key, group);
                 return group;
             }
-            if (!regional || group.references + count <= MAX_REFERENCES) return group;
+            if (!regional || group.references + count <= limit) return group;
         }
     }
 
@@ -502,6 +821,7 @@ final class TrackStaticBuffers implements AutoCloseable {
         if (group.pending != completed) return;
         boolean replacement = !group.pages.isEmpty();
         completed.commit(group);
+        if (turnoutGroup(group)) turnouts.invalidate();
         group.pending = null;
         group.dirty = false;
         long size = 0;
@@ -509,14 +829,19 @@ final class TrackStaticBuffers implements AutoCloseable {
             size += page.byteSize();
             if (replacement) GpuResidency.rebuilt(page.byteSize());
         }
-        if (group.regional) {
-            int lod = group.key.domain() == TrackStaticMesh.PageDomain.REDUCED_TRACK ? 1 : 0;
+        if (group.managed()) {
+            var domain = group.key.domain();
+            int lod = domain.trackTier();
             GpuResidency.uploaded(group, GpuResidency.Kind.TRACK, size, () -> {
                 evictedPages[lod] += group.pages.size();
-                for (var page : group.pages) evictedBytes[lod] += page.byteSize();
+                for (var page : group.pages) {
+                    evictedBytes[lod] += page.byteSize();
+                    if (domain.nativeTurnout()) turnoutEvictedBytes[lod] += page.byteSize();
+                }
+                if (turnoutGroup(group)) turnouts.invalidate();
                 group.releasePages();
                 group.dirty = true;
-            }, () -> group.pending != null || group.failed, lod == 1 ? 2 : 3);
+            }, () -> group.pending != null || group.failed, lod > 0 ? 2 : 3);
         } else GpuResidency.pinned(group, size);
     }
 
@@ -531,6 +856,7 @@ final class TrackStaticBuffers implements AutoCloseable {
                     try { progressed = group.pending.page(group, iris, fullBright, level, stats); }
                     catch (RuntimeException exception) {
                         group.pending.close(); group.pending = null; group.failed = true;
+                        if (group.key.instances() != null) group.key.instances().rejectPage();
                         org.slf4j.LoggerFactory.getLogger(TrackStaticBuffers.class).warn("Cannot prepare static track page; retaining previous ranges", exception);
                         break;
                     }
@@ -556,17 +882,22 @@ final class TrackStaticBuffers implements AutoCloseable {
     }
 
     boolean ready(TrackStaticMesh mesh) {
-        var parts = sources.get(mesh);
+        var parts = partsFor(mesh).get(mesh);
         if (parts == null) return false;
         // Keep a source pending until all of its material ranges are ready.
-        for (var part : parts) if (part.ranges.isEmpty()) return false;
+        for (var part : parts) {
+            if (!part.usable() && (part.alternate == null || !part.alternate.usable())) return false;
+        }
         return true;
     }
 
     boolean failed(TrackStaticMesh mesh) {
-        var parts = sources.get(mesh);
+        var parts = partsFor(mesh).get(mesh);
         if (parts == null) return false;
-        for (var part : parts) if (part.group.failed && part.ranges.isEmpty()) return true;
+        // A failed instance page retries the same LOD on the static path before considering another tier.
+        for (var part : parts) {
+            if (part.group.key.instances() == null && part.group.failed && part.ranges.isEmpty()) return true;
+        }
         return false;
     }
 
@@ -574,7 +905,7 @@ final class TrackStaticBuffers implements AutoCloseable {
                           TrackLodDiagnostics.Sample lodSample) {
         if (!ready(mesh)) { NativeTurnoutLoading.pending(mesh); return false; }
         NativeTurnoutLoading.ready(mesh);
-        var parts = sources.get(mesh);
+        var parts = partsFor(mesh).get(mesh);
         var source = mesh.origin();
         for (var part : parts) for (var range : part.ranges) {
             var page = range.page().origin;
@@ -582,60 +913,103 @@ final class TrackStaticBuffers implements AutoCloseable {
             var view = range.page().regional ? queue.regionView(range.page())
                     : source.x() == page.x() && source.z() == page.z() ? modelView
                     : new Matrix4f(modelView).translate((float)(page.x() - source.x()), 0, (float)(page.z() - source.z()));
-            queue.addStaticRange(range, view, stats, NativeTurnoutLoading.owner(mesh), lodSample);
+            queue.addStaticRange(mesh, range, view, stats, NativeTurnoutLoading.owner(mesh), lodSample);
         }
         return true;
     }
 
     void remove(TrackStaticMesh mesh) {
+        viewSelection.remove(mesh);
         NativeTurnoutLoading.forget(mesh);
-        var parts = sources.remove(mesh);
+        removeParts(sources.remove(mesh));
+        removeParts(compact.remove(mesh));
+    }
+
+    private void removeParts(List<Part> parts) {
         if (parts == null) return;
         for (var part : parts) {
-            var group = part.group;
-            group.parts.remove(part);
-            group.references -= part.count();
-            group.changed();
-            if (group.parts.isEmpty()) {
-                group.close();
-                groups.remove(group.key);
-            }
+            removePart(part);
+            if (part.alternate != null) removePart(part.alternate);
+        }
+    }
+
+    private static boolean turnoutGroup(Group group) {
+        return group.key.domain().nativeFixed();
+    }
+
+    private void removePart(Part part) {
+        var group = part.group;
+        if (turnoutGroup(group)) turnouts.invalidate();
+        group.parts.remove(part);
+        group.references -= part.count();
+        group.changed();
+        if (group.parts.isEmpty()) {
+            group.close();
+            groups.remove(group.key);
         }
     }
 
     void endFrame() {
-        boolean log = ClientConfig.LOG_TRACK_RENDER_STATS.getAsBoolean();
-        double retention = GpuMemory.retention(false);
         if (frameNanos - lastIdleLog < 5_000_000_000L) return;
-        if (log && evictedPages[0] + evictedPages[1] != 0) {
+        boolean log = ClientConfig.LOG_TRACK_RENDER_STATS.getAsBoolean();
+        if (log && evictedPages[0] + evictedPages[1] + evictedPages[2] != 0) {
             org.slf4j.LoggerFactory.getLogger("UnrealTrainMod/Track").info(
-                    "Track idle pages: lod0EvictedPages={} lod0EvictedBytes={}B lod1EvictedPages={} lod1EvictedBytes={}B idleRetention={}s",
-                    evictedPages[0], evictedBytes[0], evictedPages[1], evictedBytes[1], retention);
+                    "Track idle pages: lod0EvictedPages={} lod0EvictedBytes={}B lod1EvictedPages={} lod1EvictedBytes={}B lod2EvictedPages={} lod2EvictedBytes={}B "
+                            + "idleRetention={}s turnoutRetention={}/{}/{}s turnoutEvictedBytes={}/{}/{}",
+                    evictedPages[0], evictedBytes[0], evictedPages[1], evictedBytes[1], evictedPages[2], evictedBytes[2], GpuMemory.retention(false),
+                    TURNOUT_RETENTION_SECONDS[0], TURNOUT_RETENTION_SECONDS[1], TURNOUT_RETENTION_SECONDS[2],
+                    turnoutEvictedBytes[0], turnoutEvictedBytes[1], turnoutEvictedBytes[2]);
         }
         lastIdleLog = frameNanos;
-        evictedPages[0] = evictedPages[1] = evictedBytes[0] = evictedBytes[1] = 0;
+        java.util.Arrays.fill(evictedPages, 0);
+        java.util.Arrays.fill(evictedBytes, 0);
+        java.util.Arrays.fill(turnoutEvictedBytes, 0);
     }
 
     void collectStats(TrackRenderStats stats) {
         if (stats == null) return;
         int count = 0;
-        long bytes = 0;
+        long bytes = 0, poseBytes = 0, lightBytes = 0, baseBytes = 0;
+        for (var source : geometries.values()) baseBytes += source.residentBytes();
         for (var group : groups.values()) {
             for (var page : group.pages) {
                 count++; bytes += page.byteSize();
+                stats.residentPage(page);
+                if (page.poses != null) {
+                    int boundsBytes = page.poses.boundsBytes();
+                    stats.culling.boundsBytes += boundsBytes;
+                    poseBytes += page.vertexBytes - boundsBytes;
+                    lightBytes += page.light.byteSize();
+                }
             }
             if (group.pending != null) for (var page : group.pending.pages) {
                 count++; bytes += page.byteSize();
+                stats.residentPage(page);
+                if (page.poses != null) {
+                    int boundsBytes = page.poses.boundsBytes();
+                    stats.culling.boundsBytes += boundsBytes;
+                    poseBytes += page.vertexBytes - boundsBytes;
+                    lightBytes += page.light.byteSize();
+                }
             }
         }
         stats.sharedPages(count, bytes);
+        stats.turnoutInstances.endView();
+        stats.railStorage(baseBytes, poseBytes, lightBytes);
     }
 
     @Override public void close() {
         groups.values().forEach(Group::close);
         groups.clear();
+        turnouts.clear();
+        turnouts.invalidate();
         sources.clear();
+        compact.clear();
+        viewSelection.clear();
+        geometries.clear();
         requestedBuilds = false;
-        evictedPages[0] = evictedPages[1] = evictedBytes[0] = evictedBytes[1] = 0;
+        java.util.Arrays.fill(evictedPages, 0);
+        java.util.Arrays.fill(evictedBytes, 0);
+        java.util.Arrays.fill(turnoutEvictedBytes, 0);
     }
 }

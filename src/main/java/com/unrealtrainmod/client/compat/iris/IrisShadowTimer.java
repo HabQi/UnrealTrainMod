@@ -1,41 +1,18 @@
 /* Copyright (c) 2026 HabQi; SPDX-License-Identifier: GPL-3.0-only */
 package com.unrealtrainmod.client.compat.iris;
 
+import com.unrealtrainmod.client.GpuTimeSpan;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import org.lwjgl.opengl.GL;
-import org.lwjgl.opengl.GL11;
-import org.lwjgl.opengl.GL15;
-import org.lwjgl.opengl.GL33;
 
 /** Nested timestamp ranges from the same shadow pass. Never wait for an outstanding pass. */
 final class IrisShadowTimer implements AutoCloseable {
-    static final class Span implements AutoCloseable {
-        private final int start = GL15.glGenQueries(), end = GL15.glGenQueries();
-
-        Span begin() {
-            GL33.glQueryCounter(start, GL33.GL_TIMESTAMP);
-            return this;
-        }
-
-        @Override public void close() { GL33.glQueryCounter(end, GL33.GL_TIMESTAMP); }
-
-        long nanos() {
-            return GL33.glGetQueryObjecti64(end, GL15.GL_QUERY_RESULT)
-                    - GL33.glGetQueryObjecti64(start, GL15.GL_QUERY_RESULT);
-        }
-
-        void release() {
-            GL15.glDeleteQueries(start);
-            GL15.glDeleteQueries(end);
-        }
-    }
-
     private final boolean supported = GL.getCapabilities().OpenGL33 || GL.getCapabilities().GL_ARB_timer_query;
-    private final Span pass = supported ? new Span() : null;
-    private final Span track = supported ? new Span() : null;
-    private final List<Span> vehicles = new ArrayList<>();
+    private final GpuTimeSpan pass = supported ? new GpuTimeSpan() : null;
+    private final GpuTimeSpan track = supported ? new GpuTimeSpan() : null;
+    private final List<GpuTimeSpan> vehicles = new ArrayList<>();
     private boolean active, pending, hasTrack, discard;
     private int nextSample, count, samples;
     private long totalNanos, vehicleNanos, trackNanos;
@@ -50,13 +27,13 @@ final class IrisShadowTimer implements AutoCloseable {
         pass.begin();
     }
 
-    Span vehicle() {
+    GpuTimeSpan vehicle() {
         if (!active) return null;
-        if (count == vehicles.size()) vehicles.add(new Span());
+        if (count == vehicles.size()) vehicles.add(new GpuTimeSpan());
         return vehicles.get(count++).begin();
     }
 
-    Span track() {
+    GpuTimeSpan track() {
         if (!active) return null;
         hasTrack = true;
         return track.begin();
@@ -71,7 +48,7 @@ final class IrisShadowTimer implements AutoCloseable {
 
     void poll() {
         // The enclosing end timestamp is issued after all vehicle and track timestamps.
-        if (!pending || GL15.glGetQueryObjecti(pass.end, GL15.GL_QUERY_RESULT_AVAILABLE) == GL11.GL_FALSE) return;
+        if (!pending || !pass.ready()) return;
         pending = false;
         if (discard) { discard = false; return; }
         samples++;
@@ -97,6 +74,6 @@ final class IrisShadowTimer implements AutoCloseable {
         if (!supported) return;
         pass.release();
         track.release();
-        vehicles.forEach(Span::release);
+        vehicles.forEach(GpuTimeSpan::release);
     }
 }

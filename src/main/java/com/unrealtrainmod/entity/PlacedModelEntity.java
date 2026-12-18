@@ -6,6 +6,7 @@ package com.unrealtrainmod.entity;
 
 import com.unrealtrainmod.vehicle.VehicleCatalog;
 import com.unrealtrainmod.UnrealTrainMod;
+import com.unrealtrainmod.item.ModelPlacerItem;
 import com.unrealtrainmod.model.ModelBounds;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.syncher.SynchedEntityData;
@@ -18,6 +19,7 @@ import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 
@@ -102,6 +104,11 @@ public final class PlacedModelEntity extends Entity {
 
     @Override public boolean isPickable() { return !isRemoved(); }
     @Override public boolean shouldRenderAtSqrDistance(double distance) { return distance < 256 * 256; }
+
+    @Override
+    public ItemStack getPickResult() {
+        return ModelPlacerItem.withSelection(UnrealTrainMod.VEHICLE_PLACER.get(), getModelId(), getLivery());
+    }
 
     @Override
     public InteractionResult interact(Player player, InteractionHand hand) {

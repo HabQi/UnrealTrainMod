@@ -110,15 +110,15 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
                                             scriptCapture, vehicle.name()));
                             var irBinding = source.irBindings().get(vehicle.ir());
                             var selection = irBinding == null ? source.visibleParts() : irBinding.staticParts().get(instance.role());
-                            // This selection is only submitted for static fallback. Scripts select named parts
-                            // from the full source, so their presence must not leave doors in the static body.
+                            var rigid = irBinding == null ? source.visibleParts() : irBinding.rigidParts().get(instance.role());
+                            // Scripts select from the full source. Static submissions exclude animated objects.
                             if (instance.role() == VehiclePartRole.BODY && !instance.actions().isEmpty()) {
-                                var names = new HashSet<String>();
-                                instance.actions().collectPartNames(names);
-                                selection = source.bodyParts().getOrDefault(Set.copyOf(names), source.visibleParts());
+                                selection = source.bodyParts().get(instance.actions().partNames(true));
+                                if (!instance.actions().pantographs().isEmpty())
+                                    rigid = source.bodyParts().get(instance.actions().partNames(false));
                             }
                             var rollsigns = source.rollsigns(instance.role() == VehiclePartRole.BODY ? vehicle.rollsign() : null);
-                            return new LoadedModel.Instance(source, instance, selection, irBinding, rollsigns, vehicle.name());
+                            return new LoadedModel.Instance(source, instance, selection, rigid, irBinding, rollsigns, vehicle.name());
                         }).toList();
                 loaded.put(vehicle.id(), new LoadedModel(instances, vehicle.bounds(), vehicle.ir(), VehicleLivery.DEFAULT));
                 if (!vehicle.variants().isEmpty()) {
@@ -158,8 +158,7 @@ public final class ClientModelManager extends SimplePreparableReloadListener<Pre
         snapshot = null;
         com.unrealtrainmod.client.compat.iris.IrisModelRenderer.clear();
         com.unrealtrainmod.client.compat.iris.IrisMaterials.clear();
-        TrainModelRenderer.clearWorld();
-        TrainModelRenderer.resetStatistics();
+        TrainModelRenderer.resetWorldQueue();
         VehicleScriptManager.clear();
         com.unrealtrainmod.client.renderer.IrModelRenderer.clear();
         IrControlInteraction.reset();

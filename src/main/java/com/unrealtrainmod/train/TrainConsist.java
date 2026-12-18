@@ -13,24 +13,21 @@ import java.util.UUID;
 
 /** Persistent members, coupler chain and server-owned runtime state for a complete consist. */
 public final class TrainConsist {
+    /** Sent as ordinals. Reordering or removing reasons requires a network protocol bump. */
     public enum StopReason {
         STOPPED, END_OF_ROUTE, UNLOADED_AREA, INVALID_POSITION, TRACK_CHANGED,
         INVALID_ANCHOR, MISSING_MODEL, STORAGE_ERROR, UNBOUND,
         INSUFFICIENT_ROUTE, DEGENERATE_GEOMETRY, TURNOUT_OCCUPIED, TURNOUT_ROUTE_UNAVAILABLE,
         MEMBER_MISMATCH, INCOMPLETE_CONSIST, CONSIST_NOT_STOPPED, CONSIST_NOT_READY,
-        // Keep TURNOUT_OPERATION_BLOCKED in place: stop reasons are sent as enum ordinals.
         COUPLING_REJECTED, UNCOUPLE_REQUIRED, TURNOUT_OPERATION_BLOCKED, NOT_COUPLED, DRIVER_PRESENT,
-        PASSENGER_PRESENT,
-        // Operation results only. Never persist these as the train's actual stop reason.
-        OPERATION_LOADING, OPERATION_CHUNK_LIMIT,
-        WAITING_FOR_CHUNKS, CHUNK_WAIT_TIMEOUT
+        PASSENGER_PRESENT, WAITING_FOR_CHUNKS, CHUNK_WAIT_TIMEOUT
     }
 
     public static final double DEFAULT_SPEED = 4;
-    private static final int STARTUP_TICKS = 200;
     public static final double MAX_SPEED = 100;
     private final UUID id;
     private List<TrainCarState> cars;
+    private final Map<UUID, Integer> memberIndices = new HashMap<>();
     // Null only for a legacy two-car record awaiting model-dependent end migration.
     private List<TrainCoupling> couplings;
     private Map<TrainCoupling.End, TrainCoupling.End> peers = Map.of();
@@ -38,6 +35,7 @@ public final class TrainConsist {
     private TrainRouteWindow window;
     private double configuredSpeed;
     private boolean simulationActive;
+    VirtualTrain virtual;
     private boolean commandControlled;
     private double commandTarget;
     private TrainControlState control;
@@ -49,7 +47,6 @@ public final class TrainConsist {
     private int chunkWaitTicks;
     // Signed distance from the committed pose, independent of route window rebasing and control input.
     private double blockedStep;
-    private int stationaryTicks;
 
     TrainConsist(UUID id, List<TrainCarState> cars, double configuredSpeed) {
         this(id, cars, configuredSpeed, List.of());
@@ -58,6 +55,7 @@ public final class TrainConsist {
     TrainConsist(UUID id, List<TrainCarState> cars, double configuredSpeed, List<TrainCoupling> couplings) {
         this.id = id;
         this.cars = List.copyOf(cars);
+        for (int i = 0; i < cars.size(); i++) memberIndices.put(cars.get(i).entityId(), i);
         setCouplings(couplings);
         this.configuredSpeed = configuredSpeed;
         this.control = new TrainControlState(configuredSpeed < 0 ? TrainControlState.Reverser.REVERSE
@@ -66,6 +64,7 @@ public final class TrainConsist {
     }
 
     public UUID id() { return id; }
+    boolean snapshotsComplete() { return virtual != null && virtual.missing == 0; }
     public List<TrainCarState> cars() { return cars; }
     public List<TrainCoupling> couplings() { return couplings; }
     public boolean couplingsReady() { return couplings != null; }
@@ -108,8 +107,10 @@ public final class TrainConsist {
     }
 
     public TrainAnchor anchor() { return cars.getFirst().anchor(); }
+    int memberIndex(UUID entityId) { return memberIndices.get(entityId); }
     public TrainCarState member(UUID entityId) {
-        return cars.stream().filter(car -> car.entityId().equals(entityId)).findFirst().orElse(null);
+        var index = memberIndices.get(entityId);
+        return index == null ? null : cars.get(index);
     }
     public TrackRoute route() { return window == null ? null : window.route(); }
     public double progress() { return window == null ? 0 : window.progress(); }
@@ -123,13 +124,22 @@ public final class TrainConsist {
     void recordMovement(double distance) {
         monitorDistance += distance;
         if (distance == 0) return;
-        stationaryTicks = 0;
         if (blockedStep == 0) return;
         if (Math.signum(distance) != Math.signum(blockedStep) || Math.abs(distance) >= Math.abs(blockedStep)
                 || TrainMotion.sameDistance(distance, blockedStep)) clearBlockedStep();
         else blockedStep -= distance;
     }
     boolean simulationActive() { return simulationActive; }
+
+    /** Called after a dynamics step, so a momentary stop on a grade or during reversal cannot park the train. */
+    void sleepIfSettled() {
+        if (running() || requestingPower() || dynamics.acceleration() != 0 || waitingForChunks()) return;
+        for (var car : cars) {
+            var brake = dynamics.brake(car.entityId());
+            if (brake.actualForce() != brake.targetForce(control)) return;
+        }
+        simulationActive = false;
+    }
     boolean commandControlled() { return commandControlled; }
     double commandTarget() { return commandTarget; }
 
@@ -160,15 +170,9 @@ public final class TrainConsist {
         return simulationActive && (commandControlled ? commandTarget != 0 : tractionRequested(control));
     }
 
-    boolean needsMovementCoverage() {
-        return waitingForChunks() || (running() || requestingPower()) && stationaryTicks < STARTUP_TICKS;
-    }
-
     void beginMovementTick() {
         // A transient ready tick may start releasing the brakes without getting past the obstruction.
         if (blockedStep != 0) chunkWaitTicks++;
-        if (!requestingPower() && !running()) stationaryTicks = 0;
-        else if (!waitingForChunks() && stationaryTicks < STARTUP_TICKS) stationaryTicks++;
     }
 
     double blockedStep() { return blockedStep; }
@@ -204,8 +208,15 @@ public final class TrainConsist {
         this.routeDirty = false;
     }
 
-    void setProgress(double progress) { window.setProgress(progress); }
-    void setCars(List<TrainCarState> cars) { this.cars = List.copyOf(cars); }
+    /** Install a complete accepted formation. Only changed member checkpoints require a save. */
+    boolean commitPosition(TrainMotion.Candidate candidate) {
+        var members = candidate.cars().stream().map(car -> car.member().withAnchor(car.anchor())).toList();
+        window.setProgress(candidate.progress());
+        if (members.equals(cars)) return false;
+        cars = members;
+        return true;
+    }
+
     void setConfiguredSpeed(double speed) { configuredSpeed = speed; }
 
     void reverseConfiguredSpeed() {
@@ -215,19 +226,18 @@ public final class TrainConsist {
     }
 
     /** Preserve the current travel direction while planning a possible change of command target. */
-    TrainConsist activationPreview(Double target) {
+    TrainConsist activationPreview(double target) {
         var preview = new TrainConsist(id, cars, configuredSpeed, couplings);
         if (!routeDirty) preview.setWindow(window);
         preview.control = control;
         preview.dynamics.update(actualSpeed(), dynamics.acceleration(), dynamics.grade());
-        preview.commandControlled = target != null || commandControlled;
-        preview.commandTarget = target != null ? target : commandTarget;
+        preview.commandControlled = true;
+        preview.commandTarget = target;
         return preview;
     }
 
     void startCommand(double target) {
         if (!commandControlled || commandTarget != target) clearBlockedStep();
-        stationaryTicks = 0;
         commandTarget = target;
         commandControlled = true;
         simulationActive = true;
@@ -255,7 +265,6 @@ public final class TrainConsist {
 
     void startManual(TrainControlState control) {
         clearBlockedStep();
-        stationaryTicks = 0;
         commandControlled = false;
         simulationActive = true;
         this.control = control;
@@ -272,7 +281,6 @@ public final class TrainConsist {
 
     void stop(StopReason reason, boolean keepSimulationActive) {
         clearBlockedStep();
-        stationaryTicks = 0;
         simulationActive = keepSimulationActive;
         commandControlled = false;
         dynamics.stop();

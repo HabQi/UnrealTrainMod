@@ -22,6 +22,16 @@ public final class AssemblyPlacementGeometry {
 
     private AssemblyPlacementGeometry() {}
 
+    public static final class PathTooLong extends IllegalArgumentException {
+        public final String route;
+        public final double length;
+        private PathTooLong(String route, double length) {
+            super("Structure path " + route + " exceeds 256 blocks");
+            this.route = route;
+            this.length = length;
+        }
+    }
+
     public static int partner(TrackConstructionType kind, int endpoint) {
         return kind == TrackConstructionType.SIMPLE_TURNOUT ? endpoint == 0 ? 1 : 0 : endpoint ^ 1;
     }
@@ -123,7 +133,7 @@ public final class AssemblyPlacementGeometry {
             var a = points.get(start); var b = points.get(end);
             var geometry = new BezierTrackGeometry(new TrackPoint(a.x(), a.z()), handles.get(start), handles.get(end),
                     new TrackPoint(b.x(), b.z()), new LinearGrade(a.y(), a.y()), gauge);
-            if (geometry.getLength() > TrackPlacementGeometry.MAX_LENGTH) throw new IllegalArgumentException("Structure path exceeds 256 blocks");
+            if (geometry.getLength() > TrackPlacementGeometry.MAX_LENGTH) throw new PathTooLong(entry.getKey(), geometry.getLength());
             paths.put(entry.getKey(), List.of(geometry));
         }
         if (kind == TrackConstructionType.DOUBLE_SLIP && points.size() == 4) {
@@ -146,7 +156,7 @@ public final class AssemblyPlacementGeometry {
             boolean slip = definition == TrackAssemblyDefinition.DOUBLE_SLIP && entry.getKey().endsWith("crossover");
             if (parts.size() != (slip ? 3 : 1)) throw new IllegalArgumentException("Unexpected structure path part count");
             double length = parts.stream().mapToDouble(TrackGeometry::getLength).sum();
-            if (length > TrackPlacementGeometry.MAX_LENGTH) throw new IllegalArgumentException("Structure path exceeds 256 blocks");
+            if (length > TrackPlacementGeometry.MAX_LENGTH) throw new PathTooLong(entry.getKey(), length);
             for (int i = 1; i < parts.size(); i++) {
                 var previous = parts.get(i - 1).sample(parts.get(i - 1).getLength());
                 var next = parts.get(i).sample(0);

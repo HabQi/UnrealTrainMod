@@ -4,6 +4,7 @@
  */
 package com.unrealtrainmod.track.model;
 
+import com.unrealtrainmod.resource.PackageRegistration;
 import com.unrealtrainmod.track.construction.TrackConstructionType;
 import java.util.List;
 import java.util.Map;
@@ -22,7 +23,8 @@ public final class RailCatalog {
     private RailCatalog() {}
 
     public static void register(List<RailDefinition> definitions) {
-        var snapshot = List.copyOf(definitions);
+        var snapshot = definitions.stream().filter(model -> PackageRegistration.allows(model.id(), model.config())).toList();
+        if (snapshot.isEmpty() && !definitions.isEmpty()) return;
         var index = snapshot.stream().collect(Collectors.toUnmodifiableMap(RailDefinition::id, model -> model));
         models = snapshot;
         byId = index;

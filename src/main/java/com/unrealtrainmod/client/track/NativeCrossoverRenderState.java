@@ -11,6 +11,7 @@ final class NativeCrossoverRenderState implements AutoCloseable {
     NativeTurnoutLoading.Trace loading;
     final Map<String, NativeTurnoutRenderState> switches = new LinkedHashMap<>();
     private final NativeCrossoverMeshes fixed, far;
+    final Map<Long, TrackPreparation.Mesh> distant;
     NativeCrossoverRenderState(NativeCrossoverLayout layout, ClientRailModelManager.Model model, TrackStaticBuffers buffers) {
         this.layout = layout;
         loading = NativeTurnoutLoading.current();
@@ -23,6 +24,7 @@ final class NativeCrossoverRenderState implements AutoCloseable {
         try {
             fixed.prepareChunks();
             if (far != fixed) far.prepareChunks();
+            distant = buffers == TrackStaticBuffers.WORLD ? NativeCrossoverMeshes.distantChunks(layout, model.nativeDistant()) : Map.of();
             for (var entry : fixed.switches().entrySet()) {
                 try (var operation = NativeTurnoutLoading.open(loading, "geometry/control/"+entry.getKey())) {
                     switches.put(entry.getKey(), new NativeTurnoutRenderState(entry.getValue(), fixed.sources(),
@@ -33,13 +35,6 @@ final class NativeCrossoverRenderState implements AutoCloseable {
     }
     void attachLoading(NativeTurnoutLoading.Trace trace) {
         loading = trace; switches.values().forEach(value -> value.attachLoading(trace));
-    }
-    TrackStaticMesh build(long chunk) {
-        try (var operation = NativeTurnoutLoading.open(loading, "geometry/"+layout.kind().label()+"FixedChunk")) {
-            if (operation != null) { operation.value("chunkX", net.minecraft.world.level.ChunkPos.getX(chunk)); operation.value("chunkZ", net.minecraft.world.level.ChunkPos.getZ(chunk)); }
-            var data = fixed.build(chunk); NativeTurnoutLoading.geometry(operation, data);
-            var mesh = new RailTrackGpuMesh(data); NativeTurnoutLoading.associate(mesh, loading); return mesh;
-        }
     }
     NativeCrossoverMeshes meshes() { return fixed; }
     NativeCrossoverMeshes farMeshes() { return far; }

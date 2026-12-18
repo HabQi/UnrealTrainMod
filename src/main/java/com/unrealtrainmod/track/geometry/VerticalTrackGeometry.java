@@ -34,15 +34,6 @@ public final class VerticalTrackGeometry implements TrackGeometry {
     public TrackPoint control2() { return profile.control2(); }
     public List<Double> heightExtrema() { return heightExtrema; }
 
-    /** Map a longitudinal control to the horizontal alignment, extending at an endpoint if needed. */
-    public static TrackVector controlPosition(TrackGeometry horizontal, TrackPoint control) {
-        double s = Math.clamp(control.x(), 0, horizontal.getLength());
-        var pose = horizontal.sample(s);
-        double extension = control.x() - s;
-        return new TrackVector(pose.position().x() + pose.tangent().x() * extension,
-                control.z(), pose.position().z() + pose.tangent().z() * extension);
-    }
-
     @Override public double getLength() { return profile.getLength(); }
 
     VerticalTrackGeometry subCurve(double start, double end) {

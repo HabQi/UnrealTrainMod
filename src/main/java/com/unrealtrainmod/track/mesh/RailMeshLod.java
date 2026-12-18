@@ -24,6 +24,9 @@ public final class RailMeshLod {
 
     public IndexedMesh rigid(IndexedMesh mesh) { return rigid.computeIfAbsent(mesh, source -> simplify(source, false)); }
 
+    /** Statistics must never start mesh simplification on the render thread. */
+    public IndexedMesh cachedRigid(IndexedMesh mesh) { return rigid.get(mesh); }
+
     IndexedMesh repeated(IndexedMesh mesh, boolean rigidPlacement) {
         return rigidPlacement ? rigid(mesh) : curved.computeIfAbsent(mesh, source -> simplify(source, true));
     }
@@ -56,6 +59,27 @@ public final class RailMeshLod {
         }
         int[] reduced = MeshOptimizer.simplifyRail(vertices, colors, indices, 0, true, null);
         return reduced.length > 0 && reduced.length < indices.length ? reduced : null;
+    }
+
+    /** Generated fallback boxes have no authored module. Keep only the fixed top faces, sharing vertices. */
+    public static int[] turnoutTops(TrackMeshData data, int[] reduced) {
+        int count = data.vertexCount();
+        int limit = reduced == null ? count / 4 * 6 : reduced.length;
+        var normal = new Vector3f();
+        int[] indices = new int[limit * 7 / 10];
+        int size = 0;
+        for (int i = 0; i < count; i += 4) {
+            data.quadNormal(i, normal);
+            if (normal.y < .5f) continue;
+            if (size + 6 > indices.length) return null;
+            indices[size++] = i;
+            indices[size++] = i + 1;
+            indices[size++] = i + 2;
+            indices[size++] = i;
+            indices[size++] = i + 2;
+            indices[size++] = i + 3;
+        }
+        return size == 0 ? null : Arrays.copyOf(indices, size);
     }
 
     private IndexedMesh simplify(IndexedMesh mesh, boolean bent) {

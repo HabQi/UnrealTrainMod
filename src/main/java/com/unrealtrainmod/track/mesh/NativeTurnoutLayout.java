@@ -18,6 +18,8 @@ import java.util.Map;
 import org.joml.Matrix4f;
 
 import static com.unrealtrainmod.track.mesh.NativeTurnoutBladeChain.CONNECTION_STEP;
+import static com.unrealtrainmod.track.mesh.NativeTurnoutEnds.BED_END;
+import static com.unrealtrainmod.track.mesh.NativeTurnoutEnds.bedName;
 
 /** A resource-independent, immutable assembly of rigid r11 parts. Sampling ends when build returns. */
 public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> parts, int samples) {
@@ -264,11 +266,13 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         var parts = new LinkedHashSet<Part>();
         double mainYaw = yaw(main.at(crossing.main())), branchYaw = yaw(branch.at(crossing.branch()));
         double angle = Math.abs(Math.toDegrees(wrap(mainYaw - branchYaw)));
-        if (angle < 0.5 || angle > 45) throw new InvalidLayout(Problem.ANGLE);
+        if (angle < 0.5 || angle > 45) throw new InvalidLayout(Problem.ANGLE,
+                NativeLayoutDiagnostic.angle("frog_angle", angle));
         double mainFront = direction(main, crossing.main(), crossing.main() + 2 * scale);
         double branchFront = direction(branch, crossing.branch(), crossing.branch() + 2 * scale);
         double noseAngle = Math.abs(Math.toDegrees(wrap(mainFront - branchFront)));
-        if (noseAngle < 0.5 || noseAngle > 45) throw new InvalidLayout(Problem.ANGLE);
+        if (noseAngle < 0.5 || noseAngle > 45) throw new InvalidLayout(Problem.ANGLE,
+                NativeLayoutDiagnostic.angle("nose_angle", noseAngle));
         String nose = noseAngle < 5 ? "2_5" : noseAngle < 10 ? "5" : noseAngle < 20 ? "10" : "20";
         String mainNose = side > 0 ? "noseR" : "noseL", branchNose = side > 0 ? "noseL" : "noseR";
         fixed(parts, mainNose + nose, crossing.point(), mainFront);
@@ -304,11 +308,13 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         try (var stage = NativeLayoutProfile.stage("turnout/sleeperRows")) {
             for (int index = 0; index < rowCount; index++) {
                 var row = row(main, branch, index * 2 * scale, index, scale);
-                rows.add(row);
                 if (normal == null && row.mainDistance() - 0.5 * scale > mainOut
                         && row.branchDistance() - 0.5 * scale > branchOut) normal = row;
                 if (exits != null && row.mainDistance()-0.5*scale > mainLimit && row.branchDistance()-0.5*scale > branchLimit) break;
-                if (normal != null && exits == null) continue;
+                if (exits == null) {
+                    if (normal != null) break;
+                    rows.add(row);
+                }
                 double s = row.mainDistance();
                 for (int pair = 0; pair < 2; pair++) {
                     var sleeperRow = row(main, branch, s + (-0.25 + pair) * scale, index * 2 + pair, scale);
@@ -342,7 +348,7 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         if (exits != null) { exits.add(mainCore); exits.add(branchCore); }
         if (exits == null) {
             try (var stage = NativeLayoutProfile.stage("turnout/ballast")) {
-                for (var row : rows) bed(parts, main, branch, row, scale);
+                beds(parts, main, branch, rows, scale);
             }
         }
         return new NativeTurnoutLayout(main.at(0).position(), scale, new ArrayList<>(parts),
@@ -380,14 +386,41 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         return new RowFrame(index, s, other, a.position(), paired, direction);
     }
 
-    private static void bed(LinkedHashSet<Part> parts, Path main, Path branch, RowFrame row, double scale) {
-        boolean hasMain = row.mainDistance() < main.length() + 0.32 * scale;
-        boolean hasBranch = row.branchDistance() >= -1e-6 * scale && row.branchDistance() < branch.length() + 0.32 * scale;
-        String name = "ballast0" + (row.index() % 4 + 1);
-        double mainYaw = yaw(main.at(row.mainDistance())), branchYaw = yaw(branch.at(row.branchDistance()));
-        boolean coincident = distance(row.main(), row.branch()) < 1e-6 * scale && Math.abs(wrap(mainYaw - branchYaw)) < 1e-6;
-        if (hasMain) parts.add(new Part(name, row.main(), mainYaw, 0, 0, 0, 0, 0, null, null, null, null));
-        if (hasBranch && !coincident) parts.add(new Part(name, row.branch(), branchYaw, 0, 0, 0, 0, 0, null, null, null, null));
+    private static void beds(LinkedHashSet<Part> parts, Path main, Path branch, List<RowFrame> rows, double scale) {
+        double mainEnd = 0, branchEnd = 0;
+        int mainIndex = 0, branchIndex = 0;
+        for (var row : rows) {
+            String name = bedName(row.index());
+            double mainYaw = yaw(main.at(row.mainDistance())), branchYaw = yaw(branch.at(row.branchDistance()));
+            boolean coincident = distance(row.main(), row.branch()) < 1e-6 * scale && Math.abs(wrap(mainYaw - branchYaw)) < 1e-6;
+            if (row.mainDistance() + BED_END * scale <= main.length()) {
+                fixed(parts, name, row.main(), mainYaw);
+                mainEnd = row.mainDistance() + BED_END * scale;
+                mainIndex = row.index() + 1;
+            }
+            if (row.branchDistance() >= -1e-6 * scale && row.branchDistance() + BED_END * scale <= branch.length()) {
+                if (!coincident) fixed(parts, name, row.branch(), branchYaw);
+                branchEnd = row.branchDistance() + BED_END * scale;
+                branchIndex = row.index() + 1;
+            }
+        }
+        exitBed(parts, main, mainEnd, mainIndex, scale);
+        exitBed(parts, branch, branchEnd, branchIndex, scale);
+    }
+
+    private static void exitBed(LinkedHashSet<Part> parts, Path path, double covered, int index, double scale) {
+        // Beyond the paired rows each exit has its own length and tangent.
+        double remaining = (path.length() - covered) / scale;
+        while (remaining >= 2) {
+            covered += 2 * scale;
+            var pose = path.at(covered - BED_END * scale);
+            fixed(parts, bedName(index++), pose.position(), yaw(pose));
+            remaining -= 2;
+        }
+        var end = path.at(path.length());
+        double angle = yaw(end);
+        NativeTurnoutEnds.caps((remaining + BED_END - NativeTurnoutEnds.DISTANT_END) * scale, scale,
+                (name, inset) -> fixed(parts, name, shifted(end.position(), angle, 0, -inset), angle));
     }
 
     private static Wings wings(LinkedHashSet<Part> parts, Path main, Path branch, Crossing crossing,
@@ -658,23 +691,21 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         }
         for (var part : chainParts.reversed()) parts.add(part);
 
-        // Support modules keep their original phase; their two rails are independent fixed strips.
-        double step = 1.5 * scale;
+        // The rail junction stays at its original station regardless of the exit sleeper count.
         TrackVector innerEnd = path.edge(path.length(), inner * RAIL_X * scale);
         TrackVector outerEnd = path.edge(path.length(), -inner * RAIL_X * scale);
         double boundary = path.length(), boundaryYaw = yaw(path.at(path.length()));
         if (exits.isEmpty()) {
             double normalStart = branch ? normal.branchDistance() : normal.mainDistance();
             var normalPoint = branch ? normal.branch() : normal.main();
+            if (normalStart <= path.length() + SOLVE_TOLERANCE * scale)
+                exitSleepers(parts, path, normalStart, scale);
             if (normalStart < path.length()) {
                 var firstFrame = new Frame(normalPoint, normalPoint, yaw(path.at(normalStart)), 0, 0);
                 innerEnd = localPoint(firstFrame, inner * RAIL_X * scale, -0.75 * scale);
                 outerEnd = localPoint(firstFrame, -inner * RAIL_X * scale, -0.75 * scale);
                 boundary = station(path, innerEnd, path.at(normalStart).tangent());
                 boundaryYaw = firstFrame.yaw();
-                int last = (int)Math.ceil((path.length() - normalStart) / step) - 1;
-                parts.add(new Part("sleeper_support", normalPoint, firstFrame.yaw(), 0, 0, 0, 0, 0, null, null, null, null));
-                for (int index = 1; index <= last; index++) ordinary(parts, path, normalStart + index * step, scale);
                 railRun(parts,path,boundary,path.length(),innerEnd,path.edge(path.length(),inner*RAIL_X*scale),
                         inner,scale,firstFrame.yaw(),true);
                 railRun(parts,path,boundary,path.length(),outerEnd,path.edge(path.length(),-inner*RAIL_X*scale),
@@ -781,8 +812,13 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         }
     }
 
-    private static Frame centerFrame(Path path, double s, double scale) {
-        return Frame.between(path.at(s - 0.75 * scale).position(), path.at(s + 0.75 * scale).position());
+    private static void exitSleepers(LinkedHashSet<Part> parts, Path path, double normalStart, double scale) {
+        double start = normalStart - .75 * scale;
+        for (var support : NativeTurnoutEnds.supports(path.length() - start, scale)) {
+            var pose = path.at(start + support.center());
+            if (support.pair()) pairedSleeper(parts, support.name(), pose.position(), yaw(pose));
+            else fixed(parts, support.name(), pose.position(), yaw(pose));
+        }
     }
     private static TrackVector localPoint(Frame f, double x, double z) {
         var center = new TrackVector((f.start().x() + f.end().x()) / 2,
@@ -790,10 +826,6 @@ public record NativeTurnoutLayout(TrackVector origin, double scale, List<Part> p
         double forward = z * Math.cos(f.pitch());
         return new TrackVector(center.x() + Math.cos(f.yaw()) * x + Math.sin(f.yaw()) * forward,
                 center.y() + Math.sin(f.pitch()) * z, center.z() - Math.sin(f.yaw()) * x + Math.cos(f.yaw()) * forward);
-    }
-    private static void ordinary(LinkedHashSet<Part> parts, Path path, double s, double scale) {
-        var f = centerFrame(path, s, scale);
-        parts.add(new Part("sleeper_support", localPoint(f, 0, 0), f.yaw(), f.pitch(), 0, 0, 0, 0, null, null, null, null));
     }
     static double distance(TrackVector a, TrackVector b) {
         return Math.hypot(Math.hypot(b.x() - a.x(), b.z() - a.z()), b.y() - a.y());

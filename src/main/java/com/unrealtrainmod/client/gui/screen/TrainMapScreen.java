@@ -164,11 +164,12 @@ public final class TrainMapScreen extends Screen {
                 if (car.position() == null) continue;
                 int x = (int)screenX(car.position().x()), y = (int)screenY(car.position().z());
                 if (!inMap(x, y)) continue;
-                int tint = stale() || !car.loaded() ? GuiTheme.MUTED : color(train.id());
+                boolean current = !stale() && (car.loaded() || car.source() == TrainMapData.PositionSource.VIRTUAL);
+                int tint = current ? color(train.id()) : GuiTheme.MUTED;
                 graphics.fill(x - 2, y - 2, x + 3, y + 3, tint);
                 if (train.id().equals(selectedTrain)) graphics.renderOutline(x - 4, y - 4, 9, 9, 0xFFFFFFFF);
                 double length = Math.hypot(car.directionX(), car.directionZ());
-                if (train.running() && car.loaded() && !stale() && length > 1e-9) {
+                if (train.running() && current && length > 1e-9) {
                     double dx = car.directionX() / length, dz = car.directionZ() / length;
                     double ex = x + dx * 12, ey = y + dz * 12;
                     line(graphics, x, y, ex, ey, tint, 1);
@@ -233,8 +234,11 @@ public final class TrainMapScreen extends Screen {
     }
 
     private Component state(TrainMapData.Train train) {
-        return Component.translatable("commands.unrealtrainmod.train.state."
+        var state = Component.translatable("commands.unrealtrainmod.train.state."
                 + (train.running() ? "running" : train.reason().name().toLowerCase(Locale.ROOT)));
+        if (!train.virtual()) return state;
+        long visible = train.cars().stream().filter(TrainMapData.Car::loaded).count();
+        return visible == 0 ? text("virtual", state) : text("partial", visible, train.cars().size(), state);
     }
 
     private void drawSidebar(GuiGraphics graphics) {
@@ -250,10 +254,10 @@ public final class TrainMapScreen extends Screen {
             var train = view.trains().get(i);
             int y = listTop + (i - listOffset) * 22;
             if (train.id().equals(selectedTrain)) graphics.fill(sideLeft + 2, y, width - 8, y + 21, 0xFF30414E);
-            boolean loaded = train.cars().stream().allMatch(TrainMapData.Car::loaded);
-            int tint = stale() || !loaded ? GuiTheme.MUTED : color(train.id());
+            boolean current = train.virtual() || train.cars().stream().allMatch(TrainMapData.Car::loaded);
+            int tint = stale() || !current ? GuiTheme.MUTED : color(train.id());
             graphics.drawString(font, shortId(train.id()), sideLeft + 6, y + 1, tint, false);
-            var label = loaded ? state(train) : text("unloaded");
+            var label = current ? state(train) : text("unloaded");
             graphics.drawString(font, font.plainSubstrByWidth(label.getString(), sideWidth - 12), sideLeft + 6, y + 11, GuiTheme.MUTED, false);
         }
         graphics.disableScissor();
@@ -276,7 +280,7 @@ public final class TrainMapScreen extends Screen {
         if (train != null) {
             lines.add(text("train_id", train.id().toString()));
             lines.add(state(train));
-            lines.add(text("restored", text(train.restored() ? "yes" : "no")));
+            if (!train.virtual()) lines.add(text("restored", text(train.restored() ? "yes" : "no")));
             lines.add(text("speed", number(train.configuredSpeed()), number(train.actualSpeed())));
             lines.add(text("speed_note"));
             long conflicts = view.overlays().stream().filter(value -> value.occupancy().otherTrain() != null
@@ -286,7 +290,7 @@ public final class TrainMapScreen extends Screen {
                 var car = train.cars().get(i);
                 lines.add(text("member", i + 1, car.id().toString()));
                 lines.add(text("model", car.model().toString()));
-                lines.add(text(car.loaded() ? "loaded" : "unloaded"));
+                if (car.source() != TrainMapData.PositionSource.VIRTUAL) lines.add(text(car.loaded() ? "loaded" : "unloaded"));
                 lines.add(text("source_" + car.source().name().toLowerCase(Locale.ROOT)));
                 if (car.position() != null) lines.add(text("position", number(car.position().x()), number(car.position().y()), number(car.position().z())));
             }

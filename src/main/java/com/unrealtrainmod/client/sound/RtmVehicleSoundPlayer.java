@@ -4,7 +4,6 @@ package com.unrealtrainmod.client.sound;
 import com.unrealtrainmod.compat.rtm.RtmVehicleSounds;
 import com.unrealtrainmod.compat.rtm.script.RtmScriptCache;
 import com.unrealtrainmod.compat.rtm.script.RtmSoundScriptRuntime;
-import com.unrealtrainmod.compat.rtm.script.RtmTrainState;
 import com.unrealtrainmod.entity.TrainEntity;
 import com.unrealtrainmod.sound.VehicleSoundSequence;
 import com.unrealtrainmod.track.geometry.TrackVector;
@@ -20,7 +19,7 @@ final class RtmVehicleSoundPlayer {
     final TrainEntity entity;
     final RtmVehicleSounds definition;
     private final SoundSequencePlayer horn, brakeRelease, brakeRelease2, open, close;
-    private final Map<String, Loop> loops = new HashMap<>();
+    private final Map<String, ScriptTrack> tracks = new HashMap<>();
     private SoundSequencePlayer announcement;
     private RtmSoundScriptRuntime script;
     private boolean scriptFailed, announcementAudible;
@@ -47,9 +46,7 @@ final class RtmVehicleSoundPlayer {
 
         boolean canHearMovement = enabled && distanceSquared < RtmVehicleSounds.MOVEMENT_DISTANCE * RtmVehicleSounds.MOVEMENT_DISTANCE;
         if (canHearMovement) updateScript(scripts);
-        for (var loop : loops.values()) {
-            loop.player.update(entity, loop.volume > 0, loop.volume, loop.pitch, distanceSquared, canHearMovement);
-        }
+        for (var track : tracks.values()) track.tick(entity, distanceSquared, canHearMovement);
     }
 
     private void updateAnnouncement(double distanceSquared, boolean enabled) {
@@ -72,10 +69,9 @@ final class RtmVehicleSoundPlayer {
         var movement = definition.movement();
         if (scriptFailed || movement == null) return;
         try {
-            if (script == null) script = RtmSoundScriptRuntime.request(scripts, movement.script(), this::setLoop);
+            if (script == null) script = RtmSoundScriptRuntime.request(scripts, movement.script(), this::setTrack);
             if (script == null) return;
-            var state = entity.runtimeState();
-            script.tick((float)(Math.abs(state.speed()) * 3.6), RtmTrainState.notch(state));
+            script.tick(entity);
         } catch (IOException | RuntimeException | LinkageError exception) {
             scriptFailed = true;
             closeMovement();
@@ -84,18 +80,19 @@ final class RtmVehicleSoundPlayer {
         }
     }
 
-    private void setLoop(String id, double volume, double pitch) {
-        var loop = loops.get(id);
-        if (loop == null) {
-            // stopSound and silent layers need no lookup or player until they become audible.
-            if (volume <= 0) return;
-            var track = definition.movement().track(id);
-            if (track == null) return;
-            loop = new Loop(track);
-            loops.put(id, loop);
+    private void setTrack(String id, double volume, double pitch, boolean looping) {
+        var track = tracks.get(id);
+        if (volume <= 0) {
+            if (track != null && track.volume > 0) track.stop();
+            return;
         }
-        loop.volume = (float)Math.clamp(volume, 0, 1);
-        loop.pitch = (float)Math.clamp(pitch, 0.5, 2);
+        if (track == null) {
+            var sequence = definition.movement().track(id);
+            if (sequence == null) return;
+            track = new ScriptTrack(sequence);
+            tracks.put(id, track);
+        }
+        track.play((float)Math.min(volume, 1), (float)Math.clamp(pitch, 0.5, 2), looping);
     }
 
     void close() {
@@ -111,14 +108,37 @@ final class RtmVehicleSoundPlayer {
     private void closeMovement() {
         if (script != null) script.close();
         script = null;
-        for (var loop : loops.values()) loop.player.close();
-        loops.clear();
+        for (var track : tracks.values()) track.stop();
+        tracks.clear();
     }
 
-    private static final class Loop {
+    private static final class ScriptTrack {
         private final SoundSequencePlayer player;
-        private float volume, pitch = 1;
+        private float volume, pitch;
+        private boolean looping, requested, held, start;
 
-        private Loop(VehicleSoundSequence sequence) { player = new SoundSequencePlayer(sequence); }
+        private ScriptTrack(VehicleSoundSequence sequence) { player = new SoundSequencePlayer(sequence); }
+
+        void play(float volume, float pitch, boolean looping) {
+            // A continuous run of non-looping calls represents one event, even if the clip ends early.
+            start |= this.volume == 0 || this.looping != looping || !looping && !held;
+            this.looping = looping;
+            this.volume = volume;
+            this.pitch = pitch;
+            requested = true;
+        }
+
+        void tick(TrainEntity entity, double distanceSquared, boolean audible) {
+            if (volume == 0) return;
+            player.updateScript(entity, looping, start, volume, pitch, distanceSquared, audible);
+            if (audible) held = requested;
+            requested = start = false;
+        }
+
+        void stop() {
+            player.close();
+            volume = 0;
+            requested = held = start = false;
+        }
     }
 }

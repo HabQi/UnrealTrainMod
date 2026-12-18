@@ -20,13 +20,11 @@ import com.unrealtrainmod.track.TrackCurveParameters;
 import com.unrealtrainmod.track.TrackGraph;
 import com.unrealtrainmod.track.TrackGraphException;
 import com.unrealtrainmod.track.TrackPlacementEndpoint;
-import com.unrealtrainmod.track.TrackPlacementGeometry;
 import com.unrealtrainmod.track.TrackVerticalCurveParameters;
 import com.unrealtrainmod.track.assembly.SwitchPosition;
 import com.unrealtrainmod.track.assembly.TrackAssemblyDefinition;
 import com.unrealtrainmod.track.assembly.TrackAssemblyInstance;
 import com.unrealtrainmod.track.block.TrackBlockManager;
-import com.unrealtrainmod.track.geometry.TrackVector;
 import com.unrealtrainmod.track.model.NativeTurnoutCatalog;
 import com.unrealtrainmod.track.model.RailCatalog;
 import com.unrealtrainmod.track.model.RailDefinition;
@@ -41,6 +39,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.Direction;
@@ -91,9 +90,7 @@ public final class TurnoutConstructionManager {
         }
         var session = SESSIONS.get(player.getUUID());
         if (session == null || !session.matches(player)) return;
-        var feedback = validate(player, session);
-        refreshAlternate(session, feedback);
-        publish(player, session, feedback);
+        publish(player, session, validate(player, session));
     }
 
     public static Result changeSettings(ServerPlayer player, TurnoutSettingsPayload payload) {
@@ -119,49 +116,34 @@ public final class TurnoutConstructionManager {
         Session s = SESSIONS.get(player.getUUID());
         if (s != null && !s.matches(player)) { clear(player, Feedback.CLEARED); s = null; }
         if (context.getClickedFace() != Direction.UP) { publish(player, s, Feedback.TOP_FACE); return; }
-        var hit = context.getClickLocation();
-        if (!player.canInteractWithBlock(context.getClickedPos(), 0)
-                || player.getEyePosition().distanceToSqr(hit) > player.blockInteractionRange() * player.blockInteractionRange()
-                || !TrackBlockManager.hasLoadedChunk(player.serverLevel(), context.getClickedPos())) {
-            publish(player, s, Feedback.INVALID_POINT); return;
-        }
         try {
             var graph = TrackBlockManager.get(player.serverLevel()).graph();
-            var selected = TrackConstructionManager.snap(graph,
-                    new TrackVector(hit.x, hit.y + TrackPlacementGeometry.DEFAULT_RAIL_SURFACE_OFFSET, hit.z));
-            if (!TrackConstructionManager.canEditPoint(player, selected)) {
+            var selected = TrackConstructionManager.selectPoint(player, context, graph);
+            if (selected == null) {
                 publish(player, s, Feedback.INVALID_POINT); return;
             }
             if (selected.nodeId() != null) {
                 if (graph.isAssemblyInternalNode(selected.nodeId())) { publish(player, s, Feedback.INVALID_NODE); return; }
-                if (!horizontalConnections(graph, selected)) { publish(player, s, Feedback.NON_HORIZONTAL); return; }
+                if (!horizontalConnections(graph, selected)) {
+                    publish(player, s, Feedback.NON_HORIZONTAL, TurnoutFeedback.message("slope"));
+                    return;
+                }
             }
             boolean newDraft = s == null;
             if (newDraft) s = new Session(player);
             @SuppressWarnings("null") // A new draft replaces an absent session.
-            int index = Math.min(s.points.size(), s.kind.pointCount() - 1);
-            var retained = s.points.subList(0, index);
-            double gauge = RailDefinition.STANDARD_GAUGE;
-            boolean hasGauge = false;
-            for (var point : retained) {
-                var other = point.endpoint();
-                if (Math.hypot(other.position().x() - selected.position().x(), other.position().z() - selected.position().z()) < 1e-6
-                        || selected.nodeId() != null && selected.nodeId().equals(other.nodeId())) {
-                    publish(player, s, Feedback.SAME_NODE); return;
-                }
-                if (Math.abs(other.position().y() - selected.position().y()) > 1e-6) {
-                    publish(player, s, Feedback.NON_HORIZONTAL); return;
-                }
-                if (other.nodeId() != null) {
-                    gauge = s.gauge;
-                    hasGauge = true;
-                }
+            int index = s.nextIndex();
+            Feedback conflict = s.conflict(graph, selected);
+            if (conflict != null) {
+                if (conflict == Feedback.NON_HORIZONTAL) {
+                    publish(player, s, conflict, TurnoutFeedback.message("height",
+                            TurnoutFeedback.number(s.points.getFirst().endpoint().position().y()),
+                            TurnoutFeedback.number(selected.position().y())));
+                } else publish(player, s, conflict);
+                return;
             }
-            if (selected.nodeId() != null) {
-                double nodeGauge = graph.node(selected.nodeId()).gauge();
-                if (hasGauge && gauge != nodeGauge) { publish(player, s, Feedback.GAUGE_MISMATCH); return; }
-                gauge = nodeGauge;
-            }
+            double gauge = selected.nodeId() != null ? graph.node(selected.nodeId()).gauge()
+                    : s.hasRetainedGauge() ? s.gauge : RailDefinition.STANDARD_GAUGE;
             var point = new SelectedPoint(selected, connections(graph, selected), Mth.wrapDegrees(player.getYRot()));
             if (index == s.points.size()) {
                 s.points.add(point);
@@ -183,6 +165,16 @@ public final class TurnoutConstructionManager {
             LOGGER.error("Cannot select turnout point", exception);
             publish(player, s, Feedback.STORAGE);
         }
+    }
+
+    static UUID draftRevision(ServerPlayer player) {
+        var session = SESSIONS.get(player.getUUID());
+        return session == null ? null : session.revision;
+    }
+
+    static Predicate<TrackPlacementEndpoint> snapFilter(ServerPlayer player, TrackGraph graph) {
+        var session = SESSIONS.get(player.getUUID());
+        return point -> (session == null || session.conflict(graph, point) == null) && horizontalConnections(graph, point);
     }
 
     private static Set<UUID> connections(TrackGraph graph, TrackPlacementEndpoint point) {
@@ -222,6 +214,7 @@ public final class TurnoutConstructionManager {
             if (kind != s.kind || !Objects.equals(modelId, s.modelId)) {
                 if (kind != s.kind) {
                     s.manual.clear();
+                    s.preferred = List.of();
                     if (s.points.size() > kind.pointCount()) {
                         s.points.subList(kind.pointCount(), s.points.size()).clear();
                         if (s.points.stream().noneMatch(point -> point.endpoint().nodeId() != null)) {
@@ -231,7 +224,6 @@ public final class TurnoutConstructionManager {
                 }
                 s.modelId = modelId;
                 s.kind = kind;
-                s.preferred = List.of();
                 s.invalidate();
             }
             var blocks = TrackBlockManager.get(s.level);
@@ -266,8 +258,6 @@ public final class TurnoutConstructionManager {
     }
 
     private static Feedback solve(TrackBlockManager blocks, Session s) {
-        var waiting = s.kind == TrackConstructionType.SINGLE_CROSSOVER && NativeTurnoutCatalog.SINGLE_CROSSOVER_R11.equals(s.modelId)
-                ? Feedback.NATIVE_CROSSOVER_SOLVING : Feedback.TURNOUT_SOLVING;
         if (s.solveFeedback == null) {
             if (s.pendingSolve == null) {
                 var input = s.input;
@@ -280,14 +270,15 @@ public final class TurnoutConstructionManager {
                 s.pendingSolve = CompletableFuture.supplyAsync(
                         () -> TurnoutPlacementSolver.solve(kind, nativeModel, gauge, input, preferred, cancelled::get),
                         net.minecraft.Util.backgroundExecutor());
-                return waiting;
+                return Feedback.TURNOUT_SOLVING;
             }
-            if (!s.pendingSolve.isDone()) return waiting;
+            if (!s.pendingSolve.isDone()) return Feedback.TURNOUT_SOLVING;
             try {
                 var result = s.pendingSolve.join();
-                s.layout = result.primary();
-                s.alternate = result.alternate();
+                s.layout = result.layout();
+                s.preferred = s.layout.points();
                 s.solveFeedback = result.feedback();
+                s.detail = TurnoutFeedback.describe(s.kind, result.diagnostic());
             } catch (CompletionException exception) {
                 LOGGER.warn("Cannot resolve turnout draft for {}", s.player.getUUID(), exception.getCause());
                 s.solveFeedback = Feedback.INVALID_GEOMETRY;
@@ -296,49 +287,32 @@ public final class TurnoutConstructionManager {
                 s.solveCancelled = null;
             }
             s.newRevision();
-            var primary = checkLayout(blocks, s, s.layout);
-            s.alternateReady = s.alternate != null && checkLayout(blocks, s, s.alternate) == Feedback.READY;
-            if (s.preferred.isEmpty() && primary != Feedback.READY && s.alternateReady) {
-                s.swapDiagonals();
-                s.alternateReady = false;
-                return Feedback.READY;
-            }
-            return primary;
         }
-        return checkLayout(blocks, s, s.layout);
+        // Failed hardware checks can still supply a curve for the wireframe and wrench.
+        if (s.solveFeedback != Feedback.READY) return s.solveFeedback;
+        var layout = s.layout;
+        var prepared = blocks.graph().prepareAssembly(s.kind, layout.points(), s.gauge, layout.curves(), layout.edited(),
+                s.modelId.toString(), layout.geometry());
+        blocks.validatePlacement(prepared.segments());
+        return Feedback.READY;
     }
 
-    private static Feedback checkLayout(TrackBlockManager blocks, Session s, TurnoutPlacementSolver.Layout layout) {
-        if (layout == null || layout.geometry() == null) return s.solveFeedback;
-        try {
-            var prepared = blocks.graph().prepareAssembly(s.kind, layout.points(), s.gauge, layout.curves(), layout.edited(),
-                    s.modelId.toString(), layout.geometry());
-            blocks.validatePlacement(prepared.segments());
-            return Feedback.READY;
-        } catch (TrackGraphException exception) { return failure(exception); }
-        catch (IllegalArgumentException exception) { return Feedback.INVALID_GEOMETRY; }
+    private static boolean canSwitchDiagonal(Session s) {
+        return s.kind == TrackConstructionType.SINGLE_CROSSOVER && s.layout != null
+                && s.validation != Feedback.INVALID_NODE && s.validation != Feedback.INVALID_POINT
+                && s.validation != Feedback.NON_HORIZONTAL && s.validation != Feedback.STORAGE;
     }
 
     private static boolean cycleDiagonal(ServerPlayer player, Session s, UUID revision) {
         var feedback = validate(player, s);
-        boolean swapped = false;
-        if (revision.equals(s.revision) && refreshAlternate(s, feedback)) {
-            s.swapDiagonals();
-            s.alternateReady = feedback == Feedback.READY;
-            feedback = s.validation = Feedback.READY;
-            s.newRevision();
-            swapped = true;
+        boolean swapped = revision.equals(s.revision) && canSwitchDiagonal(s);
+        if (swapped) {
+            s.preferred = TurnoutPlacementSolver.otherDiagonal(s.layout.points());
+            s.invalidate();
+            feedback = validate(player, s);
         }
         publish(player, s, feedback);
         return swapped;
-    }
-
-    private static boolean refreshAlternate(Session s, Feedback feedback) {
-        s.alternateReady = s.kind == TrackConstructionType.SINGLE_CROSSOVER && s.alternate != null
-                && feedback != Feedback.INVALID_NODE && feedback != Feedback.INVALID_POINT
-                && feedback != Feedback.NON_HORIZONTAL && feedback != Feedback.STORAGE
-                && checkLayout(TrackBlockManager.get(s.level), s, s.alternate) == Feedback.READY;
-        return s.alternateReady;
     }
 
     public static void edit(ServerPlayer player) {
@@ -368,11 +342,11 @@ public final class TurnoutConstructionManager {
                 s.layout.curves(), 0).get(selected);
         PacketDistributor.sendToPlayer(player, new OpenTrackCurvePayload(s.dimension(), s.revision, s.editorId,
                 ConstructionKind.TURNOUT, selected, !s.manual.containsKey(point), initial, true, true,
-                new TrackVerticalCurveParameters(0, 1, 0)));
+                new TrackVerticalCurveParameters(0, 1, 0), s.layout.connections().get(selected)));
     }
 
     public static void setCurve(ServerPlayer player, SetTrackCurvePayload payload) {
-        if (!player.isAlive() || !player.hasPermissions(2)) {
+        if (!player.isAlive() || player.isSpectator() || !player.hasPermissions(2)) {
             TrackConstructionManager.curveResult(player, payload, false, Feedback.NO_PERMISSION);
             return;
         }
@@ -381,27 +355,40 @@ public final class TurnoutConstructionManager {
             return;
         }
         var s = SESSIONS.get(player.getUUID());
+        int index = payload.endpoint();
         if (s == null || !s.matches(player) || s.layout == null || !s.dimension().equals(payload.dimension())
-                || !s.revision.equals(payload.revision()) || !payload.editorId().equals(s.editorId)
-                || payload.endpoint() != s.editPoint) {
+                || !s.revision.equals(payload.revision()) || index < 0 || index >= s.layout.points().size()
+                || (!payload.fromHandle() && (!payload.editorId().equals(s.editorId) || index != s.editPoint))) {
             TrackConstructionManager.curveResult(player, payload, false, Feedback.STALE_EDIT);
             return;
         }
         validate(player, s);
         var layout = s.layout;
-        if (layout == null || !s.revision.equals(payload.revision()) || !payload.editorId().equals(s.editorId)) {
+        if (layout == null || !s.revision.equals(payload.revision())) {
             TrackConstructionManager.curveResult(player, payload, false, Feedback.STALE_EDIT);
             return;
         }
         Feedback error = null;
         if (s.validation == Feedback.INVALID_NODE || s.validation == Feedback.INVALID_POINT
                 || s.validation == Feedback.NON_HORIZONTAL || s.validation == Feedback.STORAGE) error = s.validation;
-        else if (!TrackConstructionManager.canEditPoint(player, layout.points().get(s.editPoint))) error = Feedback.INVALID_POINT;
-        else if (payload.verticalEdited()) error = Feedback.INVALID_PARAMETERS;
+        else if (!payload.fromHandle() && !TrackConstructionManager.canEditPoint(player, layout.points().get(index))) error = Feedback.INVALID_POINT;
+        else if (payload.verticalEdited() || (payload.fromHandle() && !payload.horizontalEdited())) {
+            error = Feedback.INVALID_PARAMETERS;
+        }
         TrackCurveParameters curve = null;
-        if (error == null && payload.horizontalEdited() && !payload.automatic()) {
+        if (error == null && payload.horizontalEdited()) {
             try {
-                curve = new TrackCurveParameters(payload.angle(), payload.length());
+                var connection = layout.connections().get(index);
+                curve = payload.horizontalCurve(layout.curves().get(index), connection == null ? null : connection.angle());
+                if (payload.fromHandle()) {
+                    var positions = layout.points().stream().map(TrackPlacementEndpoint::position).toList();
+                    var old = AssemblyPlacementGeometry.defaults(s.kind, positions, layout.curves(), 0).get(index);
+                    var node = positions.get(index);
+                    boolean locked = connection != null;
+                    if (!TrackConstructionManager.canUseHandle(player,
+                            TrackHandle.horizontal(node, null, old, locked),
+                            curve == null ? null : TrackHandle.horizontal(node, null, curve, locked))) error = Feedback.INVALID_POINT;
+                }
             } catch (IllegalArgumentException exception) { error = Feedback.INVALID_PARAMETERS; }
         }
         if (error != null) {
@@ -409,10 +396,9 @@ public final class TurnoutConstructionManager {
             return;
         }
         if (payload.horizontalEdited()) {
-            var point = layout.points().get(s.editPoint);
+            var point = layout.points().get(index);
             if (curve == null) s.manual.remove(point);
             else s.manual.put(point, curve);
-            s.preferred = layout.points();
             s.invalidate();
         } else {
             s.editorId = null;
@@ -538,10 +524,11 @@ public final class TurnoutConstructionManager {
         player.displayClientMessage(Component.translatable(feedback.translationKey(), detail).withStyle(ChatFormatting.RED), true);
     }
     private static void publish(ServerPlayer player, Session s, Feedback feedback) {
+        publish(player, s, feedback, s != null && feedback == s.solveFeedback ? s.detail : null);
+    }
+
+    private static void publish(ServerPlayer player, Session s, Feedback feedback, Component detail) {
         var layout = s == null ? null : s.layout;
-        if (feedback == Feedback.READY && layout != null && layout.adjusted()) {
-            feedback = Feedback.NATIVE_CROSSOVER_ADJUSTED;
-        }
         List<TrackPlacementEndpoint> points = layout != null ? layout.points()
                 : s == null ? List.of() : s.points.stream().map(SelectedPoint::endpoint).toList();
         var yawByEndpoint = s == null ? Map.<TrackPlacementEndpoint, Float>of() : s.points.stream()
@@ -550,8 +537,9 @@ public final class TurnoutConstructionManager {
         PacketDistributor.sendToPlayer(player, new TurnoutConstructionPayload(player.serverLevel().dimension().location(),
                 s == null ? new UUID(0, 0) : s.revision, s == null ? null : s.kind, points, placementYaws,
                 s == null ? RailDefinition.STANDARD_GAUGE : s.gauge, layout == null ? List.of() : layout.curves(),
-                layout != null && layout.geometry() != null, s != null && s.alternateReady,
-                feedback, s == null ? Feedback.START : s.validation));
+                layout == null ? 0 : layout.lockedPorts(),
+                layout != null && layout.geometry() != null, s != null && canSwitchDiagonal(s),
+                feedback, s == null ? Feedback.START : s.validation, detail));
     }
     private static void clear(ServerPlayer player, Feedback feedback) {
         var removed = SESSIONS.remove(player.getUUID());
@@ -600,8 +588,8 @@ public final class TurnoutConstructionManager {
         int editPoint;
         Feedback validation = Feedback.TURNOUT_POINTS;
         Feedback solveFeedback;
-        TurnoutPlacementSolver.Layout layout, alternate;
-        boolean alternateReady;
+        Component detail;
+        TurnoutPlacementSolver.Layout layout;
         CompletableFuture<TurnoutPlacementSolver.Result> pendingSolve;
         AtomicBoolean solveCancelled;
         Session(ServerPlayer player) {
@@ -609,12 +597,21 @@ public final class TurnoutConstructionManager {
             level = player.serverLevel();
             kind = ModAttachments.turnoutType(player);
         }
-        void swapDiagonals() {
-            var previous = layout;
-            layout = alternate;
-            alternate = previous.geometry() != null ? previous : null;
-            preferred = layout.points();
-            solveFeedback = Feedback.READY;
+        // The solver can reorder displayed ports. Replacement always uses the original selection order.
+        int nextIndex() { return Math.min(points.size(), kind.pointCount() - 1); }
+        boolean hasRetainedGauge() {
+            for (int i = 0; i < nextIndex(); i++) if (points.get(i).endpoint().nodeId() != null) return true;
+            return false;
+        }
+        Feedback conflict(TrackGraph graph, TrackPlacementEndpoint selected) {
+            for (int i = 0; i < nextIndex(); i++) {
+                var other = points.get(i).endpoint();
+                if (Math.hypot(other.position().x() - selected.position().x(), other.position().z() - selected.position().z()) < 1e-6
+                        || selected.nodeId() != null && selected.nodeId().equals(other.nodeId())) return Feedback.SAME_NODE;
+                if (Math.abs(other.position().y() - selected.position().y()) > 1e-6) return Feedback.NON_HORIZONTAL;
+            }
+            return selected.nodeId() != null && hasRetainedGauge() && gauge != graph.node(selected.nodeId()).gauge()
+                    ? Feedback.GAUGE_MISMATCH : null;
         }
         void cancelSolve() {
             if (solveCancelled != null) solveCancelled.set(true);
@@ -626,9 +623,8 @@ public final class TurnoutConstructionManager {
             cancelSolve();
             input = List.of();
             layout = null;
-            alternate = null;
-            alternateReady = false;
             solveFeedback = null;
+            detail = null;
             newRevision();
         }
         void newRevision() {

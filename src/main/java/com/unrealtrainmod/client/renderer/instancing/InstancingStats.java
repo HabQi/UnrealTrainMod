@@ -30,6 +30,11 @@ public final class InstancingStats implements AutoCloseable {
         long irStaticGroups, irAnimatedGroups, irStaticCutout, irAnimatedCutout;
         long stateSetups, textureRebinds, matrixUpdates;
         long rangeCallsBefore, rangeCallsAfter, decalCalls, decalTris;
+        long mdiCalls, mdiCommands, mdiHiZ, mdiPose, mdiFallback, commandBytes;
+        long candidates, candidateCommands, skippedPairs, untestedPairs, passThrough, unified;
+        long promoted, poseRows, sharedRows, planning, submission, setup, bind, shaderSwitch, texture;
+        long pairs, bridges, sharedFrames, perMeshFrames, arrayBinds, layouts, geometryChanges, sourceChanges, releases;
+        long capture, arrayBind, indirectFinish, arrayRelease, restore;
         long rangePoseIds, rangeSignature, rangeBucket, rangeSort, rangeJoin, rangeCleanup;
         long rangeSnapshots, rangePoses, rangeValues, rangeBuckets, commandGrowth, signatureGrowth, bucketGrowth;
         long snapshotCopies, snapshotReuses, poseKeyGrowth;
@@ -45,6 +50,18 @@ public final class InstancingStats implements AutoCloseable {
             irStaticCutout+=c.irStaticCutout; irAnimatedCutout+=c.irAnimatedCutout;
             stateSetups+=c.stateSetups; textureRebinds+=c.textureRebinds; matrixUpdates+=c.matrixUpdates;
             decalCalls+=c.decalCalls; decalTris+=c.decalTris;
+            mdiCalls+=c.mdiCalls; mdiCommands+=c.mdiCommands; mdiHiZ+=c.mdiHiZ;
+            mdiPose+=c.mdiPose; mdiFallback+=c.mdiFallback; commandBytes+=c.commandBytes;
+            candidates+=c.candidates; candidateCommands+=c.candidateCommands; skippedPairs+=c.skippedPairs;
+            untestedPairs+=c.untestedPairs; passThrough+=c.passThrough; unified+=c.unified;
+            promoted+=c.promoted; poseRows+=c.poseRows; sharedRows+=c.sharedRows;
+            planning+=c.planning; submission+=c.submission; setup+=c.setup; bind+=c.bind;
+            shaderSwitch+=c.shaderSwitch; texture+=c.texture;
+            pairs+=c.pairs; bridges+=c.bridges; sharedFrames+=c.sharedFrames; perMeshFrames+=c.perMeshFrames;
+            arrayBinds+=c.arrayBinds; layouts+=c.layouts; geometryChanges+=c.geometryChanges;
+            sourceChanges+=c.sourceChanges; releases+=c.releases;
+            capture+=c.capture; arrayBind+=c.arrayBind; indirectFinish+=c.indirectFinish;
+            arrayRelease+=c.arrayRelease; restore+=c.restore;
             rangeCallsBefore+=c.rangeCallsBefore; rangeCallsAfter+=c.rangeCallsAfter;
             rangePoseIds+=c.rangePoseIds; rangeSignature+=c.rangeSignature; rangeBucket+=c.rangeBucket;
             rangeSort+=c.rangeSort; rangeJoin+=c.rangeJoin; rangeCleanup+=c.rangeCleanup;
@@ -59,6 +76,7 @@ public final class InstancingStats implements AutoCloseable {
     private Counters frame = new Counters(), window = new Counters();
     private final Map<ResourceLocation, Integer> models = new LinkedHashMap<>();
     private final Map<ResourceLocation, Long> windowModels = new LinkedHashMap<>();
+    private final Map<String, Long> fallbackCommands = new LinkedHashMap<>(), unavailableFrames = new LinkedHashMap<>();
     private int frames;
     private long windowStart, lastFrame, windowId;
     private String transparency = "";
@@ -109,6 +127,7 @@ public final class InstancingStats implements AutoCloseable {
         frame.decalTris += (long)(indices / 3) * instances;
     }
     public void gpuDraw(int indices) { frame.gpuCalls++; frame.opaqueTris += indices / 3; }
+    public long opaqueGpuCalls() { return frame.groups + frame.gpuCalls; }
     public void fallbackDraw(int indices) { frame.fallback++; frame.opaqueTris += indices / 3; }
     public void translucentDraw(int triangles) { frame.translucentCalls++; frame.translucentTris += triangles; }
     public void instancedDraw(int instances, int indices, int coveredRequests) {
@@ -117,6 +136,64 @@ public final class InstancingStats implements AutoCloseable {
         frame.opaqueTris += (long)(indices / 3) * instances;
     }
     public void addGrouping(long nanos) { frame.group += nanos; }
+    public void commandBytes(int bytes) { frame.commandBytes += bytes; }
+    public void mdiPlanning(long nanos, boolean unified, String unavailable) {
+        frame.planning += nanos;
+        if (unified) frame.unified++;
+        if (unavailable != null) unavailableFrames.merge(unavailable, 1L, Long::sum);
+    }
+    public void mdiCandidate(int commands, boolean skipped) {
+        frame.candidates++;
+        frame.candidateCommands += commands;
+        if (skipped) frame.skippedPairs++;
+    }
+    public void mdiUntestedPair() { frame.untestedPairs++; }
+    public void skippedPair() { frame.skippedPairs++; }
+    public void bridged() { frame.bridges++; }
+    public void stateCapture(long nanos) { frame.capture += nanos; }
+    public void stateRestore(long nanos) { frame.restore += nanos; }
+    public void instanceArray(VehicleInstanceArray array, long finishNanos, long releaseNanos) {
+        if (array.usedShared()) frame.sharedFrames++;
+        else if (array.releases > 0) frame.perMeshFrames++;
+        frame.arrayBinds += array.binds;
+        frame.layouts += array.layouts;
+        frame.geometryChanges += array.geometryChanges;
+        frame.sourceChanges += array.sourceChanges;
+        frame.releases += array.releases;
+        frame.arrayBind += array.bindNanos;
+        frame.indirectFinish += finishNanos;
+        frame.arrayRelease += releaseNanos;
+    }
+    public void promoted(int commands) { frame.promoted += commands; }
+    public void poseRows(int rows, int shared) {
+        frame.poseRows += rows;
+        frame.sharedRows += shared;
+    }
+    public void mdiSubmission(long nanos) { frame.submission += nanos; }
+    public void stateTimes(long setup, long bind, long shaderSwitch, long texture) {
+        frame.setup += setup;
+        frame.bind += bind;
+        frame.shaderSwitch += shaderSwitch;
+        frame.texture += texture;
+    }
+    public void mdiFallback(int commands, String reason) {
+        frame.mdiFallback += commands;
+        fallbackCommands.merge(reason, (long) commands, Long::sum);
+    }
+    public void mdi(int commands, boolean multiPose, boolean attributes, boolean visibility,
+                    boolean untested, int covered, long triangles) {
+        frame.mdiCalls++;
+        if (commands == 2) frame.pairs++;
+        frame.mdiCommands += commands;
+        if (visibility) frame.mdiHiZ++;
+        if (multiPose) frame.mdiPose++;
+        if (untested) frame.passThrough++;
+        frame.opaqueTris += triangles;
+        if (attributes) {
+            frame.groups++;
+            frame.covered += covered;
+        } else frame.gpuCalls++;
+    }
     public void addRangeMerge(int before, int after, long nanos) {
         frame.rangeCallsBefore += before;
         frame.rangeCallsAfter += after;
@@ -235,6 +312,44 @@ public final class InstancingStats implements AutoCloseable {
                 avg(window.stateSetups), avg(window.textureRebinds), avg(window.matrixUpdates),
                 prewarmCalls, ms(prewarmNanos), prewarmFailures, modelSummary());
         if (window.rangeCallsBefore > 0) {
+            if (scene.equals("world")) {
+                long after = window.groups + window.gpuCalls;
+                long saved = window.mdiCommands - window.mdiCalls;
+                LOGGER.info("Vehicle MDI [native/world] enabled={} frames={} perFrame callsBefore={} callsAfter={} "
+                                + "callsSaved={} mdiCalls={} mdiCommands={} hiZCalls={} multiPoseCalls={} fallbackCommands={} "
+                                + "cpuCommandBytes={} packCpuMs={} uploadCpuMs={} opaqueCpuMs={} opaqueGpuMs={} plan={}",
+                        VehicleIndirect.ENABLED, frames, avg(after + saved), avg(after), avg(saved), avg(window.mdiCalls),
+                        avg(window.mdiCommands), avg(window.mdiHiZ), avg(window.mdiPose), avg(window.mdiFallback),
+                        avg(window.commandBytes), ms(window.pack / frames), ms(window.upload / frames),
+                        ms(window.opaque / frames), opaqueSamples == 0 ? "n/a" : ms(gpuOpaque / opaqueSamples), VehicleIndirect.PLAN);
+                LOGGER.info("Vehicle MDI plan [native/world] plan={} frames={} unifiedFrames={} "
+                                + "| perFrame candidateBatches={} candidateCommands={} skippedPairs={} untestedPairs={} passThroughCalls={} "
+                                + "promotedCommands={} poseRows={} sharedPoseRows={} reusedPoseRows={} "
+                                + "shaderBinds={} shaderSwitches={} stateSetups={} textureRebinds={} matrixUpdates={} "
+                                + "| planCpuMs={} packCpuMs={} uploadCpuMs={} submitCpuMs={} stateSetupCpuMs={} "
+                                + "shaderBindCpuMs={} shaderSwitchCpuMs={} textureRebindCpuMs={} "
+                                + "| window fallbackCommandsByReason={} unavailableFrames={}",
+                        VehicleIndirect.PLAN, frames, window.unified, avg(window.candidates), avg(window.candidateCommands),
+                        avg(window.skippedPairs), avg(window.untestedPairs), avg(window.passThrough),
+                        avg(window.promoted), avg(window.poseRows), avg(window.sharedRows), avg(window.promoted - window.sharedRows),
+                        avg(window.binds), avg(window.switches), avg(window.stateSetups), avg(window.textureRebinds), avg(window.matrixUpdates),
+                        ms(window.planning / frames), ms(window.pack / frames), ms(window.upload / frames), ms(window.submission / frames),
+                        ms(window.setup / frames), ms(window.bind / frames), ms(window.shaderSwitch / frames), ms(window.texture / frames),
+                        fallbackCommands.toString(), unavailableFrames.toString());
+                // Range cleanup is already part of rangeMerge. VAO binding and shader timings are within submission.
+                long other = window.opaque - window.capture - window.group - window.rangeMerge - window.planning
+                        - window.pack - window.upload - window.submission - window.indirectFinish - window.arrayRelease
+                        - window.restore;
+                LOGGER.info("Vehicle VAO [native/world] plan={} sharedRequested={} frames={} sharedFrames={} perMeshFrames={} "
+                                + "layoutBuilds={} | perFrame instanceBinds={} geometryChanges={} sourceChanges={} vaoReleases={} "
+                                + "pairCalls={} bridgedSingles={} | captureCpuMs={} vaoBindCpuMs={} indirectFinishCpuMs={} "
+                                + "vaoReleaseCpuMs={} rangeCleanupCpuMs={} restoreCpuMs={} otherCpuMs={}",
+                        VehicleIndirect.PLAN, VehicleIndirect.SHARED_VAO, frames, window.sharedFrames, window.perMeshFrames,
+                        window.layouts, avg(window.arrayBinds), avg(window.geometryChanges), avg(window.sourceChanges),
+                        avg(window.releases), avg(window.pairs), avg(window.bridges), ms(window.capture / frames),
+                        ms(window.arrayBind / frames), ms(window.indirectFinish / frames), ms(window.arrayRelease / frames),
+                        ms(window.rangeCleanup / frames), ms(window.restore / frames), ms(other / frames));
+            }
             LOGGER.info("Vehicle range [{}] | cpu poseIds={} signature={} bucket={} sort={} merge={} cleanup={} ms/frame "
                             + "| perFrame poseSnapshots={} poseStates={} instanceValues={} buckets={} snapshotCopies={} snapshotReuses={} "
                             + "| window poolGrowth commands={} signatures={} buckets={} poseKeys={}",
@@ -269,6 +384,8 @@ public final class InstancingStats implements AutoCloseable {
         frames = 0;
         window = new Counters();
         windowModels.clear();
+        fallbackCommands.clear();
+        unavailableFrames.clear();
         maxOpaque = maxTranslucent = maxEntity = gpuOpaque = maxGpuOpaque = gpuTranslucent = maxGpuTranslucent = 0;
         opaqueSamples = translucentSamples = 0;
         prewarmCalls = prewarmNanos = prewarmFailures = 0;

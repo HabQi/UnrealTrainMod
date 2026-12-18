@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import net.minecraft.network.RegistryFriendlyByteBuf;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.ComponentSerialization;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.resources.ResourceLocation;
@@ -20,7 +22,7 @@ import net.minecraft.resources.ResourceLocation;
 /** Private draft. Controls are present only once the server has assigned ports. */
 public record TurnoutConstructionPayload(ResourceLocation dimension, UUID revision, TrackConstructionType kind,
         List<TrackPlacementEndpoint> points, List<Float> placementYaws, double gauge, List<TrackCurveParameters> curves,
-        boolean resolved, boolean alternate, Feedback feedback, Feedback validation)
+        int lockedPorts, boolean resolved, boolean alternate, Feedback feedback, Feedback validation, Component detail)
         implements CustomPacketPayload {
     public static final Type<TurnoutConstructionPayload> TYPE = new Type<>(
             ResourceLocation.fromNamespaceAndPath(UnrealTrainMod.MODID, "turnout_construction"));
@@ -38,10 +40,13 @@ public record TurnoutConstructionPayload(ResourceLocation dimension, UUID revisi
                 b.writeBoolean(p.ordered());
                 for (var curve : p.curves()) TrackPayloadCodec.writeCurve(b, curve);
                 b.writeDouble(p.gauge());
+                b.writeByte(p.lockedPorts());
                 b.writeBoolean(p.resolved());
                 b.writeBoolean(p.alternate());
                 b.writeEnum(p.feedback());
                 b.writeEnum(p.validation());
+                b.writeBoolean(p.detail() != null);
+                if (p.detail() != null) ComponentSerialization.STREAM_CODEC.encode(b, p.detail());
             }, b -> {
                 var dimension = b.readResourceLocation();
                 var revision = b.readUUID();
@@ -61,9 +66,11 @@ public record TurnoutConstructionPayload(ResourceLocation dimension, UUID revisi
                     if (kind == null || count != kind.pointCount()) throw new IllegalArgumentException("Incomplete ordered structure");
                     for (int i = 0; i < count; i++) curves.add(TrackPayloadCodec.readCurve(b));
                 }
-                return new TurnoutConstructionPayload(dimension, revision, kind, points, placementYaws, b.readDouble(), curves,
-                        b.readBoolean(), b.readBoolean(), b.readEnum(Feedback.class), b.readEnum(Feedback.class));
+                return new TurnoutConstructionPayload(dimension, revision, kind, points, placementYaws, b.readDouble(), curves, b.readUnsignedByte(),
+                        b.readBoolean(), b.readBoolean(), b.readEnum(Feedback.class), b.readEnum(Feedback.class),
+                        b.readBoolean() ? ComponentSerialization.STREAM_CODEC.decode(b) : null);
             });
     public boolean ordered() { return !curves.isEmpty(); }
+    public boolean locked(int port) { return (lockedPorts & (1 << port)) != 0; }
     @Override public Type<TurnoutConstructionPayload> type() { return TYPE; }
 }
